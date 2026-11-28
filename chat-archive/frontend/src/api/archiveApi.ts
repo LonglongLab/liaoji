@@ -178,6 +178,13 @@ export type AutoSyncStatus = components["schemas"]["AutoSyncStatus"];
 export type AutoSyncState = AutoSyncStatus["state"];
 export type AutoSyncCycle = components["schemas"]["AutoSyncCycle"];
 export type AutoSyncLastCycle = components["schemas"]["AutoSyncLastCycle"];
+/** 开机自动启动状态（PSU-2.285）。本机独有。 */
+export type AutostartStatus = components["schemas"]["AutostartStatus"];
+export type SystemOpenResult = components["schemas"]["SystemOpenResult"];
+/** 应用内卸载预览与确认（PSU-2.285）。本机独有。 */
+export type UninstallPreview = components["schemas"]["UninstallPreview"];
+export type UninstallRequest = components["schemas"]["UninstallRequest"];
+export type UninstallAccepted = components["schemas"]["UninstallAccepted"];
 export type SearchIndexState = components["schemas"]["SearchIndexState"];
 export type StorageReclaimPreview = components["schemas"]["StorageReclaimPreview"];
 /**
@@ -415,6 +422,9 @@ export interface ArchiveApi {
   /** 对方打开链接时那一次读（PSU-2.183）。不需要任何身份；失效答 SHARE_GONE。 */
   getPublicShare(token: string, options?: { countView?: boolean }): Promise<PublicShare>;
   probeSources(): Promise<SourceProbe>;
+  openSourceDataAccessHelper?(
+    action: "settings" | "reveal_app",
+  ): Promise<{ status: "opened" | "unavailable" }>;
   listSources(): Promise<SourcePage>;
   listSourceConversations(
     sourceId: string,
@@ -533,6 +543,16 @@ export interface ArchiveApi {
     intervalMinutes: number;
     includeOriginals: boolean;
   }): Promise<AutoSyncStatus>;
+  getAutostartStatus(): Promise<AutostartStatus>;
+  updateAutostart(input: { enabled: boolean; startHidden: boolean }): Promise<AutostartStatus>;
+  openAutostartSystemSettings(): Promise<SystemOpenResult>;
+  getUninstallPreview(): Promise<UninstallPreview>;
+  startUninstall(input: {
+    mode: UninstallRequest["mode"];
+    confirm: boolean;
+    confirmationPhrase?: string | null;
+  }): Promise<UninstallAccepted>;
+  openUninstallDataDir(): Promise<SystemOpenResult>;
   updateAppSettings(
     mediaCacheQuotaBytes: number,
     autoUpdateEnabled: boolean,
@@ -1534,6 +1554,14 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         await client.GET("/api/v1/sources/probe", { headers: requestHeaders() }),
       );
     },
+    async openSourceDataAccessHelper(action) {
+      return unwrap(
+        await client.POST("/api/v1/sources/data-access/open", {
+          headers: requestHeaders(),
+          body: { action },
+        }),
+      );
+    },
     async listSources() {
       return unwrap(
         await client.GET("/api/v1/sources", { headers: requestHeaders() }),
@@ -2018,6 +2046,53 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
             interval_minutes: input.intervalMinutes,
             include_originals: input.includeOriginals,
           },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getAutostartStatus() {
+      return unwrap(
+        await client.GET("/api/v1/autostart", { headers: requestHeaders() }),
+      );
+    },
+    async updateAutostart(input) {
+      return unwrap(
+        await client.PUT("/api/v1/autostart", {
+          body: {
+            enabled: input.enabled,
+            start_hidden: input.startHidden,
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async openAutostartSystemSettings() {
+      return unwrap(
+        await client.POST("/api/v1/autostart/open-settings", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getUninstallPreview() {
+      return unwrap(
+        await client.GET("/api/v1/uninstall/preview", { headers: requestHeaders() }),
+      );
+    },
+    async startUninstall(input) {
+      return unwrap(
+        await client.POST("/api/v1/uninstall", {
+          body: {
+            mode: input.mode,
+            confirm: input.confirm,
+            confirmation_phrase: input.confirmationPhrase ?? null,
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async openUninstallDataDir() {
+      return unwrap(
+        await client.POST("/api/v1/uninstall/open-data-dir", {
           headers: requestHeaders(),
         }),
       );

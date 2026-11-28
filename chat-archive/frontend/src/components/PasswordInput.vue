@@ -57,9 +57,9 @@ defineExpose({ focus: () => input.value?.focus() });
 }
 
 .password-input-control:focus-visible {
-  border-color: var(--accent-solid);
-  outline: 2px solid var(--accent-solid);
-  outline-offset: 2px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 .password-input-control[aria-invalid="true"] {
@@ -67,7 +67,9 @@ defineExpose({ focus: () => input.value?.focus() });
 }
 
 .password-input-control[aria-invalid="true"]:focus-visible {
-  outline-color: var(--danger);
+  border-color: var(--danger);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow-danger);
 }
 
 .password-input-toggle {

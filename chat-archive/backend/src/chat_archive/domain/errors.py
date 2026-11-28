@@ -156,6 +156,12 @@ class ErrorCode(str, Enum):
     FEEDBACK_PAYLOAD_TOO_LARGE = "FEEDBACK_PAYLOAD_TOO_LARGE"
     # 这台电脑上替用户操作微信界面做不到：不是 Windows，或桌面依赖（系统 OCR）没装（PSU-2.187）。
     WECHAT_UI_UNAVAILABLE = "WECHAT_UI_UNAVAILABLE"
+    AUTOSTART_UNAVAILABLE = "AUTOSTART_UNAVAILABLE"
+    AUTOSTART_UPDATE_FAILED = "AUTOSTART_UPDATE_FAILED"
+    UNINSTALL_UNAVAILABLE = "UNINSTALL_UNAVAILABLE"
+    UNINSTALL_BUSY = "UNINSTALL_BUSY"
+    UNINSTALL_DECLINED = "UNINSTALL_DECLINED"
+    UNINSTALL_CONFIRMATION_REQUIRED = "UNINSTALL_CONFIRMATION_REQUIRED"
 
 
 # 错误码 → HTTP 状态。两端共用一张：本地 API 与远程端的浏览器 BFF 说的是同一份
@@ -253,6 +259,12 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.FEEDBACK_UPSTREAM_PROTOCOL_ERROR: 502,
     ErrorCode.FEEDBACK_PAYLOAD_TOO_LARGE: 413,
     ErrorCode.WECHAT_UI_UNAVAILABLE: 409,
+    ErrorCode.AUTOSTART_UNAVAILABLE: 409,
+    ErrorCode.AUTOSTART_UPDATE_FAILED: 503,
+    ErrorCode.UNINSTALL_UNAVAILABLE: 409,
+    ErrorCode.UNINSTALL_BUSY: 409,
+    ErrorCode.UNINSTALL_DECLINED: 409,
+    ErrorCode.UNINSTALL_CONFIRMATION_REQUIRED: 400,
     ErrorCode.REMOTE_SIGN_IN_REQUIRED: 401,
     ErrorCode.REMOTE_SIGN_IN_REJECTED: 401,
     ErrorCode.REMOTE_SIGN_IN_THROTTLED: 429,
@@ -403,6 +415,12 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.FEEDBACK_UPSTREAM_PROTOCOL_ERROR: "反馈平台返回了无法识别的响应",
     ErrorCode.FEEDBACK_PAYLOAD_TOO_LARGE: "反馈内容或附件过大，请删掉一些附件后重试",
     ErrorCode.WECHAT_UI_UNAVAILABLE: "这台电脑上没法替你操作微信，请在微信里手动打开清理页",
+    ErrorCode.AUTOSTART_UNAVAILABLE: "当前运行方式不支持配置开机自动启动",
+    ErrorCode.AUTOSTART_UPDATE_FAILED: "暂时无法修改系统的开机自动启动设置，请稍后重试",
+    ErrorCode.UNINSTALL_UNAVAILABLE: "当前运行方式不支持在应用内直接卸载",
+    ErrorCode.UNINSTALL_BUSY: "当前有导入或同步任务正在进行，请等待结束后再卸载",
+    ErrorCode.UNINSTALL_DECLINED: "已取消卸载",
+    ErrorCode.UNINSTALL_CONFIRMATION_REQUIRED: "请完整勾选风险确认并输入正确的确认短语",
 }
 _JOB_REF = re.compile(r"^job_[A-Za-z0-9_-]{8,64}$")
 _DETAILS_REF = re.compile(r"^diag_[A-Za-z0-9_-]{8,64}$")

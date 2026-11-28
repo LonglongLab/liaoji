@@ -18,6 +18,16 @@ class ForwardMediaPublicationStore(Protocol):
     ) -> bool: ...
 
 
+@runtime_checkable
+class ForwardMediaPublicationBatchStore(ForwardMediaPublicationStore, Protocol):
+    def forward_media_publications_confirmed_batch(
+        self,
+        archive_id: str,
+        device_id: str,
+        items: Sequence[tuple[str, str]],
+    ) -> tuple[bool, ...]: ...
+
+
 class MetadataConflictError(RuntimeError):
     """A stable identity was reused with conflicting content or sequence."""
 

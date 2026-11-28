@@ -25,6 +25,7 @@ FORWARD_MEDIA_MIN_VERSION = 14
 # received from another capture whose parser rendered the summary differently.
 FORWARD_MEDIA_ENRICHMENT_MIN_VERSION = 15
 FORWARD_MEDIA_PUBLICATION_MIN_VERSION = 16
+FORWARD_MEDIA_BATCH_VERIFY_MIN_VERSION = 17
 
 # The two versions that changed the *upload* bytes, named rather than compared
 # against ``LOCAL_RECORD_MODEL_VERSION``. That shortcut held only while this
@@ -352,6 +353,38 @@ class RosterPublisher(Protocol):
         archive_id: str,
         source_account_id: str,
         roster: OutboxRosterSlice,
+    ) -> None: ...
+
+
+@runtime_checkable
+class MetadataDigestStore(Protocol):
+    """Optional derivable cache of last successfully published metadata digests (PSU-2.287)."""
+
+    def published_metadata_digest(
+        self,
+        *,
+        archive_id: str,
+        device_id: str,
+        source_account_id: str,
+        kind: str,
+    ) -> str | None: ...
+
+    def note_published_metadata_digest(
+        self,
+        *,
+        archive_id: str,
+        device_id: str,
+        source_account_id: str,
+        kind: str,
+        digest_sha256: str,
+    ) -> None: ...
+
+    def clear_published_metadata_digests(
+        self,
+        *,
+        archive_id: str,
+        device_id: str,
+        source_account_id: str,
     ) -> None: ...
 
 

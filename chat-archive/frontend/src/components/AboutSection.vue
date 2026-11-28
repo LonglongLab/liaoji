@@ -12,6 +12,7 @@ import {
 } from "@/lib/buildInfo";
 
 const workspace = useWorkspace();
+const emit = defineEmits<{ openUninstall: [] }>();
 </script>
 
 <template>
@@ -150,6 +151,32 @@ const workspace = useWorkspace();
           </p>
         </div>
       </details>
+      <div
+        v-if="workspace === 'local'"
+        id="uninstall"
+        class="settings-row"
+        data-testid="about-uninstall-row"
+      >
+        <div class="settings-row-main">
+          <div class="settings-row-title">
+            卸载聊记
+          </div>
+          <div class="settings-row-sub">
+            移除应用，并决定是否保留本机聊天档案
+          </div>
+        </div>
+        <div class="settings-row-trail">
+          <AppAction
+            class="button danger"
+            variant="quiet"
+            type="button"
+            data-testid="open-uninstall"
+            @click="emit('openUninstall')"
+          >
+            卸载…
+          </AppAction>
+        </div>
+      </div>
     </div>
   </section>
 </template>

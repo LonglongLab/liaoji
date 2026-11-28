@@ -11,6 +11,9 @@ from contextlib import contextmanager
 
 from starlette.requests import Request
 
+from chat_archive.source_bucket import normalize_source_bucket
+from chat_archive.source_bucket import parse_ip_address as _parse_ip
+
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPNetwork, ...] = (
@@ -21,8 +24,6 @@ DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPNetwork, ...] = (
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("fc00::/7"),
 )
-
-_MAX_SOURCE_LENGTH = 256
 
 
 class ConcurrencyLimitExceeded(Exception):
@@ -40,27 +41,6 @@ def parse_trusted_proxies(raw: str | None) -> tuple[IPNetwork, ...] | None:
             continue
         networks.append(ipaddress.ip_network(token, strict=False))
     return tuple(networks) if networks else None
-
-
-def _parse_ip(candidate: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    text = candidate.strip()
-    if not text:
-        return None
-    if text.startswith("[") and "]" in text:
-        bracket_end = text.find("]")
-        text = text[1:bracket_end]
-    elif text.count(":") == 1 and "." in text:
-        host, _port = text.split(":", 1)
-        text = host
-    if "%" in text:
-        text = text.split("%", 1)[0]
-    try:
-        parsed = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
-        return parsed.ipv4_mapped
-    return parsed
 
 
 def _ip_in_networks(peer: str, networks: Sequence[IPNetwork]) -> bool:
@@ -89,19 +69,6 @@ def extract_client_source(
             if hops:
                 return hops[-1]
     return peer or "unknown"
-
-
-def normalize_source_bucket(source: str) -> str:
-    """Normalize client source into a rate-limit bucket (aggregating IPv6 addresses to /64)."""
-    cleaned = source.strip()[:_MAX_SOURCE_LENGTH]
-    if not cleaned:
-        return "unknown"
-    addr = _parse_ip(cleaned)
-    if addr is None:
-        return cleaned
-    if isinstance(addr, ipaddress.IPv6Address):
-        return str(ipaddress.IPv6Network((addr, 64), strict=False))
-    return str(addr)
 
 
 class SlidingWindowLimiter:

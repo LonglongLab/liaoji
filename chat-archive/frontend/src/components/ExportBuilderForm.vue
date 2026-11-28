@@ -282,7 +282,7 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
             class="export-note"
             data-testid="export-fragment-hint"
           >
-            这里导出整段聊天的离线网页包；如只需保存几条消息或生成长图，请在聊天页右键或长按消息选「多选 → 导出」。
+            这里导出整段聊天的离线网页包；如只需保存几条消息或生成长图，可先在聊天页右键或长按。然后选择「多选 → 导出」。
           </p>
         </header>
         <div class="wizard-body">

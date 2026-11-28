@@ -54,7 +54,9 @@ SCHEMA_VERSION = "0008"
 # 远端据此把同一个微信在两台机器上的两条上传流认成一个账号——本机的 `acc_…`、
 # 微信数据目录名与 `source_instance_id` 全都绑着"这台机器"，两台机器算不出同一个值。
 # 读侧一个字段都没加：归并是把 `source_account_id` 这一列的值换掉，不是换口径。
-RECORD_MODEL_VERSION = 16
+# v17（PSU-2.287）= 批量媒体发布回执核验端点（POST /sync/forward-media-publications/verify），
+# 纯读侧批量加法，上传字节仍维持 v14。
+RECORD_MODEL_VERSION = 17
 
 
 def record_model_version_of(metadata_store: object) -> int:
@@ -85,8 +87,10 @@ def record_model_version_of(metadata_store: object) -> int:
         and isinstance(metadata_store, RosterMetadataStore)
         and isinstance(metadata_store, SearchableMetadataStore)
     ):
-        if getattr(metadata_store, "supports_forward_media_publications", False):
+        if getattr(metadata_store, "supports_forward_media_batch_verify", False):
             return RECORD_MODEL_VERSION
+        if getattr(metadata_store, "supports_forward_media_publications", False):
+            return 16
         if getattr(metadata_store, "supports_forward_media_enrichment", False):
             return 15
         return 14 if getattr(metadata_store, "supports_forward_media", False) else 13

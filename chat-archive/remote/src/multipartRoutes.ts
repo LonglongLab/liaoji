@@ -1,5 +1,6 @@
 import { type AuthContext, requireOwnArchive } from "./auth";
 import {
+  BodyLimitError,
   MAX_JSON_BODY_BYTES,
   errorResponse,
   jsonResponse,
@@ -266,7 +267,10 @@ export const handleMultipartPlan = async (
   let parsed: unknown;
   try {
     parsed = await readBoundedJson(request, MAX_PLAN_BODY_BYTES);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      return errorResponse("PAYLOAD_TOO_LARGE", error.message);
+    }
     return invalid("请求体必须是大小受限的合法 JSON。");
   }
   if (!isPlanBody(parsed)) return invalid("上传计划字段缺失或类型错误。");

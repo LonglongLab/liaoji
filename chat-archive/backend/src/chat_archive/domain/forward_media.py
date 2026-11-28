@@ -76,7 +76,11 @@ def publication_covers(expected: str, observed: str | None) -> bool:
         got = media_ref(found.get("remote_media"))
         if got is None or (wanted["variant"] == "original" and got["variant"] != "original"):
             return False
-        if got["sha256"] != wanted["sha256"] and got["size"] < wanted["size"]:
+        if (
+            got["variant"] == wanted["variant"]
+            and got["sha256"] != wanted["sha256"]
+            and got["size"] < wanted["size"]
+        ):
             return False
     return True
 

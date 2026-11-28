@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.agent_access.policy import Grant, PolicyStore, token_digest
 from chat_archive.agent_access.tools import Document
-from chat_archive.server.rate_limit import normalize_source_bucket
+from chat_archive.source_bucket import normalize_source_bucket
 
 _PKCE = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z")
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}\Z")

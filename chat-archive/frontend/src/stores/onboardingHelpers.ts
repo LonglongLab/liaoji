@@ -9,6 +9,7 @@ export type OnboardingStep =
   | "loading"
   | "welcome"
   | "detecting"
+  | "permission"
   | "source"
   | "key"
   | "import"

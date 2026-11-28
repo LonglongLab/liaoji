@@ -314,6 +314,34 @@ const memberName = computed(() =>
   senderNameLookup([...props.messagesById.values(), ...(props.windowItems ?? [])]),
 );
 const totalSize = computed(() => virtualizer.value.getTotalSize());
+const currentRowsKey = (): string =>
+  `${String(props.rows.length)}:${props.rows[0]?.message.id ?? ""}:${props.rows.at(-1)?.message.id ?? ""}`;
+let lastTotalSizeRowsKey = currentRowsKey();
+watch(
+  totalSize,
+  () => {
+    const rowsKey = currentRowsKey();
+    if (rowsKey !== lastTotalSizeRowsKey) {
+      lastTotalSizeRowsKey = rowsKey;
+      return;
+    }
+    if (
+      !followingLatest
+      || props.loading
+      || props.windowItems !== null
+      || prependAnchor !== null
+      || nearbyLatestScrolling
+      || props.rows.length === 0
+    ) return;
+    const scroll = scrollRef.value;
+    if (scroll === null || scroll.clientHeight === 0) return;
+    if (distanceFromBottom(scroll.scrollTop, scroll.clientHeight, scroll.scrollHeight) > 1) {
+      scroll.scrollTop = scroll.scrollHeight;
+      showScrollToBottom.value = false;
+    }
+  },
+  { flush: "post" },
+);
 
 type ViewerItem = {
   attachment: RenderMessage["attachments"][number];
@@ -451,6 +479,8 @@ type TranscriptAnchor = {
 let prependAnchor: TranscriptAnchor | null = null;
 let windowPrependAnchor: TranscriptAnchor | null = null;
 let suppressTopLoad = props.windowItems !== null && props.highlightedId !== null;
+let suppressedMainScrollSeen = false;
+let suppressedWindowScrollSeen = false;
 let scrollRestoreGeneration = 0;
 let followGeneration = 0;
 let followingLatest = true;
@@ -589,6 +619,10 @@ const restoreTranscriptAnchor = (anchor: TranscriptAnchor, generation: number, i
       globalThis.requestAnimationFrame(settle);
     } else {
       suppressTopLoad = false;
+      if (inWindow && props.windowItems !== null) {
+        requestOlderWindow();
+        requestNewerWindow();
+      }
     }
   };
   if (typeof globalThis.requestAnimationFrame === "function") {
@@ -677,7 +711,12 @@ const onScroll = (): void => {
   const current = scrollRef.value;
   followingLatest = current !== null && distanceFromBottom(current.scrollTop, current.clientHeight, current.scrollHeight) <= 1;
   if (followingLatest) nearbyLatestScrolling = false;
-  if (!suppressTopLoad) { requestOlderMessages(); requestNewerMessages(); }
+  if (suppressTopLoad) {
+    suppressedMainScrollSeen = true;
+  } else {
+    requestOlderMessages();
+    requestNewerMessages();
+  }
   const scrollElement = scrollRef.value;
   showScrollToBottom.value = !nearbyLatestScrolling && scrollElement !== null && shouldShowScrollToBottom(
     distanceFromBottom(
@@ -689,6 +728,10 @@ const onScroll = (): void => {
 };
 
 const onWindowScroll = (): void => {
+  if (suppressTopLoad) {
+    suppressedWindowScrollSeen = true;
+    return;
+  }
   requestOlderWindow();
   requestNewerWindow();
 };
@@ -706,12 +749,35 @@ watch(
 
 watch(
   () => props.windowItems,
-  async () => {
+  async (items, previousItems) => {
     const anchor = windowPrependAnchor;
     if (anchor === null) return;
     windowPrependAnchor = null;
+    if (items !== null && previousItems != null && items[0]?.id === previousItems[0]?.id) {
+      return;
+    }
     await nextTick();
     restoreTranscriptAnchor(anchor, scrollRestoreGeneration, true);
+  },
+);
+
+watch(
+  () => props.windowFetchingNewer,
+  async (fetching, wasFetching) => {
+    if (wasFetching && !fetching && props.windowItems !== null) {
+      await nextTick();
+      requestOlderWindow();
+    }
+  },
+);
+
+watch(
+  () => props.windowFetchingMore,
+  async (fetching, wasFetching) => {
+    if (wasFetching && !fetching && props.windowItems !== null) {
+      await nextTick();
+      requestNewerWindow();
+    }
   },
 );
 
@@ -782,16 +848,36 @@ const measureRow = (el: Element | ComponentPublicInstance | null): void => {
   }
 };
 
+const releaseMainScrollLoadGate = (): void => {
+  const flush = (): void => {
+    suppressTopLoad = false;
+    if (suppressedMainScrollSeen) {
+      suppressedMainScrollSeen = false;
+      requestOlderMessages();
+      requestNewerMessages();
+    }
+  };
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    globalThis.requestAnimationFrame(flush);
+  } else {
+    flush();
+  }
+};
+
 const scrollToIndex = (index: number, align: "center" | "end" = "center"): void => {
   suppressTopLoad = true;
-  virtualizer.value.scrollToIndex(index, { align });
-  if (typeof globalThis.requestAnimationFrame === "function") {
-    globalThis.requestAnimationFrame(() => {
-      suppressTopLoad = false;
-    });
-  } else {
-    suppressTopLoad = false;
+  const pinEnd = align === "end" && props.windowItems === null && index === props.rows.length - 1;
+  if (pinEnd) {
+    followingLatest = true;
+    lastTotalSizeRowsKey = currentRowsKey();
   }
+  virtualizer.value.scrollToIndex(index, { align });
+  if (pinEnd && scrollRef.value !== null && scrollRef.value.clientHeight > 0) {
+    scrollRef.value.scrollTop = Math.max(0, scrollRef.value.scrollHeight - scrollRef.value.clientHeight);
+    showScrollToBottom.value = false;
+  }
+  suppressedMainScrollSeen = false;
+  releaseMainScrollLoadGate();
 };
 
 const captureReadingPosition = (): void => {
@@ -818,8 +904,17 @@ const scrollToMessage = async (messageId: string): Promise<void> => {
     (element) => element.dataset.messageId === messageId,
   );
   row?.scrollIntoView({ block: "center", inline: "nearest" });
+  suppressedWindowScrollSeen = false;
   if (row !== undefined && pendingWindowTarget === messageId) pendingWindowTarget = null;
-  globalThis.requestAnimationFrame(() => { if (generation === scrollRestoreGeneration) suppressTopLoad = false; });
+  globalThis.requestAnimationFrame(() => {
+    if (generation !== scrollRestoreGeneration) return;
+    suppressTopLoad = false;
+    if (suppressedWindowScrollSeen) {
+      suppressedWindowScrollSeen = false;
+      requestOlderWindow();
+      requestNewerWindow();
+    }
+  });
 };
 watch([windowScrollRef, () => props.highlightedId, () => virtualizer.value.scrollRect?.height ?? 0, () => virtualizer.value.scrollElement], ([element, highlighted]) => {
   const target = pendingWindowTarget ?? highlighted;
@@ -841,9 +936,13 @@ const scrollToLatest = (mode: "nearby" | "loaded" = "loaded"): void => {
     nearbyLatestScrolling = !reducedMotion && scroll !== null;
     scroll?.scrollTo({ top: scroll.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   } else {
+    lastTotalSizeRowsKey = currentRowsKey();
     if (props.rows.length > 0) virtualizer.value.scrollToIndex(props.rows.length - 1, {
       align: "end", behavior: "auto",
     });
+    if (scroll !== null && scroll.clientHeight > 0) {
+      scroll.scrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+    }
     const channel = scroll?.querySelector<HTMLElement>(".transcript-virtual");
     if (channel !== undefined && channel !== null && typeof channel.animate === "function" && !reducedMotion) {
       // Only the newly loaded tail moves. Never animate across the old history.
@@ -853,11 +952,8 @@ const scrollToLatest = (mode: "nearby" | "loaded" = "loaded"): void => {
       ], { duration: 220, easing: "ease-out" });
     }
   }
-  if (typeof globalThis.requestAnimationFrame === "function") {
-    globalThis.requestAnimationFrame(() => { suppressTopLoad = false; });
-  } else {
-    suppressTopLoad = false;
-  }
+  suppressedMainScrollSeen = false;
+  releaseMainScrollLoadGate();
 };
 
 // ---------------------------------------------------------------------------

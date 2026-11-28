@@ -75,7 +75,10 @@ export const readBoundedBytes = async (
   const declared = request.headers.get("Content-Length");
   if (declared !== null) {
     const parsedLength = Number(declared);
-    if (!Number.isSafeInteger(parsedLength) || parsedLength < 0 || parsedLength > maxBytes) {
+    if (!Number.isSafeInteger(parsedLength) || parsedLength < 0) {
+      throw new Error("Content-Length 必须是非负整数。");
+    }
+    if (parsedLength > maxBytes) {
       throw new BodyLimitError("请求体超过允许大小。");
     }
   }

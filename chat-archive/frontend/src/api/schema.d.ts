@@ -605,6 +605,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/autostart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 读取本机开机自动启动的操作系统真实状态与隐藏窗口偏好；仅本地端可用。 */
+        get: operations["getAutostartStatus"];
+        /** @description 启用或关闭本机开机自动启动，并保存开机隐藏主窗口偏好；仅本地端可用。 */
+        put: operations["updateAutostart"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/autostart/open-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 打开操作系统启动项设置页（Windows 启动应用 / macOS 登录项）；仅本地端可用。 */
+        post: operations["openAutostartSystemSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uninstall/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 读取本机卸载前的数据账单、备份风险与可卸载状态；仅本地端可用。 */
+        get: operations["getUninstallPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uninstall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 确认后安排退出并启动脱离卸载助手；彻底删除本机数据时必须提供固定确认短语。 */
+        post: operations["startUninstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uninstall/open-data-dir": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 在系统文件管理器中打开聊记本地数据目录；仅本地端可用。 */
+        post: operations["openUninstallDataDir"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/transcription": {
         parameters: {
             query?: never;
@@ -2174,6 +2260,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources/data-access/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["openSourceDataAccessHelper"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources": {
         parameters: {
             query?: never;
@@ -2660,6 +2762,15 @@ export interface components {
             key_version_supported?: boolean | null;
             /** @description 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。 */
             available_key_methods: ("passive" | "debugger")[];
+            /**
+             * @description 本机微信数据目录读取权限状态；不适用于当前平台或未探测时为 null。
+             * @enum {string|null}
+             */
+            data_access_status?: "granted" | "denied" | "not_found" | null;
+            /** @description 是否可从当前本机桌面环境直链打开磁盘权限系统设置。 */
+            can_open_data_access_settings?: boolean;
+            /** @description 刚完成覆盖/整包更新重启（--after-update）且当前磁盘读取权限被拒时为 true，提示用户先移除旧权限条目再重新添加。 */
+            data_access_regrant_recommended?: boolean;
         };
         SourceSummary: {
             id: string;
@@ -3936,6 +4047,61 @@ export interface components {
             interval_minutes: number;
             include_originals: boolean;
         };
+        AutostartStatus: {
+            /** @enum {string} */
+            platform: "windows" | "macos" | "other";
+            /** @enum {string} */
+            state: "enabled" | "disabled" | "disabled_by_system" | "requires_approval" | "unavailable";
+            enabled: boolean;
+            start_hidden: boolean;
+            can_open_system_settings: boolean;
+            /** @enum {string|null} */
+            unavailable_reason: "unsupported_platform" | "install_location_required" | "development_mode" | null;
+        };
+        AutostartUpdateRequest: {
+            enabled: boolean;
+            start_hidden: boolean;
+        };
+        SystemOpenResult: {
+            opened: boolean;
+        };
+        UninstallPreview: {
+            /** @enum {string} */
+            platform: "windows" | "macos" | "other";
+            available: boolean;
+            /** @enum {string|null} */
+            unavailable_reason: "development_mode" | "install_location_required" | "unsupported_platform" | null;
+            /** @enum {string} */
+            install_mode: "installer" | "app_bundle" | "portable" | "development";
+            data_dir: string;
+            has_running_jobs: boolean;
+            conversation_count: number;
+            message_count: number;
+            archive_bytes: number;
+            media_cache_bytes: number;
+            export_count: number;
+            export_bytes: number;
+            total_local_bytes: number;
+            remote_configured: boolean;
+            unsynced_message_count: number | null;
+            unsynced_attachment_count: number | null;
+            /** @enum {string} */
+            backup_risk: "unbacked" | "unsynced" | "synced" | "unknown";
+            confirmation_phrase: string;
+            wechat_data_untouched: boolean;
+        };
+        UninstallRequest: {
+            /** @enum {string} */
+            mode: "app_only" | "app_and_data";
+            confirm: boolean;
+            confirmation_phrase?: string | null;
+        };
+        UninstallAccepted: {
+            accepted: boolean;
+            /** @enum {string} */
+            mode: "app_only" | "app_and_data";
+            closing: boolean;
+        };
         UpdateStatus: {
             configured: boolean;
             current_version: string;
@@ -4211,7 +4377,7 @@ export interface components {
             description: string;
             contact?: string;
             /** @enum {string} */
-            submitted_type: "bug" | "improvement" | "question" | "unclear";
+            submitted_type: "bug" | "improvement" | "requirement" | "other" | "question" | "unclear";
             /** @constant */
             source_type?: "manual";
             attachments?: components["schemas"]["FeedbackAttachment"][];
@@ -5525,6 +5691,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoSyncStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getAutostartStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前开机自动启动状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutostartStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateAutostart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutostartUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的操作系统开机自动启动状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutostartStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    openAutostartSystemSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 是否成功调起系统设置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOpenResult"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getUninstallPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 卸载预览与本机数据账单 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UninstallPreview"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    startUninstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UninstallRequest"];
+            };
+        };
+        responses: {
+            /** @description 已接受卸载请求，应用即将退出并执行卸载 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UninstallAccepted"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    openUninstallDataDir: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 是否成功打开目录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOpenResult"];
                 };
             };
             default: components["responses"]["ErrorResponse"];
@@ -8112,6 +8412,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceProbe"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    openSourceDataAccessHelper: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "settings" | "reveal_app";
+                };
+            };
+        };
+        responses: {
+            /** @description 本机磁盘权限引导系统入口触发结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "opened" | "unavailable";
+                    };
                 };
             };
             default: components["responses"]["ErrorResponse"];

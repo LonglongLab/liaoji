@@ -239,6 +239,11 @@ export const useOnboardingStore = defineStore("onboarding", {
         this.sources = sourcePage.items;
         this.selectedSourceId = sourcePage.items.length === 1 ? sourcePage.items[0]?.id ?? null : null;
         if (sourcePage.items.length === 0) {
+          if (sourceProbe.data_access_status === "denied") {
+            this.flowError = null;
+            this.step = "permission";
+            return;
+          }
           this.flowError = {
             code: "SOURCE_NOT_FOUND",
             message: "没有找到可归档的微信账号。请先登录微信，再重新检测。",
@@ -255,6 +260,10 @@ export const useOnboardingStore = defineStore("onboarding", {
       } finally {
         this.busy = false;
       }
+    },
+    async recheckDataAccess(api: ArchiveApi): Promise<void> {
+      if (this.step !== "permission" || this.busy) return;
+      await this.detect(api);
     },
     // Acquiring a key needs the client running and reading a consistent source
     // needs it closed, so the probe taken at detection is stale by design on

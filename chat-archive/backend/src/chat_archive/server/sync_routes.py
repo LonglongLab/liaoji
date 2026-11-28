@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import cast
 
 from fastapi import FastAPI, Query, Request
@@ -18,6 +19,7 @@ from chat_archive.ports.metadata import (
     ConversationInput,
     ConversationMemberInput,
     ConversationProfileInput,
+    ForwardMediaPublicationBatchStore,
     ForwardMediaPublicationStore,
     IdentityInput,
     MetadataStore,
@@ -44,6 +46,8 @@ _MAX_BATCH_CONVERSATIONS = 500
 # A display name, not a document. The local column is unbounded TEXT, so
 # the bound has to be asserted here rather than assumed upstream.
 _MAX_ACCOUNT_NAME_LENGTH = 256
+_MAX_PUBLICATION_VERIFY_ITEMS = 100
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _conflict(entry: ConflictRecord) -> dict[str, object]:
@@ -443,6 +447,61 @@ def _apply_batch_metadata(
 def register_sync_routes(
     app: FastAPI, auth_store: DeviceAuthStore, metadata_store: MetadataStore
 ) -> None:
+    @app.post("/api/v1/archives/{archive_id}/sync/forward-media-publications/verify")
+    async def verify_forward_media_publications(
+        archive_id: str,
+        request: Request,
+    ) -> dict[str, object]:
+        auth = await run_in_threadpool(authenticate_request, request, archive_id, auth_store)
+        if not isinstance(metadata_store, ForwardMediaPublicationBatchStore) or not getattr(
+            metadata_store, "supports_forward_media_batch_verify", False,
+        ):
+            raise RemoteServerError("NOT_FOUND", "资源不存在。")
+        payload = await _json_body(request)
+        if set(payload) != {"items"} or not isinstance(payload.get("items"), list):
+            raise RemoteServerError("QUERY_INVALID", "批量核验请求格式不正确。")
+        raw_items = cast(list[object], payload["items"])
+        if not raw_items or len(raw_items) > _MAX_PUBLICATION_VERIFY_ITEMS:
+            raise RemoteServerError(
+                "QUERY_INVALID",
+                f"核验条数必须在 1 到 {_MAX_PUBLICATION_VERIFY_ITEMS} 之间。",
+            )
+        pairs: list[tuple[str, str]] = []
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                raise RemoteServerError("QUERY_INVALID", "核验条目格式不正确。")
+            item = cast(dict[str, object], entry)
+            if set(item) != {"record_key", "publication_sha256"}:
+                raise RemoteServerError("QUERY_INVALID", "核验条目字段不正确。")
+            record_key = item.get("record_key")
+            publication_sha256 = item.get("publication_sha256")
+            if (
+                not isinstance(record_key, str)
+                or not 1 <= len(record_key) <= 256
+                or not isinstance(publication_sha256, str)
+                or _SHA256_HEX_RE.fullmatch(publication_sha256) is None
+            ):
+                raise RemoteServerError("QUERY_INVALID", "记录标识或摘要格式不正确。")
+            pairs.append((record_key, publication_sha256))
+        confirmed = await run_in_threadpool(
+            metadata_store.forward_media_publications_confirmed_batch,
+            archive_id,
+            auth.device_id,
+            pairs,
+        )
+        return {
+            "results": [
+                {
+                    "record_key": record_key,
+                    "publication_sha256": publication_sha256,
+                    "confirmed": bool(is_confirmed),
+                }
+                for (record_key, publication_sha256), is_confirmed in zip(
+                    pairs, confirmed, strict=True
+                )
+            ]
+        }
+
     @app.get("/api/v1/archives/{archive_id}/sync/forward-media-publications/{record_key}")
     def forward_media_publication(
         archive_id: str, record_key: str, request: Request,

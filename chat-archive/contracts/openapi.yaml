@@ -803,6 +803,87 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AutoSyncStatus" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/autostart:
+    get:
+      operationId: getAutostartStatus
+      x-chat-archive-deployments: [local]
+      description: 读取本机开机自动启动的操作系统真实状态与隐藏窗口偏好；仅本地端可用。
+      responses:
+        "200":
+          description: 当前开机自动启动状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AutostartStatus" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    put:
+      operationId: updateAutostart
+      x-chat-archive-deployments: [local]
+      description: 启用或关闭本机开机自动启动，并保存开机隐藏主窗口偏好；仅本地端可用。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AutostartUpdateRequest" }
+      responses:
+        "200":
+          description: 更新后的操作系统开机自动启动状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AutostartStatus" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/autostart/open-settings:
+    post:
+      operationId: openAutostartSystemSettings
+      x-chat-archive-deployments: [local]
+      description: 打开操作系统启动项设置页（Windows 启动应用 / macOS 登录项）；仅本地端可用。
+      responses:
+        "200":
+          description: 是否成功调起系统设置
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemOpenResult" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/uninstall/preview:
+    get:
+      operationId: getUninstallPreview
+      x-chat-archive-deployments: [local]
+      description: 读取本机卸载前的数据账单、备份风险与可卸载状态；仅本地端可用。
+      responses:
+        "200":
+          description: 卸载预览与本机数据账单
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UninstallPreview" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/uninstall:
+    post:
+      operationId: startUninstall
+      x-chat-archive-deployments: [local]
+      description: 确认后安排退出并启动脱离卸载助手；彻底删除本机数据时必须提供固定确认短语。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UninstallRequest" }
+      responses:
+        "200":
+          description: 已接受卸载请求，应用即将退出并执行卸载
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UninstallAccepted" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/uninstall/open-data-dir:
+    post:
+      operationId: openUninstallDataDir
+      x-chat-archive-deployments: [local]
+      description: 在系统文件管理器中打开聊记本地数据目录；仅本地端可用。
+      responses:
+        "200":
+          description: 是否成功打开目录
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemOpenResult" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/transcription:
     put:
       operationId: updateTranscriptionSettings
@@ -2946,6 +3027,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SourceProbe" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/data-access/open:
+    post:
+      operationId: openSourceDataAccessHelper
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [settings, reveal_app]
+      responses:
+        "200":
+          description: 本机磁盘权限引导系统入口触发结果
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [opened, unavailable]
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/sources:
     get:
       operationId: listSources
@@ -3706,6 +3816,16 @@ components:
           type: array
           description: 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。
           items: { type: string, enum: [passive, debugger] }
+        data_access_status:
+          type: [string, "null"]
+          enum: [granted, denied, not_found, null]
+          description: 本机微信数据目录读取权限状态；不适用于当前平台或未探测时为 null。
+        can_open_data_access_settings:
+          type: boolean
+          description: 是否可从当前本机桌面环境直链打开磁盘权限系统设置。
+        data_access_regrant_recommended:
+          type: boolean
+          description: 刚完成覆盖/整包更新重启（--after-update）且当前磁盘读取权限被拒时为 true，提示用户先移除旧权限条目再重新添加。
     SourceSummary:
       type: object
       additionalProperties: false
@@ -6063,6 +6183,93 @@ components:
           minimum: 5
           maximum: 1440
         include_originals: { type: boolean }
+    AutostartStatus:
+      type: object
+      additionalProperties: false
+      required:
+        [platform, state, enabled, start_hidden, can_open_system_settings, unavailable_reason]
+      properties:
+        platform:
+          type: string
+          enum: [windows, macos, other]
+        state:
+          type: string
+          enum: [enabled, disabled, disabled_by_system, requires_approval, unavailable]
+        enabled: { type: boolean }
+        start_hidden: { type: boolean }
+        can_open_system_settings: { type: boolean }
+        unavailable_reason:
+          type: [string, "null"]
+          enum: [unsupported_platform, install_location_required, development_mode, null]
+    AutostartUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled, start_hidden]
+      properties:
+        enabled: { type: boolean }
+        start_hidden: { type: boolean }
+    SystemOpenResult:
+      type: object
+      additionalProperties: false
+      required: [opened]
+      properties:
+        opened: { type: boolean }
+    UninstallPreview:
+      type: object
+      additionalProperties: false
+      required:
+        [platform, available, unavailable_reason, install_mode, data_dir, has_running_jobs,
+         conversation_count, message_count, archive_bytes, media_cache_bytes, export_count,
+         export_bytes, total_local_bytes, remote_configured, unsynced_message_count,
+         unsynced_attachment_count, backup_risk, confirmation_phrase, wechat_data_untouched]
+      properties:
+        platform:
+          type: string
+          enum: [windows, macos, other]
+        available: { type: boolean }
+        unavailable_reason:
+          type: [string, "null"]
+          enum: [development_mode, install_location_required, unsupported_platform, null]
+        install_mode:
+          type: string
+          enum: [installer, app_bundle, portable, development]
+        data_dir: { type: string }
+        has_running_jobs: { type: boolean }
+        conversation_count: { type: integer, minimum: 0 }
+        message_count: { type: integer, minimum: 0 }
+        archive_bytes: { type: integer, minimum: 0 }
+        media_cache_bytes: { type: integer, minimum: 0 }
+        export_count: { type: integer, minimum: 0 }
+        export_bytes: { type: integer, minimum: 0 }
+        total_local_bytes: { type: integer, minimum: 0 }
+        remote_configured: { type: boolean }
+        unsynced_message_count: { type: [integer, "null"], minimum: 0 }
+        unsynced_attachment_count: { type: [integer, "null"], minimum: 0 }
+        backup_risk:
+          type: string
+          enum: [unbacked, unsynced, synced, unknown]
+        confirmation_phrase: { type: string }
+        wechat_data_untouched: { type: boolean }
+    UninstallRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, confirm]
+      properties:
+        mode:
+          type: string
+          enum: [app_only, app_and_data]
+        confirm: { type: boolean }
+        confirmation_phrase: { type: [string, "null"] }
+    UninstallAccepted:
+      type: object
+      additionalProperties: false
+      required: [accepted, mode, closing]
+      properties:
+        accepted: { type: boolean }
+        mode:
+          type: string
+          enum: [app_only, app_and_data]
+        closing: { type: boolean }
     UpdateStatus:
       type: object
       additionalProperties: false
@@ -6525,7 +6732,7 @@ components:
         description: { type: string, minLength: 1, maxLength: 12000 }
         # 空串＝不留联系方式。留了就会随反馈一起离开这台机器，界面须说清这点。
         contact: { type: string, maxLength: 240 }
-        submitted_type: { type: string, enum: [bug, improvement, question, unclear] }
+        submitted_type: { type: string, enum: [bug, improvement, requirement, other, question, unclear] }
         source_type: { type: string, const: manual }
         # maxItems 由上游定：share-worker.js 的 MAX_FEEDBACK_COMMENT_ATTACHMENTS
         # 是 5，第 6 个会被 FEEDBACK_ATTACHMENTS_TOO_MANY 拒收。

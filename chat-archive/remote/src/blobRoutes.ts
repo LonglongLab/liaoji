@@ -1,6 +1,7 @@
 import { type AuthContext, requireOwnArchive } from "./auth";
 import type { Env } from "./index";
 import {
+  BodyLimitError,
   errorResponse,
   jsonResponse,
   readBoundedBytes,
@@ -148,7 +149,10 @@ export const handleManifestUpsert = async (
   let parsed: unknown;
   try {
     parsed = await readBoundedJson(request);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      return errorResponse("PAYLOAD_TOO_LARGE", error.message);
+    }
     return invalid("请求体必须是大小受限的合法 JSON。");
   }
   if (!isManifestInput(parsed)) {
@@ -195,7 +199,10 @@ export const handleManifestReconcile = async (
   let parsed: unknown;
   try {
     parsed = await readBoundedJson(request);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      return errorResponse("PAYLOAD_TOO_LARGE", error.message);
+    }
     return invalid("请求体必须是大小受限的合法 JSON。");
   }
   if (!isReconcileBody(parsed)) {

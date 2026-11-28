@@ -853,7 +853,7 @@ onBeforeUnmount(() => {
 
 }
 .wechat-cleanup-seg button:focus-visible,
-.wechat-cleanup-details summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.wechat-cleanup-details summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .wechat-cleanup-state {
   display: flex;
   min-height: 68px;

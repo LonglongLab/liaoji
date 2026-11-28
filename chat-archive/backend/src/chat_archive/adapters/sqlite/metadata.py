@@ -52,6 +52,7 @@ from chat_archive.adapters.sqlite.guards import (
     DEFAULT_STATEMENT_ABORT_SECONDS,
     BoundedWriterLock,
 )
+from chat_archive.domain.forward_media import card_media_refs, media_publication
 from chat_archive.domain.identity import thumbnail_blob_id
 from chat_archive.domain.preview import conversation_preview
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
@@ -590,6 +591,7 @@ class SQLiteMetadataStore:
         self.supports_forward_media = forward_media_manifests is not None
         self.supports_forward_media_enrichment = forward_media_manifests is not None
         self.supports_forward_media_publications = forward_media_manifests is not None
+        self.supports_forward_media_batch_verify = forward_media_manifests is not None
         self._statement_abort_seconds = statement_abort_seconds
         # 欠搬行数的内存缓存，由 `refresh_conversation_merge_pending_rows` 写、
         # 健康探针读。进程内、按归档，重启就忘——忘掉之后答的是 `None`
@@ -657,6 +659,79 @@ class SQLiteMetadataStore:
                 return False
             blobs = self._publication_blob_ids(str(row[0]))
             return bool(blobs) and blobs.issubset(set(_decode_attachment_refs(row[1])))
+
+    def forward_media_publications_confirmed_batch(
+        self,
+        archive_id: str,
+        device_id: str,
+        items: Sequence[tuple[str, str]],
+    ) -> tuple[bool, ...]:
+        """Batch-verify whether each `(record_key, publication_sha256)` is durably published (PSU-2.287).
+
+        A pair is confirmed when either:
+        1. Canonical `archive_records(archive_id, record_key)` already carries the exact
+           `publication_sha256` manifest on `app_card_json` with all referenced blobs
+           present in `attachment_refs` (the standard single-device / canonical path), or
+        2. `forward_media_publications` holds an untampered supplemental receipt for
+           `(archive_id, record_key, device_id, publication_sha256)` whose blobs remain
+           present in `archive_records.attachment_refs` (cross-device legacy-gap path).
+        """
+        if not items:
+            return ()
+        unique_keys = list(dict.fromkeys(record_key for record_key, _sha in items))
+        requested_by_key: dict[str, set[str]] = {}
+        for record_key, pub_sha in items:
+            requested_by_key.setdefault(record_key, set()).add(pub_sha)
+        confirmed_pairs: set[tuple[str, str]] = set()
+        with closing(self._connect()) as connection:
+            for start in range(0, len(unique_keys), 200):
+                chunk = unique_keys[start : start + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                canonical_rows = connection.execute(
+                    "SELECT record_key, app_card_json, attachment_refs "
+                    "FROM archive_records "
+                    f"WHERE archive_id = ? AND record_key IN ({placeholders})",
+                    (archive_id, *chunk),
+                ).fetchall()
+                for record_key, card_raw, att_refs_raw in canonical_rows:
+                    key = str(record_key)
+                    if not isinstance(card_raw, str) or not card_raw:
+                        continue
+                    publication = media_publication(card_raw)
+                    if publication is None:
+                        continue
+                    pub_sha = publication[0]
+                    if pub_sha not in requested_by_key.get(key, ()):
+                        continue
+                    blobs = {ref["blob_id"] for ref in card_media_refs(card_raw)}
+                    if blobs and blobs.issubset(set(_decode_attachment_refs(att_refs_raw))):
+                        confirmed_pairs.add((key, pub_sha))
+
+                unresolved_chunk = [
+                    key
+                    for key in chunk
+                    if any((key, sha) not in confirmed_pairs for sha in requested_by_key[key])
+                ]
+                if not unresolved_chunk:
+                    continue
+                sub_placeholders = ",".join("?" for _ in unresolved_chunk)
+                rows = connection.execute(
+                    "SELECT p.record_key, p.publication_sha256, p.media_manifest_json, r.attachment_refs "
+                    "FROM forward_media_publications AS p "
+                    "JOIN archive_records AS r "
+                    "ON r.archive_id = p.archive_id AND r.record_key = p.record_key "
+                    f"WHERE p.archive_id = ? AND p.device_id = ? AND p.record_key IN ({sub_placeholders})",
+                    (archive_id, device_id, *unresolved_chunk),
+                ).fetchall()
+                for record_key, pub_sha, manifest_raw, att_refs_raw in rows:
+                    manifest = str(manifest_raw)
+                    sha = str(pub_sha)
+                    if hashlib.sha256(manifest.encode()).hexdigest() != sha:
+                        continue
+                    blobs = self._publication_blob_ids(manifest)
+                    if blobs and blobs.issubset(set(_decode_attachment_refs(att_refs_raw))):
+                        confirmed_pairs.add((str(record_key), sha))
+        return tuple((record_key, pub_sha) in confirmed_pairs for record_key, pub_sha in items)
 
     def _connect(self, *, wal: bool = False) -> sqlite3.Connection:
         return open_sqlite(

@@ -33,6 +33,9 @@
   --highlight-flash: rgba(214, 158, 46, 0.34);
   --link: #0a5fbf;
   --link-hover: #084c99;
+  --focus-ring: var(--accent-solid);
+  --focus-glow: rgb(19 122 61 / 0.16);
+  --focus-glow-danger: rgb(165 72 59 / 0.16);
   --radius-card: 10px;
   --radius-btn: 8px;
   --radius-pill: 20px;
@@ -133,11 +136,34 @@ summary {
 
 button:focus-visible,
 a:focus-visible,
-input:focus-visible,
 summary:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--link);
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible,
+input[type="range"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+main[tabindex="-1"]:focus,
+main[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]):focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
+}
+
+input[aria-invalid="true"]:focus-visible,
+textarea[aria-invalid="true"]:focus-visible,
+select[aria-invalid="true"]:focus-visible {
+  border-color: var(--danger);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow-danger);
 }
 
 button:disabled {
@@ -416,7 +442,7 @@ a:hover {
   background: var(--warn-bg);
 }
 
-.notice-warn strong {
+.notice-warn > strong {
   display: block;
   margin-bottom: 6px;
   color: var(--warn);
@@ -854,73 +880,71 @@ a:hover {
   font-size: 12px;
 }
 
-.import-options {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin-bottom: 22px;
-}
-
 .date-range-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-.date-range-grid label,
-.import-toggle-row label,
-.import-conversation-grid label {
+.date-range-grid label {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   color: var(--ink-soft);
   font-size: 13px;
 }
 
-.date-range-grid label {
-  align-items: stretch;
-  flex-direction: column;
-}
-
-.date-range-grid input {
-  min-height: 42px;
-  padding: 8px 10px;
+.date-range-grid .app-date-picker {
+  display: flex;
+  width: 100%;
+  overflow: hidden;
   border: 1px solid var(--rule);
   border-radius: var(--radius-btn);
-  background: var(--surface);
+  background: var(--surface-pop);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.date-range-grid .app-date-picker:focus-within {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-glow);
+}
+
+.date-range-grid .app-date-picker input {
+  min-width: 0;
+  flex: 1;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--ink);
   font: inherit;
 }
 
-.import-options fieldset {
-  padding: 12px 14px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-card);
+.date-range-grid .app-date-picker input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
-.import-options legend {
-  padding: 0 6px;
+.date-range-grid .app-date-picker .p-datepicker-dropdown {
+  width: 40px;
+  min-height: 42px;
+  flex: none;
+  border: 0;
+  border-left: 1px solid var(--rule-soft);
+  border-radius: 0;
+  background: transparent;
   color: var(--ink-soft);
-  font-size: 12px;
 }
 
-.import-conversation-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 16px;
-  max-height: 176px;
-  overflow-y: auto;
-}
-
-.import-toggle-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 20px;
+.date-range-grid .app-date-picker .p-datepicker-dropdown:hover {
+  background: var(--surface-sunken);
+  color: var(--ink-strong);
 }
 
 @media (max-width: 39.99rem) {
-  .date-range-grid,
-  .import-conversation-grid {
+  .date-range-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1621,7 +1645,7 @@ a:hover {
 .native-window-controls { display: flex; flex: none; align-items: center; align-self: stretch; gap: 2px; padding-left: 8px; border-left: 1px solid var(--rule-soft); }
 .native-window-controls button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-btn); background: transparent; color: var(--ink-soft); cursor: pointer; }
 .native-window-controls button:hover { background: var(--surface-sunken); color: var(--ink); }
-.native-window-controls button:focus-visible { outline: 2px solid var(--link); outline-offset: -3px; }
+.native-window-controls button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
 .native-window-controls .native-window-close:hover { background: var(--danger-bg); color: var(--danger); }
 .onboarding-topbar { flex: none; }
 .onboarding-topbar.has-native-controls { display: flex; height: 52px; align-items: center; padding-right: 4px; border-bottom: 1px solid var(--rule); background: var(--surface); }
@@ -1677,7 +1701,7 @@ a:hover {
 .account-switcher-pin:focus-visible,
 .account-default-clear:focus-visible,
 .account-add:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -2039,13 +2063,13 @@ a:hover {
   flex: none;
 }
 
-/* 更新横条（2026-09-26 原型 A）：一句话 + 一个主按钮；完整重扫收进「⋯」。 */
+/* 更新卡片与总览其余卡片统一暖纸底色，避免冷绿底割裂感。 */
 .overview-update-card {
   overflow: hidden;
   margin: 20px 0 0;
-  border: 1px solid var(--safe-border);
+  border: 1px solid var(--rule);
   border-radius: var(--radius-card);
-  background: var(--safe-bg);
+  background: var(--surface);
 }
 
 .overview-update {
@@ -2169,7 +2193,7 @@ a:hover {
 }
 
 .overview-conv:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2680,6 +2704,14 @@ a:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  /* Virtualizer geometry (`height` / `transform`) must apply synchronously so
+     scrollHeight reflects updated container sizing on the same frame. */
+  .transcript-virtual,
+  .transcript-row,
+  .transcript-virtual > .transcript-window-row {
+    transition: none !important;
+  }
 }
 
 @keyframes lh-fade {
@@ -2746,8 +2778,9 @@ a:hover {
 }
 
 .conv-filter input:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 1px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 .conv-list.is-searching .conv-filter input {
@@ -2831,7 +2864,7 @@ a:hover {
 .conv-search-contact:focus-visible,
 .conv-search-message:focus-visible,
 .conv-search-more:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2935,7 +2968,7 @@ a:hover {
 }
 
 .conv-item:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -3045,7 +3078,7 @@ a:hover {
 }
 
 .transcript-icon:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -3077,7 +3110,7 @@ a:hover {
 }
 
 .transcript-locate-return:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -4034,7 +4067,7 @@ a:hover {
 }
 
 .link-preview-card:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -4145,7 +4178,7 @@ a:hover {
 
 .voice-toggle:focus-visible {
   border-radius: var(--radius-btn);
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -4243,7 +4276,7 @@ a:hover {
 }
 
 .merged-forward-card:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -4351,7 +4384,7 @@ a:hover {
 .merged-forward-back:focus-visible,
 .merged-forward-more:focus-visible,
 .merged-forward-actions button:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -4669,7 +4702,7 @@ button.merged-forward-nested:hover {
 }
 
 button.merged-forward-nested:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -4813,7 +4846,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .msg-reply:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
 }
 
 .msg-media-card {
@@ -4849,7 +4882,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .attachment-media-button:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -5323,7 +5356,7 @@ button.merged-forward-nested:focus-visible {
 
 .text-viewer-size:focus-visible,
 .text-viewer-close:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -5347,7 +5380,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .text-viewer-content:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -5463,7 +5496,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .info-drawer-back:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
 }
 
 .info-identity {
@@ -5550,8 +5583,9 @@ button.merged-forward-nested:focus-visible {
 }
 
 .member-search input:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 1px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 .member-search-note {
@@ -5604,7 +5638,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .member-list:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -5888,8 +5922,9 @@ button.merged-forward-nested:focus-visible {
 
 .search-form input:focus-visible,
 .search-form select:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 1px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 .search-hint {
@@ -5923,7 +5958,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .search-hit:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -5994,7 +6029,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .search-hit-card:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -6048,7 +6083,7 @@ button.merged-forward-nested:focus-visible {
 }
 
 .search-hit-media:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -6712,7 +6747,7 @@ input[type="checkbox"].settings-switch:disabled {
 }
 
 input[type="checkbox"].settings-switch:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -7216,6 +7251,12 @@ input[type="checkbox"].settings-switch:focus-visible {
     touch-action: manipulation;
   }
 
+  .settings-mobile-workspace > .open-remote-web .open-remote-message {
+    left: 0;
+    right: auto;
+    width: min(320px, 100%);
+  }
+
   .settings-mobile-workspace > a {
     align-items: flex-start;
     text-align: left;
@@ -7494,7 +7535,7 @@ input[type="checkbox"].settings-switch:focus-visible {
 }
 
 .topbar-health:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -7504,7 +7545,7 @@ input[type="checkbox"].settings-switch:focus-visible {
 }
 
 .topbar-settings:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -8060,7 +8101,7 @@ input[type="checkbox"].settings-switch:focus-visible {
 }
 
 .topbar-workspace-switch:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -8076,34 +8117,6 @@ input[type="checkbox"].settings-switch:focus-visible {
   .local-pill {
     display: none;
   }
-}
-
-.remote-entry-note {
-  margin-top: 6px;
-}
-
-.p01-actions .remote-entry-note {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.p01-actions .open-remote-web {
-  width: 200px;
-  max-width: 100%;
-}
-
-.p01-actions .open-remote-trigger {
-  width: 100%;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  text-align: left;
-}
-
-.p01-actions .remote-entry-note .open-remote-message {
-  width: 100%;
 }
 
 .remote-unconfigured {
@@ -8367,8 +8380,9 @@ input[type="checkbox"].settings-switch:focus-visible {
 }
 
 .remote-search-form input:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 1px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 @media (max-width: 63.99rem) {
@@ -10890,8 +10904,9 @@ html.is-swipe-back-locked body {
 }
 
 .auth-form input:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 1px;
+  border-color: var(--focus-ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-glow);
 }
 
 .auth-form .button {
@@ -11288,7 +11303,7 @@ html.is-swipe-back-locked body {
 }
 
 .app-lock-switch:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -12010,7 +12025,7 @@ html.is-swipe-back-locked body {
 }
 
 .topbar-icon:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 

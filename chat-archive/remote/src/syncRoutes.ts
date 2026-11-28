@@ -1,6 +1,6 @@
 import { type AuthContext, requireOwnArchive } from "./auth";
 import type { Env } from "./index";
-import { errorResponse, jsonResponse, readBoundedJson } from "./http";
+import { BodyLimitError, errorResponse, jsonResponse, readBoundedJson } from "./http";
 import {
   normalizeSearchText,
   planCommit,
@@ -249,7 +249,10 @@ export const handleSyncCommit = async (
   let parsed: unknown;
   try {
     parsed = await readBoundedJson(request, MAX_SYNC_BATCH_BODY_BYTES);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      return errorResponse("PAYLOAD_TOO_LARGE", error.message);
+    }
     return invalid("请求体必须是大小受限的合法 JSON。");
   }
   if (!isSyncBatchBody(parsed)) {

@@ -160,7 +160,7 @@ const failureLabels: Record<string, string> = {
   MEDIA_LOCATE_FAILED: "定位媒体文件时发生错误。",
   AUDIO_CDN_ONLY: "微信没有把这条语音保存在本机，无法回放。",
   AUDIO_CODEC_UNAVAILABLE: "本机未安装语音解码组件，已找到语音原始数据但暂时无法转换。",
-  IMAGE_KEY_UNAVAILABLE: "图片密钥尚未恢复，导入任务会自动尝试；恢复后重新导入即可补解。",
+  IMAGE_KEY_UNAVAILABLE: "图片密钥尚未恢复，可点击重试或在下次同步时自动补解。",
   EMOJI_CDN_DISABLED: "表情资源需要联网读取；当前未启用受控 CDN 访问。",
   EMOJI_CDN_UNAVAILABLE: "表情资源无法取回：该表情的来源地址不可用或返回的内容与记录不符。",
   [REMOTE_ATTACHMENT_UNAVAILABLE_CODE]: "此端未开放附件浏览。",
@@ -567,6 +567,8 @@ const isReadableSummary = computed(
 const canRetry = (attachment: AttachmentSummary): boolean =>
   (props.resolveAttachment !== undefined && allowsDiscoveredMediaRecovery &&
     ["image", "video"].includes(attachment.kind) && attachment.cache_status === "discovered") ||
+  (props.resolveAttachment !== undefined && allowsDiscoveredMediaRecovery &&
+    attachment.kind === "image" && attachment.failure_code === "IMAGE_KEY_UNAVAILABLE") ||
   ["source_missing", "failed", "evicted"].includes(attachment.cache_status) ||
   // A sticker's bytes are remote, so "unsupported" here only means this fetch
   // came back empty — the next one may not. EMOJI_CDN_DISABLED is the other
@@ -575,8 +577,10 @@ const canRetry = (attachment: AttachmentSummary): boolean =>
   attachment.failure_code === "EMOJI_CDN_UNAVAILABLE";
 
 const statusLabel = (attachment: AttachmentSummary): string =>
-  attachment.failure_code === "AUDIO_CDN_ONLY"
-    ? "本机未保存"
+  attachment.failure_code === "IMAGE_KEY_UNAVAILABLE"
+    ? "缺少图片密钥"
+    : attachment.failure_code === "AUDIO_CDN_ONLY"
+      ? "本机未保存"
     : attachment.failure_code === "AUDIO_CODEC_UNAVAILABLE"
       ? "语音解码器不可用"
     : attachment.failure_code === "EMOJI_CDN_DISABLED"

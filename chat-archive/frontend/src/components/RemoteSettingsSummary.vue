@@ -367,7 +367,7 @@ button.remote-flow-node {
 
 button.remote-flow-node:hover,
 button.remote-flow-node:focus-visible {
-  border-color: var(--link);
+  border-color: var(--focus-ring);
 }
 
 .remote-flow-node b {

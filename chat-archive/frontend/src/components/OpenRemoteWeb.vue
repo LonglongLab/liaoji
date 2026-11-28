@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import { ExternalLink } from "@lucide/vue";
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useArchiveApi } from "@/api/injection";
 
-defineProps<{ compact?: boolean }>();
+const props = defineProps<{ compact?: boolean; align?: "start" | "end" }>();
+const alignEnd = computed(() => props.align === "end" || (props.align === undefined && props.compact));
 const api = useArchiveApi();
 const host = ref<HTMLElement | null>(null);
 const busy = ref(false);
@@ -57,7 +58,7 @@ const open = async (): Promise<void> => {
   <span
     ref="host"
     class="open-remote-web"
-    :class="{ compact }"
+    :class="{ compact, 'align-end': alignEnd }"
   >
     <AppAction
       class="open-remote-trigger"
@@ -106,16 +107,16 @@ const open = async (): Promise<void> => {
 .open-remote-web:not(.compact) { display: inline-flex; flex-direction: column; align-items: flex-start; }
 .compact > button { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 5px 8px; border-radius: var(--radius-btn); font-size: 12px; line-height: 1.34; font-weight: 400; color: var(--ink-soft); white-space: nowrap; }
 .compact > button:hover { background: var(--surface-sunken); color: var(--ink-strong); }
-.compact > button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.compact > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .remote-web-external { width: 16px; height: 16px; flex: none; opacity: .65; }
 .compact .remote-web-external { width: 12px; height: 12px; }
 button:disabled { cursor: wait; opacity: .65; }
-.open-remote-message { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; width: min(320px, 80vw); padding: 10px 8px 10px 14px; background: var(--surface-pop); color: var(--ink-soft); border: 1px solid var(--rule); border-radius: var(--radius-card); box-shadow: var(--shadow-pop); font-size: 14px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
+.open-remote-message { position: absolute; z-index: 30; top: calc(100% + 8px); left: 0; display: flex; align-items: flex-start; gap: 8px; width: min(320px, calc(100vw - 32px)); padding: 10px 8px 10px 14px; background: var(--surface-pop); color: var(--ink-soft); border: 1px solid var(--rule); border-radius: var(--radius-card); box-shadow: var(--shadow-pop); font-size: 14px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
+.align-end .open-remote-message { left: auto; right: 0; }
 .open-remote-message-text { flex: 1; min-width: 0; }
 .open-remote-dismiss { display: grid; place-items: center; flex: none; width: 32px; min-height: 32px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; border-radius: var(--radius-btn); }
 .open-remote-dismiss:hover { background: var(--surface-sunken); }
-.open-remote-dismiss:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.compact .open-remote-message { position: absolute; z-index: 30; top: 100%; right: 0; }
+.open-remote-dismiss:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (max-width: 600px), (pointer: coarse) {
   .open-remote-dismiss { width: 44px; min-height: 44px; }
   .compact > button { min-height: 44px; }

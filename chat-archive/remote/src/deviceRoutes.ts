@@ -1,6 +1,6 @@
 import { type AuthContext, requireOwnArchive } from "./auth";
 import type { Env } from "./index";
-import { errorResponse, jsonResponse, readBoundedJson } from "./http";
+import { BodyLimitError, errorResponse, jsonResponse, readBoundedJson } from "./http";
 import { constantTimeEqual, hexBytes, sha256Hex } from "./security";
 
 const PAIRING_CODE_TTL_SECONDS = 600;
@@ -142,7 +142,10 @@ export const handlePair = async (env: Env, request: Request): Promise<Response> 
   let payload: unknown;
   try {
     payload = await readBoundedJson(request, MAX_PAIR_BODY_BYTES);
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      return errorResponse("PAYLOAD_TOO_LARGE", error.message);
+    }
     return errorResponse("QUERY_INVALID", "请求体必须是大小受限的合法 JSON。");
   }
   const body = parsePairBody(payload);

@@ -10,12 +10,12 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import IO, cast
 
 from chat_archive.domain.client_info import SYNC_CLIENT_HEADER, SyncClientInfo
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
-from chat_archive.http_utils import build_no_redirect_opener
+from chat_archive.http_pool import HttpConnectionPool
 from chat_archive.ports.remote_archive import (
     RemoteAccountsPage,
     RemoteAccountSummary,
@@ -67,23 +67,12 @@ class _RemoteReadError(RemoteArchiveError):
         self.transient = transient
 
 
-class _DefaultOpener:
-    """urllib adapter with timeout passed by keyword and redirects disabled."""
-
-    def __init__(self) -> None:
-        self._director = build_no_redirect_opener()
-
-    def __call__(self, request: urllib.request.Request, timeout: float) -> IO[bytes]:
-        return cast(IO[bytes], self._director.open(request, timeout=timeout))
-
-
 class HttpRemoteArchiveClient:
     """Consume remote browse/search/record/blob endpoints without persisting by default."""
 
-    # 扇出搜索可以并发地调这个客户端：`search_page` 每次调用各自组参数、各自
-    # 经 `_get_json` 开一条新请求（`_DefaultOpener` 不复用连接），方法本身不碰
-    # 共享可变状态；唯一的实例缓存 `_record_model_version` 只在
-    # `record_model_version()` 里读写，不在这条并发路径上（2026-08-31 逐行核对）。
+    # 扇出搜索与并发回读可以并发地调这个客户端：默认使用线程安全有界连接池
+    # （`HttpConnectionPool`，PSU-2.287），每次调用各自组参数、从池中借还长连接，
+    # 不共享可变请求状态；`_record_model_version` 只在 `record_model_version()` 里读写。
     supports_concurrent_requests = True
 
     def __init__(
@@ -94,6 +83,7 @@ class HttpRemoteArchiveClient:
         timeout_seconds: float = 30.0,
         opener: Opener | None = None,
         client_info: SyncClientInfo | None = None,
+        max_connections: int = 8,
     ) -> None:
         if not device_token:
             raise ValueError("device token must be non-empty")
@@ -102,9 +92,25 @@ class HttpRemoteArchiveClient:
         self._base_url = validate_remote_base_url(base_url)
         self._device_token = device_token
         self._timeout_seconds = timeout_seconds
-        self._opener: Opener = opener if opener is not None else _DefaultOpener()
+        self._pool: HttpConnectionPool | None = (
+            HttpConnectionPool(self._base_url, max_connections=max_connections)
+            if opener is None
+            else None
+        )
+        self._opener: Opener = opener if opener is not None else cast(Opener, self._pool)
         self._record_model_version: int | None = None
         self._client_headers = {} if client_info is None else {SYNC_CLIENT_HEADER: client_info.header_value()}
+
+    def close(self) -> None:
+        """Release any kept-alive connections held by this client."""
+        if self._pool is not None:
+            self._pool.close()
+
+    def __enter__(self) -> HttpRemoteArchiveClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def get_object_storage_config(self, archive_id: str) -> RemoteObjectStorageConfig:
         payload = self._get_json(
@@ -287,6 +293,58 @@ class HttpRemoteArchiveClient:
         if type(confirmed) is not bool:
             raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
         return confirmed
+
+    def verify_forward_media_publications(
+        self,
+        archive_id: str,
+        items: Sequence[tuple[str, str]],
+    ) -> tuple[bool, ...]:
+        """Batch receipt verification for v17+ self-hosted remotes (PSU-2.287)."""
+        if not items:
+            return ()
+        for record_key, publication_sha256 in items:
+            if (
+                not record_key
+                or len(record_key) > 256
+                or _SHA256_HEX.fullmatch(publication_sha256) is None
+            ):
+                raise RemoteArchiveError("REMOTE_INVALID_REQUEST")
+        verified: list[bool] = []
+        path = self._archive_path(archive_id, "sync/forward-media-publications/verify")
+        for start in range(0, len(items), 100):
+            chunk = items[start : start + 100]
+            payload = self._json_request(
+                "POST",
+                path,
+                {
+                    "items": [
+                        {"record_key": record_key, "publication_sha256": publication_sha256}
+                        for record_key, publication_sha256 in chunk
+                    ]
+                },
+                replay_safe=True,
+            )
+            raw_results = payload.get("results")
+            if not isinstance(raw_results, list):
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            results = cast(list[object], raw_results)
+            if len(results) != len(chunk):
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            for (expected_key, expected_sha), entry in zip(
+                chunk, results, strict=True
+            ):
+                if not isinstance(entry, Mapping):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                item = cast(Mapping[str, object], entry)
+                confirmed = item.get("confirmed")
+                if (
+                    item.get("record_key") != expected_key
+                    or item.get("publication_sha256") != expected_sha
+                    or type(confirmed) is not bool
+                ):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                verified.append(confirmed)
+        return tuple(verified)
 
     def sync_health(self, archive_id: str) -> RemoteHealth:
         payload = self._get_json(self._archive_path(archive_id, "sync-health"), {})
@@ -874,6 +932,8 @@ class HttpRemoteArchiveClient:
         method: str,
         path: str,
         payload: Mapping[str, object],
+        *,
+        replay_safe: bool = False,
     ) -> Mapping[str, object]:
         request = urllib.request.Request(
             f"{self._base_url}{path}",
@@ -886,6 +946,8 @@ class HttpRemoteArchiveClient:
                 "Authorization": f"Bearer {self._device_token}",
             },
         )
+        if replay_safe:
+            setattr(request, "_chat_archive_replay_safe", True)
         try:
             with self._opener(request, self._timeout_seconds) as response:
                 body = self._read_limited_json_body(response)

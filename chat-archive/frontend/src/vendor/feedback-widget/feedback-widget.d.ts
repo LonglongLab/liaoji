@@ -31,7 +31,7 @@ export interface FeedbackWidgetAttachment {
 export interface FeedbackWidgetPayload {
   readonly projectId: string;
   /** 用户没选时是 `null`，而且这个键**始终在场**（`SCN-FWB-137` (2)）。 */
-  readonly submittedType: "bug" | "improvement" | "question" | null;
+  readonly submittedType: "bug" | "improvement" | "requirement" | "other" | null;
   readonly description: string;
   readonly attachments: readonly FeedbackWidgetAttachment[];
   readonly contact?: string;

@@ -326,8 +326,9 @@ const rest = computed(() => props.selectionLayout === "inline" ? props.entries
 
 <style scoped>
 .search-directory-search { display: flex; align-items: center; gap: 8px; margin: 8px 12px; padding: 4px 10px; border: 1px solid transparent; border-radius: var(--radius-btn); background: var(--surface-sunken); }
-.search-directory-search:focus-within { border-color: var(--rule); background: var(--surface); }
+.search-directory-search:focus-within { border-color: var(--focus-ring); background: var(--surface); box-shadow: 0 0 0 3px var(--focus-glow); }
 .search-directory-search input { min-width: 0; width: 100%; min-height: 44px; padding: 4px 0; border: 0; border-radius: 0; background: transparent; font: inherit; font-size: 16px; outline: none; }
+.search-directory-search input:focus-visible { outline: none; box-shadow: none; }
 @media (pointer: coarse) {
   .search-directory-search input { min-height: 48px; }
 }
