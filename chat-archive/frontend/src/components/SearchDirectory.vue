@@ -3,6 +3,7 @@ import AppAction from "@/components/ui/AppAction.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import AvatarBadge from "@/components/AvatarBadge.vue";
+import HighlightText from "@/components/HighlightText.vue";
 import { useVisibleIds } from "@/composables/useVisibleIds";
 import type { DirectoryEntry } from "@/lib/searchScopes";
 
@@ -245,7 +246,10 @@ const rest = computed(() => props.selectionLayout === "inline" ? props.entries
             <span
               data-feedback-mask="conversation-name"
               class="search-directory-name"
-            >{{ entry.name }}</span>
+            ><HighlightText
+              :text="entry.name"
+              :query="props.query"
+            /></span>
           </button>
           <p
             v-if="limitNotice != null"
@@ -299,7 +303,10 @@ const rest = computed(() => props.selectionLayout === "inline" ? props.entries
             <span
               data-feedback-mask="conversation-name"
               class="search-directory-name"
-            >{{ entry.name }}</span>
+            ><HighlightText
+              :text="entry.name"
+              :query="props.query"
+            /></span>
           </button>
         </template>
         <!-- 如实说到第几个了。612 个会话装不进一个下拉，也不该假装已经全在这里。 -->

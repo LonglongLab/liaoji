@@ -7,7 +7,6 @@ import binascii
 import hashlib
 import json
 import sqlite3
-from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -21,6 +20,11 @@ from chat_archive.account_identity import (
 )
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.analysis import AnalysisPage, read_analysis
+from chat_archive.directory_match import (
+    MAX_FUZZY_QUERY_LENGTH,
+    RANK_FUZZY,
+    register_directory_match,
+)
 from chat_archive.domain.app_card import AppCard, card_from_json, card_to_json, safe_forward_avatar
 from chat_archive.domain.errors import ArchiveError, ErrorCode, RecommendedAction
 from chat_archive.domain.forward_avatars import bind_avatar_refs, forward_avatar_urls
@@ -31,10 +35,6 @@ from chat_archive.search import escape_like
 
 _MAX_LIMIT = 500
 _MAX_STATS_LIMIT = 100
-#: 子序列匹配只对**短**输入开（PSU-2.74）。名录里搜的是名字，名字就是短的；
-#: 而一个 512 字的输入会把 LIKE 变成几百个通配符的回溯，那不是名录该付的钱。
-#: 超过这个长度仍按子串匹配——不是「搜不到」，是「按老规矩搜」。
-MAX_FUZZY_QUERY_LENGTH = 16
 
 
 @dataclass(frozen=True)
@@ -68,17 +68,13 @@ def name_patterns(term: str) -> NamePatterns:
     )
 
 
-def _match_rank_case(columns: Sequence[str]) -> str:
-    """0 = 前缀命中，1 = 子串命中，2 = 只有子序列（或别处）命中。"""
-    prefix = " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in columns)
-    substring = " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in columns)
-    return f"CASE WHEN {prefix} THEN 0 WHEN {substring} THEN 1 ELSE 2 END"
-
-
 _CURSOR_KIND_CONVERSATIONS = "conv"
 _CURSOR_KIND_MESSAGES = "msg"
 _CURSOR_KIND_MEMBERS = "member"
 _CURSOR_KIND_CONTACTS = "contact"
+# 名录带 q 分档排序版本（PSU-2.290：0 字面前缀 < 1 字面子串 < 2 拼音前缀 < 3 拼音子串 < 4 子序列/群成员）。
+# 旧版本（无 rv）里字面子序列排第 2 档，与新档位不可混比；带 q 翻页必须核对 rv，否则拒绝旧游标避免重复第一页。
+_DIRECTORY_RANK_CURSOR_VERSION = 2
 
 CursorValue = str | int | None
 
@@ -812,27 +808,19 @@ class ArchiveQueryService:
         _require_limit(limit)
         conditions = ["c.source_account_id = ?"]
         parameters: list[str | int] = [account_id]
-        # 名字这几列上排得出「有多准」；群成员那一支排不出，它只回答「里面有这个
-        # 人」，所以它命中的会话一律落在最后一档。
-        ranked_columns = ("c.display_name", "ct.display_name", "ct.remark")
         ranked = q is not None and q != ""
         rank_expression = "0"
-        if ranked:
-            patterns = name_patterns(q or "")
-            rank_expression = _match_rank_case(ranked_columns)
-            # 排序用的两个模式在前，过滤用的子序列在后——参数的顺序就是 SQL 里
-            # 出现的顺序，SELECT 列表排在 WHERE 之前。
-            parameters = [
-                *((patterns.prefix,) * len(ranked_columns)),
-                *((patterns.substring,) * len(ranked_columns)),
-                account_id,
-            ]
-            match = " OR ".join(
-                f"{column} LIKE ? ESCAPE '\\'" for column in ranked_columns
+        if q is not None and q != "":
+            # 名字三列经共享内核统一分档（0 字面前缀 < 1 字面子串 < 2 拼音前缀
+            # < 3 拼音子串 < 4 字面子序列）；仅群成员命中的会话落在最后一档 RANK_FUZZY。
+            rank_expression = (
+                "COALESCE(NULLIF(directory_match_rank("
+                f"c.display_name, ct.display_name, ct.remark, ?), -1), {RANK_FUZZY})"
             )
+            parameters = [q, account_id]
             conditions.append(
-                f"""(
-                    {match}
+                """(
+                    directory_match_rank(c.display_name, ct.display_name, ct.remark, ?) >= 0
                     OR EXISTS (
                         SELECT 1
                         FROM conversation_members AS cm
@@ -843,19 +831,17 @@ class ArchiveQueryService:
                            OR member_contact.contact_uid = cm.member_uid
                          )
                         WHERE cm.conversation_id = c.id
-                          AND (
-                            cm.display_name LIKE ? ESCAPE '\\'
-                            OR cm.group_alias LIKE ? ESCAPE '\\'
-                            OR member_contact.display_name LIKE ? ESCAPE '\\'
-                            OR member_contact.remark LIKE ? ESCAPE '\\'
-                          )
+                          AND directory_member_match(
+                            cm.display_name,
+                            cm.group_alias,
+                            member_contact.display_name,
+                            member_contact.remark,
+                            ?
+                          ) = 1
                     )
                 )"""
             )
-            # 名字这几列按子序列筛（更宽），群成员那一支仍按子串——那是一条相关
-            # 子查询，把它也放宽等于为每个会话多扫一遍成员表。
-            parameters.extend((patterns.subsequence,) * len(ranked_columns))
-            parameters.extend((patterns.substring,) * 4)
+            parameters.extend((q, q))
         outer_conditions: list[str] = []
         outer_parameters: list[str | int] = []
         if cursor is not None:
@@ -864,6 +850,10 @@ class ArchiveQueryService:
             identifier = payload.get("id")
             if "r" in payload:
                 rank = payload["r"]
+                if ranked and payload.get("rv") != _DIRECTORY_RANK_CURSOR_VERSION:
+                    # 升级前（PSU-2.74）的搜索游标不含 rv，其整数档位口径（字面子序列=2）
+                    # 与当前 5 档口径（拼音=2/3、字面子序列=4）不兼容，拒绝续读以避免重放第一页。
+                    raise ArchiveError(ErrorCode.CURSOR_INVALID)
             elif ranked:
                 # 旧游标没有 r，在 rank-first 排序下无法续读——缺省成 0（最优档）
                 # 会让第一页给过的 1/2 档行整页重放。宁可让前端重新翻页也不重复
@@ -893,6 +883,8 @@ class ArchiveQueryService:
             outer_parameters.extend((rank, rank, *position))
 
         with closing(self._connect()) as connection:
+            if ranked:
+                register_directory_match(connection)
             self._require_account(connection, account_id)
             rows = connection.execute(
                 f"""
@@ -942,14 +934,14 @@ class ArchiveQueryService:
         next_cursor = None
         if len(rows) > limit and items:
             last = items[-1]
-            next_cursor = encode_cursor(
-                _CURSOR_KIND_CONVERSATIONS,
-                {
-                    "m": last.last_message_at,
-                    "id": last.id,
-                    "r": int(rows[limit - 1]["match_rank"]),
-                },
-            )
+            cursor_payload: dict[str, str | int | None] = {
+                "m": last.last_message_at,
+                "id": last.id,
+                "r": int(rows[limit - 1]["match_rank"]),
+            }
+            if ranked:
+                cursor_payload["rv"] = _DIRECTORY_RANK_CURSOR_VERSION
+            next_cursor = encode_cursor(_CURSOR_KIND_CONVERSATIONS, cursor_payload)
         return ConversationPage(items=items, next_cursor=next_cursor)
 
     def conversation_detail(
@@ -1271,12 +1263,11 @@ class ArchiveQueryService:
         parameters: list[str | int] = [account_id]
         rank_expression = "0"
         ranked = q is not None and q != ""
-        if ranked:
-            patterns = name_patterns(q or "")
-            rank_expression = _match_rank_case(("display_name",))
-            parameters = [patterns.prefix, patterns.substring, account_id]
-            conditions.append("display_name LIKE ? ESCAPE '\\'")
-            parameters.append(patterns.subsequence)
+        if q is not None and q != "":
+            rank_expression = "directory_match_rank(display_name, remark, ?)"
+            parameters = [q, account_id]
+            conditions.append("directory_match(display_name, remark, ?) = 1")
+            parameters.append(q)
         outer_conditions: list[str] = []
         outer_parameters: list[str | int] = []
         if cursor is not None:
@@ -1285,6 +1276,9 @@ class ArchiveQueryService:
             contact_uid = payload.get("id")
             if "r" in payload:
                 rank = payload["r"]
+                if ranked and payload.get("rv") != _DIRECTORY_RANK_CURSOR_VERSION:
+                    # 同会话名录：升级前的搜索游标不含 rv，拒绝续读以免重复第一页。
+                    raise ArchiveError(ErrorCode.CURSOR_INVALID)
             elif ranked:
                 # 旧游标没有 r，在 rank-first 排序下无法续读——宁可让前端重新
                 # 翻页也不重复整页（同会话名录那条的理由）。
@@ -1307,6 +1301,8 @@ class ArchiveQueryService:
                 (rank, rank, display_name, display_name, contact_uid)
             )
         with closing(self._connect()) as connection:
+            if ranked:
+                register_directory_match(connection)
             self._require_account(connection, account_id)
             rows = connection.execute(
                 f"""
@@ -1337,14 +1333,14 @@ class ArchiveQueryService:
         next_cursor = None
         if len(rows) > limit:
             last = rows[limit - 1]
-            next_cursor = encode_cursor(
-                _CURSOR_KIND_CONTACTS,
-                {
-                    "n": str(last["display_name"]),
-                    "id": str(last["contact_uid"]),
-                    "r": int(last["match_rank"]),
-                },
-            )
+            contact_cursor_payload: dict[str, str | int | None] = {
+                "n": str(last["display_name"]),
+                "id": str(last["contact_uid"]),
+                "r": int(last["match_rank"]),
+            }
+            if ranked:
+                contact_cursor_payload["rv"] = _DIRECTORY_RANK_CURSOR_VERSION
+            next_cursor = encode_cursor(_CURSOR_KIND_CONTACTS, contact_cursor_payload)
         return ContactDirectoryPage(items=items, next_cursor=next_cursor)
 
     def conversation_members_page(

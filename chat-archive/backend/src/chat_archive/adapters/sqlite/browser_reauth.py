@@ -27,6 +27,10 @@ from typing import Literal, cast
 from chat_archive.adapters.sqlite.browser_auth import backoff_seconds
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
+from chat_archive.adapters.sqlite.schema_version import (
+    BROWSER_REAUTH_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.ports.browser_auth import BrowserAuthThrottled
 from chat_archive.ports.browser_reauth import (
     BrowserReauthConflict,
@@ -168,88 +172,143 @@ class SqliteBrowserReauthStore:
             guard_name="browser-reauth",
         )
 
+    @staticmethod
+    def _schema_intact(connection: sqlite3.Connection) -> bool:
+        passkeys = _columns(connection, "browser_passkeys")
+        sessions = _columns(connection, "browser_reauth_sessions")
+        grants = _columns(connection, "browser_reauth_grants")
+        if (
+            passkeys is None
+            or "device_id" not in passkeys
+            or sessions is None
+            or "fresh_method" not in sessions
+            or grants is None
+            or "method" not in grants
+            or _columns(connection, "browser_devices") is None
+            or _columns(connection, "browser_reauth_notices") is None
+            or _columns(connection, "browser_session_devices") is None
+            or _columns(connection, "browser_webauthn_challenges") is None
+        ):
+            return False
+        if _columns(connection, "browser_reauth_policy") is not None:
+            legacy = connection.execute(
+                "SELECT 1 FROM browser_reauth_policy WHERE id = 1"
+            ).fetchone()
+            if legacy is not None:
+                return False
+        return True
+
     def _initialize(self) -> None:
-        with closing(self._connect(wal=True)) as connection:
-            # 设备表先建：迁移给旧 `browser_passkeys` 补的外键列要指向它。
-            connection.execute(_DEVICES_DDL)
-            self._migrate_account_level(connection)
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS browser_session_devices (
-                    session_id TEXT PRIMARY KEY
-                        REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    device_id TEXT NOT NULL
-                        REFERENCES browser_devices(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS browser_session_devices_device
-                    ON browser_session_devices(device_id);
-                CREATE TABLE IF NOT EXISTS browser_passkeys (
-                    id TEXT PRIMARY KEY,
-                    credential_id BLOB NOT NULL UNIQUE,
-                    public_key BLOB NOT NULL,
-                    sign_count INTEGER NOT NULL,
-                    transports TEXT NOT NULL,
-                    backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
-                    label TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    last_used_at INTEGER,
-                    device_id TEXT REFERENCES browser_devices(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS browser_reauth_sessions (
-                    session_id TEXT PRIMARY KEY
-                        REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    lock_version INTEGER NOT NULL,
-                    fresh_until INTEGER,
-                    fresh_lock_version INTEGER,
-                    fresh_passkey_id TEXT,
-                    failure_count INTEGER NOT NULL DEFAULT 0,
-                    last_failure_at INTEGER,
-                    fresh_method TEXT
-                );
-                CREATE TABLE IF NOT EXISTS browser_webauthn_challenges (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL
-                        REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    purpose TEXT NOT NULL CHECK (purpose IN ('register', 'unlock', 'manage')),
-                    challenge BLOB NOT NULL,
-                    policy_version INTEGER NOT NULL,
-                    lock_version INTEGER NOT NULL,
-                    expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_reauth_grants (
-                    digest TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL
-                        REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    device_id TEXT NOT NULL
-                        REFERENCES browser_devices(id) ON DELETE CASCADE,
-                    method TEXT NOT NULL CHECK (method IN ('passkey', 'password')),
-                    passkey_id TEXT
-                        REFERENCES browser_passkeys(id) ON DELETE CASCADE,
-                    policy_version INTEGER NOT NULL,
-                    lock_version INTEGER NOT NULL,
-                    issued_at INTEGER NOT NULL,
-                    expires_at INTEGER NOT NULL,
-                    CHECK ((method = 'passkey') = (passkey_id IS NOT NULL))
-                );
-                CREATE TABLE IF NOT EXISTS browser_reauth_notices (
-                    session_id TEXT PRIMARY KEY
-                        REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    created_at INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS browser_reauth_grants_session
-                    ON browser_reauth_grants(session_id);
-                CREATE INDEX IF NOT EXISTS browser_webauthn_challenges_session
-                    ON browser_webauthn_challenges(session_id);
-                CREATE TABLE IF NOT EXISTS security_audit (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    archive_id TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    actor_device_id TEXT,
-                    target_id TEXT,
-                    created_at INTEGER NOT NULL
-                );
-                """
+        ensure_sqlite_schema_version(
+            self._database_path,
+            component="browser_reauth",
+            target_version=BROWSER_REAUTH_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_baseline_schema,
+            schema_intact=self._schema_intact,
+            now=self._now,
+        )
+
+    def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
+        # 设备表先建：迁移给旧 `browser_passkeys` 补的外键列要指向它。
+        connection.execute(_DEVICES_DDL)
+        self._migrate_account_level(connection)
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS browser_session_devices (
+                session_id TEXT PRIMARY KEY
+                    REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL
+                    REFERENCES browser_devices(id) ON DELETE CASCADE
             )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS browser_session_devices_device
+                ON browser_session_devices(device_id)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_passkeys (
+                id TEXT PRIMARY KEY,
+                credential_id BLOB NOT NULL UNIQUE,
+                public_key BLOB NOT NULL,
+                sign_count INTEGER NOT NULL,
+                transports TEXT NOT NULL,
+                backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+                label TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER,
+                device_id TEXT REFERENCES browser_devices(id) ON DELETE CASCADE
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_reauth_sessions (
+                session_id TEXT PRIMARY KEY
+                    REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                lock_version INTEGER NOT NULL,
+                fresh_until INTEGER,
+                fresh_lock_version INTEGER,
+                fresh_passkey_id TEXT,
+                failure_count INTEGER NOT NULL DEFAULT 0,
+                last_failure_at INTEGER,
+                fresh_method TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_webauthn_challenges (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL
+                    REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                purpose TEXT NOT NULL CHECK (purpose IN ('register', 'unlock', 'manage')),
+                challenge BLOB NOT NULL,
+                policy_version INTEGER NOT NULL,
+                lock_version INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_reauth_grants (
+                digest TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL
+                    REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL
+                    REFERENCES browser_devices(id) ON DELETE CASCADE,
+                method TEXT NOT NULL CHECK (method IN ('passkey', 'password')),
+                passkey_id TEXT
+                    REFERENCES browser_passkeys(id) ON DELETE CASCADE,
+                policy_version INTEGER NOT NULL,
+                lock_version INTEGER NOT NULL,
+                issued_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                CHECK ((method = 'passkey') = (passkey_id IS NOT NULL))
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_reauth_notices (
+                session_id TEXT PRIMARY KEY
+                    REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS browser_reauth_grants_session
+                ON browser_reauth_grants(session_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS browser_webauthn_challenges_session
+                ON browser_webauthn_challenges(session_id)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS security_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id TEXT NOT NULL,
+                event TEXT NOT NULL,
+                actor_device_id TEXT,
+                target_id TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """,
+        ):
+            connection.execute(statement)
 
     def _migrate_account_level(self, connection: sqlite3.Connection) -> None:
         """PSU-2.213 的账户级应用锁 → PSU-2.221 每台设备各自开启。
@@ -259,64 +318,58 @@ class SqliteBrowserReauthStore:
         旧策略行删掉、旧表结构补齐之后，再启动就什么也不做。旧表 `browser_reauth_policy`
         保留（空）一个版本。
         """
-        connection.execute("BEGIN IMMEDIATE")
-        try:
-            passkeys = _columns(connection, "browser_passkeys")
-            sessions = _columns(connection, "browser_reauth_sessions")
-            grants = _columns(connection, "browser_reauth_grants")
-            policy = _columns(connection, "browser_reauth_policy")
-            legacy_enabled = False
-            migrated = False
-            if policy is not None:
-                row = connection.execute(
-                    "SELECT enabled FROM browser_reauth_policy WHERE id = 1"
-                ).fetchone()
-                if row is not None:
-                    legacy_enabled = bool(row["enabled"])
-                    connection.execute("DELETE FROM browser_reauth_policy")
-                    migrated = True
-            if grants is not None and "method" not in grants:
-                connection.execute("DROP TABLE browser_reauth_grants")
+        passkeys = _columns(connection, "browser_passkeys")
+        sessions = _columns(connection, "browser_reauth_sessions")
+        grants = _columns(connection, "browser_reauth_grants")
+        policy = _columns(connection, "browser_reauth_policy")
+        legacy_enabled = False
+        migrated = False
+        if policy is not None:
+            row = connection.execute(
+                "SELECT enabled FROM browser_reauth_policy WHERE id = 1"
+            ).fetchone()
+            if row is not None:
+                legacy_enabled = bool(row["enabled"])
+                connection.execute("DELETE FROM browser_reauth_policy")
                 migrated = True
-            if sessions is not None and "fresh_method" not in sessions:
-                connection.execute("ALTER TABLE browser_reauth_sessions ADD COLUMN fresh_method TEXT")
-                migrated = True
-            if passkeys is not None and "device_id" not in passkeys:
-                connection.execute("DELETE FROM browser_passkeys")
+        if grants is not None and "method" not in grants:
+            connection.execute("DROP TABLE browser_reauth_grants")
+            migrated = True
+        if sessions is not None and "fresh_method" not in sessions:
+            connection.execute("ALTER TABLE browser_reauth_sessions ADD COLUMN fresh_method TEXT")
+            migrated = True
+        if passkeys is not None and "device_id" not in passkeys:
+            connection.execute("DELETE FROM browser_passkeys")
+            connection.execute(
+                "ALTER TABLE browser_passkeys ADD COLUMN device_id TEXT"
+                " REFERENCES browser_devices(id) ON DELETE CASCADE"
+            )
+            migrated = True
+        if migrated:
+            connection.execute("DELETE FROM browser_passkeys WHERE device_id IS NULL")
+            if _columns(connection, "browser_webauthn_challenges") is not None:
+                connection.execute("DELETE FROM browser_webauthn_challenges")
+            if sessions is not None:
                 connection.execute(
-                    "ALTER TABLE browser_passkeys ADD COLUMN device_id TEXT"
-                    " REFERENCES browser_devices(id) ON DELETE CASCADE"
+                    """UPDATE browser_reauth_sessions
+                         SET fresh_until = NULL, fresh_lock_version = NULL,
+                             fresh_passkey_id = NULL, fresh_method = NULL"""
                 )
-                migrated = True
-            if migrated:
-                connection.execute("DELETE FROM browser_passkeys WHERE device_id IS NULL")
-                if _columns(connection, "browser_webauthn_challenges") is not None:
-                    connection.execute("DELETE FROM browser_webauthn_challenges")
-                if sessions is not None:
-                    connection.execute(
-                        """UPDATE browser_reauth_sessions
-                             SET fresh_until = NULL, fresh_lock_version = NULL,
-                                 fresh_passkey_id = NULL, fresh_method = NULL"""
-                    )
-                if legacy_enabled and _columns(connection, "browser_sessions") is not None:
-                    connection.execute(
-                        """CREATE TABLE IF NOT EXISTS browser_reauth_notices (
-                               session_id TEXT PRIMARY KEY
-                                   REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                               created_at INTEGER NOT NULL
-                           )"""
-                    )
-                    connection.execute(
-                        """INSERT OR IGNORE INTO browser_reauth_notices (session_id, created_at)
-                           SELECT id, ? FROM browser_sessions""",
-                        (self._now(),),
-                    )
-                if _columns(connection, "security_audit") is not None:
-                    self._audit(connection, "browser_reauth_migrated_per_device", None)
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
+            if legacy_enabled and _columns(connection, "browser_sessions") is not None:
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS browser_reauth_notices (
+                           session_id TEXT PRIMARY KEY
+                               REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                           created_at INTEGER NOT NULL
+                       )"""
+                )
+                connection.execute(
+                    """INSERT OR IGNORE INTO browser_reauth_notices (session_id, created_at)
+                       SELECT id, ? FROM browser_sessions""",
+                    (self._now(),),
+                )
+            if _columns(connection, "security_audit") is not None:
+                self._audit(connection, "browser_reauth_migrated_per_device", None)
 
     def _audit(self, connection: sqlite3.Connection, event: str, target_id: str | None) -> None:
         # 只记事件类型与不透明 id；不记凭据、挑战、assertion、口令或授权明文。

@@ -14,6 +14,84 @@ _STATE = "search_summary_state"
 _INDEX = "search_browse_counts"
 _SOURCE = "search_source_counts"
 
+SEARCH_SCHEMA_VERSION_KEY = "search_schema_version"
+SEARCH_SCHEMA_VERSION = "2"
+SEARCH_SUMMARY_INDEX_VERSION = 1
+SEARCH_SUMMARY_SOURCE_VERSION = 1
+SEARCH_SCHEMA_VERSION_TOO_NEW_CODE = "SEARCH_SCHEMA_FROM_NEWER_VERSION"
+
+
+class SearchSchemaVersionTooNewError(RuntimeError):
+    """Raised when a search index or summary table records a schema version newer than supported."""
+
+    def __init__(
+        self,
+        *,
+        found_version: str,
+        max_supported_version: str,
+        component: str = "search_index",
+    ) -> None:
+        self.code = SEARCH_SCHEMA_VERSION_TOO_NEW_CODE
+        self.component = component
+        self.found_version = found_version
+        self.max_supported_version = max_supported_version
+        super().__init__(
+            f"{SEARCH_SCHEMA_VERSION_TOO_NEW_CODE}: {component} schema version "
+            f"{found_version!r} exceeds supported version {max_supported_version!r}"
+        )
+
+
+def _parse_positive_version(value: str) -> int | None:
+    stripped = value.strip()
+    if not stripped or not stripped.isascii() or not stripped.isdigit():
+        return None
+    parsed = int(stripped)
+    return parsed if parsed >= 1 else None
+
+
+def verify_search_schema_version_compatible(connection: sqlite3.Connection) -> None:
+    """Fail closed before any search DDL/summary write if index or summary versions are newer."""
+    if _table(connection, "search_index_state"):
+        row = connection.execute(
+            "SELECT value FROM search_index_state WHERE key = ?",
+            (SEARCH_SCHEMA_VERSION_KEY,),
+        ).fetchone()
+        if row is not None:
+            stored = str(row[0])
+            parsed = _parse_positive_version(stored)
+            if parsed is None or parsed > int(SEARCH_SCHEMA_VERSION):
+                raise SearchSchemaVersionTooNewError(
+                    found_version=stored,
+                    max_supported_version=SEARCH_SCHEMA_VERSION,
+                    component="search_index",
+                )
+    if _table(connection, _STATE):
+        idx_row = connection.execute(
+            f"SELECT value FROM {_STATE} WHERE key = 'index'"
+        ).fetchone()
+        if idx_row is not None:
+            stored_idx = str(idx_row[0])
+            parsed_idx = _parse_positive_version(stored_idx)
+            if parsed_idx is None or parsed_idx > SEARCH_SUMMARY_INDEX_VERSION:
+                raise SearchSchemaVersionTooNewError(
+                    found_version=stored_idx,
+                    max_supported_version=str(SEARCH_SUMMARY_INDEX_VERSION),
+                    component="search_summary_index",
+                )
+        src_row = connection.execute(
+            f"SELECT value FROM {_STATE} WHERE key = 'source'"
+        ).fetchone()
+        if src_row is not None:
+            stored_src = str(src_row[0])
+            head = stored_src.partition(":")[0]
+            parsed_src = _parse_positive_version(head)
+            if parsed_src is None or parsed_src > SEARCH_SUMMARY_SOURCE_VERSION:
+                raise SearchSchemaVersionTooNewError(
+                    found_version=stored_src,
+                    max_supported_version=str(SEARCH_SUMMARY_SOURCE_VERSION),
+                    component="search_summary_source",
+                )
+
 
 def _table(connection: sqlite3.Connection, name: str) -> bool:
     return connection.execute(
@@ -143,6 +221,7 @@ def ensure_search_summaries(connection: sqlite3.Connection, *, excluded_types: C
     """Initialize once, within the caller's existing writer transaction."""
     if not connection.in_transaction:
         raise ValueError("search summary initialization requires a writer transaction")
+    verify_search_schema_version_compatible(connection)
     if not (_table(connection, "search_messages") or _table(connection, "messages")):
         return
     connection.execute(f"CREATE TABLE IF NOT EXISTS {_STATE}(key TEXT PRIMARY KEY, value TEXT NOT NULL)")

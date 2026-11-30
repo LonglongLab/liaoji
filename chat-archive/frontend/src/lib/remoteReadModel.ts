@@ -421,6 +421,13 @@ export const remoteHitToSearchHit = (
         ? "thumbnail"
         : null,
     attachment_content_available: firstRef !== null && options.attachmentsAvailable,
+    transcript:
+      message.transcript == null
+        ? null
+        : {
+            text: message.transcript.text,
+            low_confidence: message.transcript.low_confidence,
+          },
   };
 };
 

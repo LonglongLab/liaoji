@@ -85,8 +85,8 @@ from chat_archive.server.object_storage_requests import ObjectStorageConfigReque
 from chat_archive.server.rate_limit import IPNetwork
 from chat_archive.server.routes import (
     CONTRACT_VERSION,
-    SCHEMA_VERSION,
     record_model_version_of,
+    schema_version_of,
 )
 from chat_archive.server.share_service import ArchiveContentCopier, ShareService
 from chat_archive.server.shares import SqliteShareStore
@@ -362,7 +362,7 @@ def create_server_app(
             "server_version": SERVER_VERSION,
             "runtime_profile": "self_hosted",
             "contract_version": CONTRACT_VERSION,
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": schema_version_of(metadata_store),
             # Asked of the store that would actually serve the read, not of a
             # build-time constant: a v3 binary running against a store frozen
             # at v1 must say 1, or every client would send it rich records it

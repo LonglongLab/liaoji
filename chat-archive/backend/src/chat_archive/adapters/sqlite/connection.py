@@ -13,9 +13,19 @@ from chat_archive.adapters.sqlite.guards import (
 )
 
 
-def sqlite_uri(database_path: Path, *, mode: Literal["ro", "rw", "rwc"]) -> str:
+def sqlite_uri(
+    database_path: Path,
+    *,
+    mode: Literal["ro", "rw", "rwc"],
+    immutable: bool = False,
+) -> str:
     """Return a resolved SQLite file URI with the requested open mode."""
-    return f"{database_path.resolve(strict=False).as_uri()}?mode={mode}"
+    query = f"mode={mode}"
+    if immutable:
+        if mode != "ro":
+            raise ValueError("immutable=True requires mode='ro'")
+        query += "&immutable=1"
+    return f"{database_path.resolve(strict=False).as_uri()}?{query}"
 
 
 def open_sqlite(
@@ -23,6 +33,7 @@ def open_sqlite(
     *,
     read_only: bool = False,
     mode: Literal["ro", "rw", "rwc"] | None = None,
+    immutable: bool = False,
     busy_timeout_ms: int = 5_000,
     wal: bool = False,
     foreign_keys: bool = True,
@@ -41,12 +52,19 @@ def open_sqlite(
             raise ValueError("read_only=True conflicts with non-ro mode")
         effective_mode = "ro"
 
+    if immutable and effective_mode != "ro":
+        raise ValueError("immutable=True requires read_only=True or mode='ro'")
+
     if wal and effective_mode == "ro":
         raise ValueError("cannot enable WAL mode on a read-only SQLite connection")
 
     timeout = busy_timeout_ms / 1_000
     if effective_mode == "ro" or effective_mode == "rw":
-        connect_target: str | Path = sqlite_uri(database_path, mode=effective_mode)
+        connect_target: str | Path = sqlite_uri(
+            database_path,
+            mode=effective_mode,
+            immutable=immutable,
+        )
         use_uri = True
     else:
         connect_target = database_path

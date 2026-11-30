@@ -27,7 +27,9 @@ from chat_archive.agent_access.tools import (
     SearchPage,
     message_document,
     query_deadline,
+    transcript_search_excerpt,
 )
+from chat_archive.directory_match import register_directory_match
 from chat_archive.domain.app_card import AppCard, card_from_json
 from chat_archive.domain.forward_media import card_blob_metadata
 from chat_archive.domain.identity import thumbnail_blob_id
@@ -131,33 +133,65 @@ class RemoteReader:
             label = "agent_file_name(r.app_card_json,a.value)"
         attachment = "a.value" if is_file else "NULL"
         normalized = "r.normalized_content" if args.kind == "message" else f"agent_normalize({label})"
-        filters = ["r.archive_id=?", "r.source_account_id=?", f"instr({normalized},?)>0"]
-        params: list[str | int] = [grant.archive_id, grant.account_id, normalize_search_text(args.query)]
-        allowed = (args.conversation_id,) if args.conversation_id else grant.scope.conversation_ids
-        if allowed:
-            filters.append("r.conversation_id IN (" + ",".join("?" for _ in allowed) + ")")
-            params.extend(allowed)
-        if args.date_from is not None:
-            filters.append(f"{timestamp}>=?")
-            params.append(args.date_from)
-        if args.date_to is not None:
-            filters.append(f"{timestamp}<=?")
-            params.append(args.date_to)
-        rank = (
-            "row_number() OVER (PARTITION BY r.sender_uid ORDER BY r.created_at DESC,r.record_key)"
-            if is_person else "1"
-        )
-        after = ""
-        if position is not None:
-            ts, _, previous_key = position.partition(":")
-            after = "AND (ts < ? OR (ts = ? AND row_key > ?))"
-            params.extend((int(ts), int(ts), previous_key))
         with closing(self._connect()) as db:
             db.set_progress_handler(query_deadline(), 10_000)
-            def normalize_label(text: str | None) -> str:
-                return normalize_search_text(text or "")
+            has_transcripts = (
+                args.kind == "message"
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_transcripts'"
+                ).fetchone()
+                is not None
+            )
+            if has_transcripts:
+                table += (
+                    " LEFT JOIN archive_transcripts t"
+                    " ON t.archive_id=r.archive_id"
+                    " AND t.record_key=r.record_key"
+                    " AND (r.message_type IS NULL OR r.message_type='audio')"
+                )
+            transcript_col = "t.text AS transcript_text" if has_transcripts else "NULL AS transcript_text"
+            use_directory_match = is_chat or is_person
+            normalized_query = normalize_search_text(args.query)
+            if has_transcripts:
+                filters = [
+                    "r.archive_id=?",
+                    "r.source_account_id=?",
+                    "(instr(r.normalized_content,?)>0 OR (t.text IS NOT NULL AND instr(agent_normalize(t.text),?)>0))",
+                ]
+                params: list[str | int] = [grant.archive_id, grant.account_id, normalized_query, normalized_query]
+            elif use_directory_match:
+                filters = ["r.archive_id=?", "r.source_account_id=?", f"directory_match({label},?)=1"]
+                params = [grant.archive_id, grant.account_id, args.query]
+            else:
+                filters = ["r.archive_id=?", "r.source_account_id=?", f"instr({normalized},?)>0"]
+                params = [grant.archive_id, grant.account_id, normalized_query]
+            allowed = (args.conversation_id,) if args.conversation_id else grant.scope.conversation_ids
+            if allowed:
+                filters.append("r.conversation_id IN (" + ",".join("?" for _ in allowed) + ")")
+                params.extend(allowed)
+            if args.date_from is not None:
+                filters.append(f"{timestamp}>=?")
+                params.append(args.date_from)
+            if args.date_to is not None:
+                filters.append(f"{timestamp}<=?")
+                params.append(args.date_to)
+            rank = (
+                "row_number() OVER (PARTITION BY r.sender_uid ORDER BY r.created_at DESC,r.record_key)"
+                if is_person else "1"
+            )
+            after = ""
+            if position is not None:
+                ts, _, previous_key = position.partition(":")
+                after = "AND (ts < ? OR (ts = ? AND row_key > ?))"
+                params.extend((int(ts), int(ts), previous_key))
 
-            db.create_function("agent_normalize", 1, normalize_label, deterministic=True)
+            if use_directory_match:
+                register_directory_match(db)
+            else:
+                def normalize_label(text: str | None) -> str:
+                    return normalize_search_text(text or "")
+
+                db.create_function("agent_normalize", 1, normalize_label, deterministic=True)
             if is_file:
                 db.create_function("agent_file_name", 2, self._file_name, deterministic=True)
             rows = db.execute(f"""
@@ -165,7 +199,7 @@ class RemoteReader:
                   SELECT r.conversation_id AS chat_id,{key} AS row_key,{timestamp} AS ts,
                          {message} AS message_id,{attachment} AS attachment_id,
                          substr({label},1,240) AS summary,
-                         length({label}) > 240 AS truncated,{rank} AS rank
+                         length({label}) > 240 AS truncated,{transcript_col},{rank} AS rank
                   FROM {table} WHERE {" AND ".join(filters)}
                 ) WHERE rank=1 {after} ORDER BY ts DESC,row_key ASC LIMIT ?
                 """, (*params, args.limit + 1)).fetchall()
@@ -177,8 +211,16 @@ class RemoteReader:
                 ref["sender_id"] = row["row_key"]
             if is_file:
                 ref["attachment_id"] = row["attachment_id"]
-            items.append({"ref": ref, "summary": row["summary"], "created_at": row["ts"],
-                          "truncated": bool(row["truncated"])})
+            entry: Document = {
+                "ref": ref, "summary": row["summary"], "created_at": row["ts"],
+                "truncated": bool(row["truncated"]),
+            }
+            stt_raw = row["transcript_text"]
+            if isinstance(stt_raw, str) and stt_raw.strip():
+                excerpt, excerpt_truncated = transcript_search_excerpt(stt_raw, args.query)
+                entry["transcript"] = excerpt
+                entry["transcript_truncated"] = excerpt_truncated
+            items.append(entry)
         cursor = f"{rows_page[-1]['ts']}:{rows_page[-1]['row_key']}" if len(rows) > args.limit else None
         return SearchPage(items, cursor)
 
@@ -214,12 +256,17 @@ class RemoteReader:
             {"attachment_id": ref, "name": self._file_name(row.app_card_json, ref)}
             for ref in row.attachment_refs
         ]
+        transcript_text = (
+            row.transcript.text
+            if row.transcript is not None and row.transcript.text.strip()
+            else None
+        )
         return message_document(
             MessageRef(conversation_id=row.conversation_id, message_id=row.record_key),
             created_at=row.created_at, message_type=row.message_type, sender_id=row.sender_uid,
             sender_name=row.sender_display_name, text=row.content_text, reply=reply,
             card=card_from_json(row.app_card_json) if row.app_card_json else None,
-            attachments=attachments,
+            attachments=attachments, transcript=transcript_text,
         )
 
     def message(self, grant: Grant, ref: MessageRef) -> Document | None:

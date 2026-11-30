@@ -22,6 +22,7 @@ from chat_archive.adapters.sqlite.browser_auth import SqliteBrowserAuthStore
 from chat_archive.adapters.sqlite.browser_reauth import SqliteBrowserReauthStore
 from chat_archive.adapters.sqlite.device_auth import SqliteDeviceAuthStore
 from chat_archive.adapters.sqlite.metadata import SQLiteMetadataStore
+from chat_archive.adapters.sqlite.schema_version import verify_server_data_dir_schema_versions
 from chat_archive.atomic_io import atomic_write_text
 from chat_archive.conversation_merge import ConversationMergeWorker
 from chat_archive.ports.metadata import ConversationMergeStep
@@ -499,6 +500,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             lease.close()
 
     try:
+        verify_server_data_dir_schema_versions(settings.data_dir)
         auth_store = SqliteDeviceAuthStore(settings.data_dir / "auth.sqlite")
         blob_state_store = SqliteBlobStateStore(
             settings.data_dir / "blob-state.sqlite"

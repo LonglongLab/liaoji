@@ -15,9 +15,16 @@ import gzip
 import hashlib
 import re
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    SERVER_SQLITE_MAX_SCHEMA_VERSIONS,
+    SchemaVersionTooNewError,
+    verify_sqlite_schema_versions,
+)
 from chat_archive.server.backup_archive import (
     BACKUP_SCHEMA_VERSION,
     BACKUP_SCHEMA_VERSION_V2,
@@ -87,6 +94,83 @@ def _require_empty_target(target: Path) -> None:
     target.mkdir(parents=True)
 
 
+def _verify_manifest_schema_versions(manifest: BackupManifest) -> None:
+    if manifest.db_schema_versions is None:
+        return
+    for db_name, components in manifest.db_schema_versions.items():
+        limits = SERVER_SQLITE_MAX_SCHEMA_VERSIONS.get(db_name)
+        if limits is None:
+            continue
+        for component, found in components.items():
+            limit = limits.get(component)
+            if limit is not None and found > limit:
+                raise BackupArchiveError(
+                    str(
+                        SchemaVersionTooNewError(
+                            component=component,
+                            found_version=found,
+                            max_supported_version=limit,
+                        )
+                    )
+                )
+
+
+def _verify_restored_schema_versions(target: Path, names: Sequence[str]) -> None:
+    for name in names:
+        limits = SERVER_SQLITE_MAX_SCHEMA_VERSIONS.get(name)
+        if limits is None:
+            continue
+        try:
+            verify_sqlite_schema_versions(safe_workdir_path(target, name), limits)
+        except SchemaVersionTooNewError as error:
+            raise BackupArchiveError(str(error)) from None
+
+
+def _scrub_restored_agent_access(target: Path) -> None:
+    """Scrub ephemeral OAuth requests and live tokens on restore while preserving grants/policies.
+
+    Preserving ``grants``, ``policy_operations``, ``grant_creation``,
+    ``declined_chats``, ``agent_service``, ``oauth_service``, and
+    ``oauth_registered_clients`` ensures managed MCP policies survive disaster
+    recovery, while deleting live session tokens and in-flight requests
+    guarantees a backup restore can never resurrect previously revoked tokens.
+    """
+    database_path = safe_workdir_path(target, "agent-access.sqlite")
+    if not database_path.is_file():
+        return
+    with closing(
+        open_sqlite(
+            database_path,
+            wal=False,
+            foreign_keys=True,
+            guard_name="backup-restore",
+        )
+    ) as connection:
+        existing_tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for table, delete_sql in (
+                ("oauth_used_refresh", "DELETE FROM oauth_used_refresh"),
+                ("oauth_codes", "DELETE FROM oauth_codes"),
+                ("oauth_requests", "DELETE FROM oauth_requests"),
+                ("oauth_connections", "DELETE FROM oauth_connections"),
+                ("connections", "DELETE FROM connections"),
+                ("policy_links", "DELETE FROM policy_links"),
+            ):
+                if table in existing_tables:
+                    connection.execute(delete_sql)
+            connection.commit()
+        except BaseException:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+
 def _finalize_restore(
     *,
     target: Path,
@@ -99,6 +183,9 @@ def _finalize_restore(
         verify_snapshot(target, names)
     except BackupSnapshotError as error:
         raise BackupArchiveError(str(error)) from None
+    _verify_restored_schema_versions(target, names)
+    if "agent-access.sqlite" in names:
+        _scrub_restored_agent_access(target)
     stats = read_stats(target)
     if verify_stats:
         restored_document = stats_document(stats)
@@ -124,6 +211,7 @@ def restore_backup(
 ) -> RestoreResult:
     """下载、解密/解压、逐段核 sha256、整体自检，最后对一遍清单里的计数。"""
     manifest = read_manifest(store, prefix, tier, backup_id)
+    _verify_manifest_schema_versions(manifest)
     _require_empty_target(target)
     for item in manifest.files:
         packed = safe_workdir_path(target, item.object_name)
@@ -225,6 +313,7 @@ def restore_backup_from_dir(
         raise BackupArchiveError("backup source directory does not exist")
     manifest = _select_local_manifest(source_dir, backup_id)
     if manifest is not None:
+        _verify_manifest_schema_versions(manifest)
         pairs = [
             (item, _resolve_manifest_part_path(source_dir, manifest.backup_id, item.object_name))
             for item in manifest.files

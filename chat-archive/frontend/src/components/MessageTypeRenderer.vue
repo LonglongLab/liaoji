@@ -29,6 +29,7 @@ import {
 } from "@/lib/attachmentStatus";
 import { fileVisualOf } from "@/lib/fileKinds";
 import { downloadBlob } from "@/lib/filePreview/download";
+import { highlightParts } from "@/lib/highlight";
 import { quotedReplyPreview } from "@/lib/mergedForward";
 import { quotedMediaOf } from "@/lib/transcript";
 import {
@@ -49,6 +50,8 @@ const props = withDefaults(defineProps<{
   message: RenderMessage;
   replyPreview: ReplyPreview | null;
   highlighted: boolean;
+  /** 从搜索命中跳入该消息时的瞬态高亮关键词，仅应用于被定位的那一条消息。 */
+  highlightQuery?: string | undefined;
   loadAttachment: MediaLoader | undefined;
   /**
    * KB 量级的缩略图字节，气泡里的图片优先用它。取不到（没有缩略图、
@@ -114,6 +117,7 @@ const props = withDefaults(defineProps<{
   eagerMedia?: boolean;
 }>(), {
   showSenderName: false,
+  highlightQuery: undefined,
   stickerFetchAvailable: true,
   loadThumbnail: undefined,
   zoom: null,
@@ -549,6 +553,17 @@ const safeLink = computed(() => {
     return null;
   }
 });
+
+const activeHighlightQuery = computed<string | undefined>(() => {
+  const q = props.highlightQuery?.trim() ?? "";
+  return q === "" ? undefined : q;
+});
+
+const highlightedBodyParts = computed(() =>
+  activeHighlightQuery.value === undefined
+    ? null
+    : highlightParts(messageBody.value, activeHighlightQuery.value),
+);
 
 const isReadableSummary = computed(
   () =>
@@ -1109,7 +1124,14 @@ onBeforeUnmount(() => {
             class="msg-text"
             :class="{ 'is-clamped': canOpenTextViewer }"
           >
-            <EmoticonText :text="messageBody" />
+            <EmoticonText
+              v-if="highlightedBodyParts !== null"
+              :parts="highlightedBodyParts"
+            />
+            <EmoticonText
+              v-else
+              :text="messageBody"
+            />
           </p>
           <AppAction
             v-if="canOpenTextViewer"
@@ -1135,7 +1157,14 @@ onBeforeUnmount(() => {
           data-feedback-mask="message-body"
           class="msg-text"
         >
-          <EmoticonText :text="messageBody" />
+          <EmoticonText
+            v-if="highlightedBodyParts !== null"
+            :parts="highlightedBodyParts"
+          />
+          <EmoticonText
+            v-else
+            :text="messageBody"
+          />
         </p>
 
         <div
@@ -1282,6 +1311,7 @@ onBeforeUnmount(() => {
               <SpeechToTextLine
                 v-if="message.transcript"
                 :transcript="message.transcript"
+                :highlight-query="activeHighlightQuery"
               />
             </template>
 
@@ -1360,6 +1390,7 @@ onBeforeUnmount(() => {
               <SpeechToTextLine
                 v-if="attachment.kind === 'audio' && message.transcript"
                 :transcript="message.transcript"
+                :highlight-query="activeHighlightQuery"
               />
             </template>
           </section>
@@ -1380,6 +1411,7 @@ onBeforeUnmount(() => {
           <SpeechToTextLine
             v-if="message.message_type === 'audio' && message.transcript"
             :transcript="message.transcript"
+            :highlight-query="activeHighlightQuery"
           />
         </div>
         <div

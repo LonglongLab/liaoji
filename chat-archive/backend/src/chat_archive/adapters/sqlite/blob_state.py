@@ -11,6 +11,11 @@ from pathlib import Path
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
+from chat_archive.adapters.sqlite.schema_version import (
+    BLOB_STATE_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+    verify_sqlite_schema_versions,
+)
 from chat_archive.ports.blob_state import (
     BlobManifestExpectation,
     BlobManifestReconciliation,
@@ -72,8 +77,11 @@ class SqliteBlobStateStore:
         # 同一个裸锁模式的第二次抄写，所以修的是模式，不是一个点。
         self._writer_lock = BoundedWriterLock(name="blob-state")
         if read_only:
+            verify_sqlite_schema_versions(
+                database_path,
+                {"blob_state": BLOB_STATE_SCHEMA_VERSION},
+            )
             return
-        database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self, *, wal: bool = False) -> sqlite3.Connection:
@@ -85,82 +93,111 @@ class SqliteBlobStateStore:
             guard_name="blob-state",
         )
 
+    @staticmethod
+    def _schema_intact(connection: sqlite3.Connection) -> bool:
+        cols = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(server_blob_manifests)").fetchall()
+        }
+        return {"md5", "attestation", "storage_generation"}.issubset(cols)
+
     def _initialize(self) -> None:
-        with closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS server_blob_manifests (
-                    archive_id TEXT NOT NULL,
-                    blob_id TEXT NOT NULL,
-                    size INTEGER NOT NULL CHECK (size >= 0),
-                    sha256 TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK (
-                        state IN ('pending_upload', 'uploading_parts', 'remote_ready')
-                    ),
-                    object_scope TEXT NOT NULL,
-                    object_key TEXT NOT NULL UNIQUE,
-                    object_version TEXT,
-                    verified_at INTEGER,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, blob_id)
-                );
-                CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_archive
-                    ON server_blob_manifests(archive_id, blob_id);
-                CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_content
-                    ON server_blob_manifests(archive_id, sha256, state);
-                CREATE TABLE IF NOT EXISTS server_blob_uploads (
-                    archive_id TEXT NOT NULL,
-                    blob_id TEXT NOT NULL,
-                    device_id TEXT NOT NULL,
-                    client_upload_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    provider_upload_id TEXT NOT NULL,
-                    object_scope TEXT NOT NULL,
-                    object_key TEXT NOT NULL,
-                    total_size INTEGER NOT NULL CHECK (total_size > 0),
-                    part_size INTEGER NOT NULL CHECK (part_size > 0),
-                    part_count INTEGER NOT NULL CHECK (part_count > 0),
-                    sha256 TEXT NOT NULL,
-                    plan_sha256 TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK (
-                        state IN (
-                            'planned', 'uploading_parts', 'completing', 'remote_ready',
-                            'aborted', 'integrity_failed'
-                        )
-                    ),
-                    object_version TEXT,
-                    verified_at INTEGER,
-                    finalizer_id TEXT,
-                    finalizer_expires_at INTEGER,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, blob_id, session_id),
-                    UNIQUE (archive_id, device_id, client_upload_id),
-                    FOREIGN KEY (archive_id, blob_id)
-                        REFERENCES server_blob_manifests(archive_id, blob_id)
-                );
-                CREATE TABLE IF NOT EXISTS server_blob_upload_parts (
-                    archive_id TEXT NOT NULL,
-                    blob_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    part_number INTEGER NOT NULL CHECK (part_number > 0),
-                    expected_size INTEGER NOT NULL CHECK (expected_size > 0),
-                    expected_sha256 TEXT NOT NULL,
-                    etag TEXT,
-                    completed_at INTEGER,
-                    capability_hash TEXT,
-                    capability_expires_at INTEGER,
-                    PRIMARY KEY (archive_id, blob_id, session_id, part_number),
-                    FOREIGN KEY (archive_id, blob_id, session_id)
-                        REFERENCES server_blob_uploads(archive_id, blob_id, session_id)
-                        ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS ix_server_blob_uploads_device_client
-                    ON server_blob_uploads(archive_id, device_id, client_upload_id);
-                """
+        ensure_sqlite_schema_version(
+            self._database_path,
+            component="blob_state",
+            target_version=BLOB_STATE_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_baseline_schema,
+            schema_intact=self._schema_intact,
+            now=self._now,
+        )
+
+    def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS server_blob_manifests (
+                archive_id TEXT NOT NULL,
+                blob_id TEXT NOT NULL,
+                size INTEGER NOT NULL CHECK (size >= 0),
+                sha256 TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (
+                    state IN ('pending_upload', 'uploading_parts', 'remote_ready')
+                ),
+                object_scope TEXT NOT NULL,
+                object_key TEXT NOT NULL UNIQUE,
+                object_version TEXT,
+                verified_at INTEGER,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, blob_id)
             )
-            self._migrate_storage_generation(connection)
-            self._migrate_md5_attestation(connection)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_archive
+                ON server_blob_manifests(archive_id, blob_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_content
+                ON server_blob_manifests(archive_id, sha256, state)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS server_blob_uploads (
+                archive_id TEXT NOT NULL,
+                blob_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                client_upload_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                provider_upload_id TEXT NOT NULL,
+                object_scope TEXT NOT NULL,
+                object_key TEXT NOT NULL,
+                total_size INTEGER NOT NULL CHECK (total_size > 0),
+                part_size INTEGER NOT NULL CHECK (part_size > 0),
+                part_count INTEGER NOT NULL CHECK (part_count > 0),
+                sha256 TEXT NOT NULL,
+                plan_sha256 TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (
+                    state IN (
+                        'planned', 'uploading_parts', 'completing', 'remote_ready',
+                        'aborted', 'integrity_failed'
+                    )
+                ),
+                object_version TEXT,
+                verified_at INTEGER,
+                finalizer_id TEXT,
+                finalizer_expires_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, blob_id, session_id),
+                UNIQUE (archive_id, device_id, client_upload_id),
+                FOREIGN KEY (archive_id, blob_id)
+                    REFERENCES server_blob_manifests(archive_id, blob_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS server_blob_upload_parts (
+                archive_id TEXT NOT NULL,
+                blob_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                part_number INTEGER NOT NULL CHECK (part_number > 0),
+                expected_size INTEGER NOT NULL CHECK (expected_size > 0),
+                expected_sha256 TEXT NOT NULL,
+                etag TEXT,
+                completed_at INTEGER,
+                capability_hash TEXT,
+                capability_expires_at INTEGER,
+                PRIMARY KEY (archive_id, blob_id, session_id, part_number),
+                FOREIGN KEY (archive_id, blob_id, session_id)
+                    REFERENCES server_blob_uploads(archive_id, blob_id, session_id)
+                    ON DELETE CASCADE
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_server_blob_uploads_device_client
+                ON server_blob_uploads(archive_id, device_id, client_upload_id)
+            """,
+        ):
+            connection.execute(statement)
+        self._migrate_storage_generation(connection)
+        self._migrate_md5_attestation(connection)
 
     @staticmethod
     def _migrate_md5_attestation(connection: sqlite3.Connection) -> None:
@@ -178,7 +215,6 @@ class SqliteBlobStateStore:
                 connection.execute(
                     f"ALTER TABLE server_blob_manifests ADD COLUMN {column} TEXT"
                 )
-        connection.commit()
 
     @staticmethod
     def _migrate_storage_generation(connection: sqlite3.Connection) -> None:
@@ -201,7 +237,6 @@ class SqliteBlobStateStore:
             ADD COLUMN storage_generation INTEGER NOT NULL DEFAULT 1
             """
         )
-        connection.commit()
 
     @staticmethod
     def _manifest(row: sqlite3.Row) -> BlobManifestRecord:

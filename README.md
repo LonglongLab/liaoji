@@ -8,7 +8,7 @@
 
 把电脑上的聊天记录，变成自己的可搜索档案。<br />在自己的服务器保存，在浏览器里重读，把想分享的部分单独留下。
 
-[![部署方式](https://img.shields.io/badge/部署-自托管-137a3d)](#快速开始) [![运行时](https://img.shields.io/badge/运行时-Python%20%7C%20Workers-3178c6)](#选择运行时) [![授权](https://img.shields.io/badge/授权-源码可查看与自构建-6b7280)](SOURCE-LICENSE.txt)
+[![部署方式](https://img.shields.io/badge/部署-自托管-137a3d)](#快速开始) [![运行时](https://img.shields.io/badge/运行时-Python-3178c6)](#选择运行时) [![授权](https://img.shields.io/badge/授权-源码可查看与自构建-6b7280)](SOURCE-LICENSE.txt)
 
 [为什么用聊记](#为什么用聊记) · [功能亮点](#功能亮点) · [快速开始](#快速开始) · [构建指南](BUILD.md)
 
@@ -31,7 +31,7 @@
 
 ## 功能亮点
 
-以下完整网页能力以 **Python 自托管 + SQLite** 为准；Workers 的范围见[运行时对照](#选择运行时)。
+以下完整网页能力以 **Python 自托管 + SQLite** 为准（见[选择运行时](#选择运行时)）。
 
 | 🔎 从关键词找到上下文 | 💬 像读聊天一样重温历史 |
 | --- | --- |
@@ -88,26 +88,25 @@ python build.py
 
 ## 选择运行时
 
-**想使用完整的聊天档案网页，先选 Python 自托管 + SQLite。** Workers 是另一套范围较小的远程实现，不能直接替换完整自托管站点。
+**想使用完整的聊天档案网页，使用 Python 自托管 + SQLite。**
 
-| 能力 | Python 自托管 + SQLite | Cloudflare Workers + D1 / R2 |
-| --- | --- | --- |
-| 接收同步 | 当前富记录模型 | 冻结的 v1 记录模型 |
-| 元数据 / 附件 | SQLite / S3 兼容对象存储 | D1 / R2 |
-| 浏览器登录与站点设置 | 支持 | 不提供同等网页流程 |
-| 中文索引搜索、统计与 HTML 导出 | 支持 | 不提供同等能力 |
-| 分享快照与 HTML / Markdown 直读 | 支持 | 不支持 |
-| 服务器定期备份与长任务 | 支持，需配置 | 不支持同等流程 |
-| 微信数据库解密 / 本地采集 | 无 | 无 |
+| 能力 | Python 自托管 + SQLite |
+| --- | --- |
+| 接收同步 | 当前富记录模型 |
+| 元数据 / 附件 | SQLite / S3 兼容对象存储 |
+| 浏览器登录与站点设置 | 支持 |
+| 中文索引搜索、统计与 HTML 导出 | 支持 |
+| 分享快照与 HTML / Markdown 直读 | 支持 |
+| 服务器定期备份与长任务 | 支持，需配置 |
+| 微信数据库解密 / 本地采集 | 无 |
 
-Python 的 PostgreSQL 存储分支也保留在源码中，但其记录模型停留在 v1，不等同于上述 SQLite 完整体验。客户端按服务端实际声明的能力启用功能。
+Python 的 PostgreSQL 存储分支也保留在源码中，但其记录模型目前停留在 v1，不等同于上述 SQLite 完整体验。客户端按服务端实际声明的能力启用功能。
 
 ## 给开发者
 
 | 路径 | 内容 |
 | --- | --- |
 | `chat-archive/backend/src/chat_archive/server/` | Python 自托管 API、认证、分享与后台任务 |
-| `chat-archive/remote/` | Workers 实现、D1 迁移与 R2 存储接入 |
 | `chat-archive/frontend/` | Vue 3 + TypeScript 远程网页 |
 | `chat-archive/contracts/openapi.yaml` | OpenAPI 接口契约 |
 | `chat-archive/deploy/self-hosted-distribution/` | Docker / Compose 自托管模板 |
@@ -121,10 +120,9 @@ Python 的 PostgreSQL 存储分支也保留在源码中，但其记录模型停�
 ```sh
 python build.py --frontend-only
 python build.py --backend-only
-python build.py --workers
 ```
 
-分别构建网页、Python wheel，或执行 Workers 类型检查与 Wrangler dry-run。最后一条不会部署云资源；真实使用前需要配置自己的 D1、R2、迁移和设备认证。
+分别构建网页或 Python wheel。
 
 修改源码后，先审阅差异，再用 `python build.py --allow-modified` 构建。此源码导出不附带原 monorepo 的测试、开发环境或 Git 历史，完整构建说明见 [BUILD.md](BUILD.md)。
 

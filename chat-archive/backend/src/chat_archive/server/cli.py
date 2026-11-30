@@ -17,8 +17,13 @@ from typing import TextIO
 from chat_archive.adapters.sqlite.blob_state import SqliteBlobStateStore
 from chat_archive.adapters.sqlite.browser_auth import SqliteBrowserAuthStore
 from chat_archive.adapters.sqlite.browser_reauth import SqliteBrowserReauthStore
+from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.device_auth import SqliteDeviceAuthStore
 from chat_archive.adapters.sqlite.metadata import SQLiteMetadataStore
+from chat_archive.adapters.sqlite.schema_version import (
+    SERVER_SQLITE_MAX_SCHEMA_VERSIONS,
+    read_sqlite_schema_versions,
+)
 from chat_archive.server import backup_cli
 from chat_archive.server.backup_archive import BackupArchiveError
 from chat_archive.server.backup_config import BackupConfigurationError
@@ -104,6 +109,13 @@ def _parser() -> argparse.ArgumentParser:
     settle.add_argument(
         "--archive-id",
         help="only this archive; omitted means every archive on this deployment",
+    )
+    commands.add_parser(
+        "maintenance-status",
+        help=(
+            "read-only diagnostic summary of server SQLite schema versions, "
+            "search backfill lag, conversation merge backlog, and latest backup"
+        ),
     )
     backup_cli.add_parser(commands)
     return parser
@@ -403,6 +415,109 @@ def _disable_browser_totp(data_dir: Path, errors: TextIO) -> int:
     return 0
 
 
+def _table_exists(connection: sqlite3.Connection, table_name: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _maintenance_status(data_dir: Path, output: TextIO) -> int:
+    """Read-only diagnostic summary safe to run alongside a live server."""
+    schema_versions: dict[str, dict[str, int]] = {}
+    for db_name in sorted(SERVER_SQLITE_MAX_SCHEMA_VERSIONS):
+        db_path = data_dir / db_name
+        if db_path.is_file():
+            schema_versions[db_name] = read_sqlite_schema_versions(db_path)
+
+    search_watermarks: dict[str, int] = {}
+    search_path = data_dir / "search.sqlite"
+    if search_path.is_file() and search_path.stat().st_size > 0:
+        with closing(open_sqlite(search_path, read_only=True, foreign_keys=False)) as conn:
+            if _table_exists(conn, "remote_search_state"):
+                for row in conn.execute(
+                    "SELECT archive_id, indexed_server_sequence FROM remote_search_state"
+                ).fetchall():
+                    search_watermarks[str(row[0])] = int(row[1])
+
+    archives: list[dict[str, object]] = []
+    metadata_path = data_dir / "metadata.sqlite"
+    if metadata_path.is_file() and metadata_path.stat().st_size > 0:
+        with closing(open_sqlite(metadata_path, read_only=True, foreign_keys=False)) as conn:
+            archive_stats: dict[str, tuple[int, int, int]] = {}
+            if _table_exists(conn, "archive_stats"):
+                for row in conn.execute(
+                    "SELECT archive_id, message_count, conversation_count, last_server_sequence "
+                    "FROM archive_stats ORDER BY archive_id"
+                ).fetchall():
+                    archive_stats[str(row[0])] = (int(row[1]), int(row[2]), int(row[3]))
+
+            merge_pending: dict[str, int] = {}
+            if _table_exists(conn, "archive_conversation_links"):
+                for row in conn.execute(
+                    "SELECT archive_id, COUNT(*) FROM archive_conversation_links "
+                    "WHERE pending_merge != 0 GROUP BY archive_id"
+                ).fetchall():
+                    merge_pending[str(row[0])] = int(row[1])
+
+            rehome_pending: dict[str, int] = {}
+            if _table_exists(conn, "search_rehome_pending"):
+                for row in conn.execute(
+                    "SELECT archive_id, COUNT(*) FROM search_rehome_pending GROUP BY archive_id"
+                ).fetchall():
+                    rehome_pending[str(row[0])] = int(row[1])
+
+            all_ids = sorted(set(archive_stats) | set(merge_pending) | set(rehome_pending))
+            for archive_id in all_ids:
+                msg_count, conv_count, last_seq = archive_stats.get(archive_id, (0, 0, 0))
+                indexed_seq = search_watermarks.get(archive_id, 0)
+                archives.append(
+                    {
+                        "archive_id": archive_id,
+                        "message_count": msg_count,
+                        "conversation_count": conv_count,
+                        "last_server_sequence": last_seq,
+                        "search_indexed_sequence": indexed_seq,
+                        "search_lag": max(0, last_seq - indexed_seq),
+                        "merge_pending_conversations": merge_pending.get(archive_id, 0),
+                        "search_rehome_pending": rehome_pending.get(archive_id, 0),
+                    }
+                )
+
+    latest_backup: dict[str, object] | None = None
+    backup_path = data_dir / "backup.sqlite"
+    if backup_path.is_file() and backup_path.stat().st_size > 0:
+        with closing(open_sqlite(backup_path, read_only=True, foreign_keys=False)) as conn:
+            if _table_exists(conn, "backup_runs"):
+                row = conn.execute(
+                    "SELECT status, backup_id, started_at, finished_at, verified, failure_code "
+                    "FROM backup_runs ORDER BY started_at DESC, id DESC LIMIT 1"
+                ).fetchone()
+                if row is not None:
+                    latest_backup = {
+                        "status": str(row[0]),
+                        "backup_id": None if row[1] is None else str(row[1]),
+                        "started_at": int(row[2]),
+                        "finished_at": None if row[3] is None else int(row[3]),
+                        "verified": bool(row[4]),
+                        "failure_code": None if row[5] is None else str(row[5]),
+                    }
+
+    payload: dict[str, object] = {
+        "schema_versions": schema_versions,
+        "archives": archives,
+        "latest_backup": latest_backup,
+    }
+    output.write(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n"
+    )
+    return 0
+
+
 def main(
     arguments: Sequence[str] | None = None,
     *,
@@ -423,6 +538,7 @@ def main(
         "reset-browser-reauth",
         "reconcile",
         "settle-merges",
+        "maintenance-status",
         "backup",
     }:
         errors.write("unsupported operator command\n")
@@ -447,6 +563,12 @@ def main(
             # 稳定代号与结构性事实由被调方决定；这里只保证进程有个退出码，
             # 而且不把 provider 原话或凭据带出来。
             errors.write(f"{error}\n")
+            return 2
+    if parsed.command == "maintenance-status":
+        try:
+            return _maintenance_status(runtime_data_dir(source), output)
+        except (RuntimeConfigurationError, ValueError, sqlite3.Error, OSError):
+            errors.write("maintenance status could not be read\n")
             return 2
     if parsed.command == "settle-merges":
         try:

@@ -2063,13 +2063,23 @@ a:hover {
   flex: none;
 }
 
-/* 更新卡片与总览其余卡片统一暖纸底色，避免冷绿底割裂感。 */
+/* 更新卡片与总览其余卡片统一暖纸底色，避免冷绿底割裂感。
+   禁止给卡片本身加 overflow: hidden，否则会裁掉右上角「⋯」的下拉菜单；圆角交给首尾子块。 */
 .overview-update-card {
-  overflow: hidden;
   margin: 20px 0 0;
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);
   background: var(--surface);
+}
+
+.overview-update-card > :first-child {
+  border-top-left-radius: calc(var(--radius-card) - 1px);
+  border-top-right-radius: calc(var(--radius-card) - 1px);
+}
+
+.overview-update-card > :last-child {
+  border-bottom-left-radius: calc(var(--radius-card) - 1px);
+  border-bottom-right-radius: calc(var(--radius-card) - 1px);
 }
 
 .overview-update {
@@ -2910,7 +2920,8 @@ a:hover {
   font-size: 13px;
 }
 
-.conv-search-group mark {
+.conv-search-group mark,
+.directory-match-mark {
   background: transparent;
   color: var(--safe);
   font: inherit;
@@ -4336,6 +4347,7 @@ a:hover {
   place-items: center;
 }
 
+/* 不给卡片壳本身加 overflow: hidden，避免条目很少时裁掉右上角「⋯」下拉菜单；圆角交给顶栏与滚动体。 */
 .merged-forward-viewer {
   display: flex;
   width: min(720px, 94%);
@@ -4343,7 +4355,6 @@ a:hover {
   max-height: 86dvh;
   min-height: 0;
   flex-direction: column;
-  overflow: hidden;
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);
   background: #fafafa;
@@ -4359,6 +4370,7 @@ a:hover {
   gap: 8px;
   padding: 8px 14px;
   border-bottom: 1px solid #e8e8ea;
+  border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
   background: #fff;
 }
 
@@ -4483,6 +4495,7 @@ a:hover {
 .merged-forward-viewer-scroll {
   min-height: 0;
   padding: 8px 36px 30px;
+  border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -4753,6 +4766,14 @@ button.merged-forward-nested:focus-visible {
 
 .wechat-inline-link.is-inert:hover {
   color: var(--link);
+}
+
+.msg-text mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--highlight-flash);
+  color: var(--ink-strong);
+  font-weight: 600;
 }
 
 /* PSU-2.214：长文本在气泡里按行折叠，末行省略；全文在「放大阅读」。
@@ -5795,11 +5816,13 @@ button.merged-forward-nested:focus-visible {
   .merged-forward-viewer-head {
     padding-inline: max(8px, env(safe-area-inset-left))
       max(8px, env(safe-area-inset-right));
+    border-radius: 0;
   }
 
   .merged-forward-viewer-scroll {
     padding: 8px max(18px, env(safe-area-inset-right)) 24px
       max(18px, env(safe-area-inset-left));
+    border-radius: 0;
   }
 
   .merged-forward-actions-layer {
@@ -6479,6 +6502,7 @@ button.merged-forward-nested:focus-visible {
 
 /* ---- P12 设置、隐私与关于 ---- */
 
+/* 不设 overflow: clip：背景渐变按 border-radius 自动裁角，避免裁掉页底/页边的 SettingsTip、OpenRemoteWeb 与时间轴提示。 */
 .settings-page {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
@@ -6487,7 +6511,6 @@ button.merged-forward-nested:focus-visible {
   max-width: 1180px;
   min-height: clamp(380px, calc(100dvh - 148px), 860px);
   margin-inline: auto;
-  overflow: clip;
   border: 1px solid var(--rule);
   border-radius: 18px;
   background:
@@ -9367,10 +9390,41 @@ input[type="checkbox"].settings-switch:focus-visible {
   white-space: nowrap;
 }
 
+.search-hit-row-title.is-transcript {
+  display: -webkit-box;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .search-hit-row-title mark {
   background: none;
   color: var(--safe-strong);
   font-weight: 600;
+}
+
+/* 搜索结果里语音转写来源标签，与气泡内 SpeechToTextLine 保持同一套暖纸色语义。 */
+.search-stt-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  border: 1px solid var(--amber-border);
+  border-radius: 4px;
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  vertical-align: 1px;
+}
+
+.search-stt-tag-low {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-strong);
 }
 
 .search-hit-row-sub {
@@ -9567,12 +9621,37 @@ input[type="checkbox"].settings-switch:focus-visible {
   gap: 12px;
 }
 
+.search-hit-head-lead {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.search-hit-voice-duration {
+  flex: none;
+  color: var(--ink-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .panel-hit-body {
   overflow: hidden;
   color: var(--ink);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.search-hit-snippet.is-transcript {
+  display: -webkit-box;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .panel-hit-body mark {

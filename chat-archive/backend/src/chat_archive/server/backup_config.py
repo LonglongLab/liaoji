@@ -27,6 +27,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    BACKUP_CONFIG_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.server.object_storage_config import (
     ObjectStorageConfigurationError,
     StorageHostAllowEntry,
@@ -243,50 +247,63 @@ class SqliteBackupConfigStore:
         )
 
     def _initialize(self) -> None:
-        with self._lock, closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS backup_config (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    endpoint TEXT NOT NULL,
-                    bucket TEXT NOT NULL,
-                    region TEXT NOT NULL,
-                    prefix TEXT NOT NULL,
-                    access_key_hint TEXT NOT NULL,
-                    interval_hours INTEGER NOT NULL CHECK (interval_hours >= 1),
-                    retention_mode TEXT NOT NULL,
-                    daily_keep INTEGER NOT NULL CHECK (daily_keep >= 3),
-                    weekly_keep INTEGER NOT NULL CHECK (weekly_keep >= 0),
-                    monthly_keep INTEGER NOT NULL CHECK (monthly_keep >= 0),
-                    key_version INTEGER NOT NULL,
-                    nonce BLOB NOT NULL,
-                    ciphertext BLOB NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS backup_runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    started_at INTEGER NOT NULL,
-                    finished_at INTEGER,
-                    status TEXT NOT NULL,
-                    backup_id TEXT,
-                    source_bytes INTEGER,
-                    stored_bytes INTEGER,
-                    failure_code TEXT,
-                    verified INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS backup_runs_started_at
-                    ON backup_runs (started_at DESC);
-                """
+        with self._lock:
+            ensure_sqlite_schema_version(
+                self._database_path,
+                component="backup_config",
+                target_version=BACKUP_CONFIG_SCHEMA_VERSION,
+                connect=lambda: self._connect(wal=True),
+                baseline_fn=self._apply_baseline_schema,
+                now=self._now,
             )
-            columns = {
-                str(row["name"])
-                for row in connection.execute("PRAGMA table_info(backup_runs)").fetchall()
-            }
-            if "lifecycle_covered" not in columns:
-                # 评审后加的列（2026-09-17）。这个库随 PSU-2.140 一起上过线的话
-                # 已经有 `backup_runs` 表，CREATE IF NOT EXISTS 不会补列。
-                connection.execute("ALTER TABLE backup_runs ADD COLUMN lifecycle_covered INTEGER")
-            connection.commit()
+
+    @staticmethod
+    def _apply_baseline_schema(connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS backup_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                endpoint TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                region TEXT NOT NULL,
+                prefix TEXT NOT NULL,
+                access_key_hint TEXT NOT NULL,
+                interval_hours INTEGER NOT NULL CHECK (interval_hours >= 1),
+                retention_mode TEXT NOT NULL,
+                daily_keep INTEGER NOT NULL CHECK (daily_keep >= 3),
+                weekly_keep INTEGER NOT NULL CHECK (weekly_keep >= 0),
+                monthly_keep INTEGER NOT NULL CHECK (monthly_keep >= 0),
+                key_version INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS backup_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at INTEGER NOT NULL,
+                finished_at INTEGER,
+                status TEXT NOT NULL,
+                backup_id TEXT,
+                source_bytes INTEGER,
+                stored_bytes INTEGER,
+                failure_code TEXT,
+                verified INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS backup_runs_started_at
+                ON backup_runs (started_at DESC)
+            """,
+        ):
+            connection.execute(statement)
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(backup_runs)").fetchall()
+        }
+        if "lifecycle_covered" not in columns:
+            connection.execute("ALTER TABLE backup_runs ADD COLUMN lifecycle_covered INTEGER")
 
     def _encrypt(self, secret_id: str, secret_key: str) -> tuple[bytes, bytes]:
         return seal_secret_pair(

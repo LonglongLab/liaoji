@@ -11,13 +11,16 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    AGENT_OAUTH_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.agent_access.policy import Grant, PolicyStore, token_digest
 from chat_archive.agent_access.tools import Document
 from chat_archive.source_bucket import normalize_source_bucket
@@ -74,58 +77,81 @@ class OAuthStore(PolicyStore):
 
     def initialize(self) -> None:
         super().initialize()
-        with closing(
-            open_sqlite(
+        ensure_sqlite_schema_version(
+            self.path,
+            component="agent_oauth",
+            target_version=AGENT_OAUTH_SCHEMA_VERSION,
+            connect=lambda: open_sqlite(
                 self.path,
                 busy_timeout_ms=self._busy_timeout_ms,
                 wal=True,
                 guard_name="agent-access",
+            ),
+            baseline_fn=self._apply_oauth_baseline_schema,
+            now=lambda: int(self.now()),
+        )
+
+    def _apply_oauth_baseline_schema(self, db: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS oauth_codes (
+                digest TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+                challenge TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                grant_id TEXT NOT NULL REFERENCES grants(id), resource TEXT NOT NULL
             )
-        ) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS oauth_codes (
-                    digest TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL,
-                    challenge TEXT NOT NULL, expires_at INTEGER NOT NULL,
-                    grant_id TEXT NOT NULL REFERENCES grants(id), resource TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS oauth_connections (
-                    id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id),
-                    client_id TEXT NOT NULL, resource TEXT NOT NULL,
-                    access_digest TEXT UNIQUE NOT NULL, access_expires INTEGER NOT NULL,
-                    refresh_digest TEXT UNIQUE NOT NULL, refresh_expires INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS oauth_requests (
-                    id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
-                    source_hash TEXT NOT NULL DEFAULT ''
-                );
-                CREATE TABLE IF NOT EXISTS oauth_registered_clients (
-                    id TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS oauth_registered_redirect
-                    ON oauth_registered_clients(redirect_uri);
-                CREATE TABLE IF NOT EXISTS oauth_used_refresh (
-                    digest TEXT PRIMARY KEY,
-                    connection_id TEXT NOT NULL REFERENCES oauth_connections(id) ON DELETE CASCADE,
-                    expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS oauth_service (
-                    id INTEGER PRIMARY KEY CHECK (id = 1), origin TEXT, enabled INTEGER NOT NULL
-                );
-                """)
-        with self.transaction(write=True) as db:
-            columns = {
-                str(row["name"])
-                for row in db.execute("PRAGMA table_info(oauth_requests)").fetchall()
-            }
-            if "source_hash" not in columns:
-                db.execute(
-                    "ALTER TABLE oauth_requests ADD COLUMN source_hash TEXT NOT NULL DEFAULT ''"
-                )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS oauth_connections (
+                id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id),
+                client_id TEXT NOT NULL, resource TEXT NOT NULL,
+                access_digest TEXT UNIQUE NOT NULL, access_expires INTEGER NOT NULL,
+                refresh_digest TEXT UNIQUE NOT NULL, refresh_expires INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS oauth_requests (
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                source_hash TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS oauth_registered_clients (
+                id TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS oauth_registered_redirect
+                ON oauth_registered_clients(redirect_uri)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS oauth_used_refresh (
+                digest TEXT PRIMARY KEY,
+                connection_id TEXT NOT NULL REFERENCES oauth_connections(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS oauth_service (
+                id INTEGER PRIMARY KEY CHECK (id = 1), origin TEXT, enabled INTEGER NOT NULL
+            )
+            """,
+        ):
+            db.execute(statement)
+        columns = {
+            str(row["name"])
+            for row in db.execute("PRAGMA table_info(oauth_requests)").fetchall()
+        }
+        if "source_hash" not in columns:
             db.execute(
-                "CREATE INDEX IF NOT EXISTS ix_oauth_requests_source ON oauth_requests(source_hash, expires_at)"
+                "ALTER TABLE oauth_requests ADD COLUMN source_hash TEXT NOT NULL DEFAULT ''"
             )
-            db.execute("INSERT OR IGNORE INTO oauth_service VALUES (1, ?, ?)",
-                       (self.initial_origin, bool(self.initial_origin and self.clients)))
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_oauth_requests_source ON oauth_requests(source_hash, expires_at)"
+        )
+        db.execute(
+            "INSERT OR IGNORE INTO oauth_service VALUES (1, ?, ?)",
+            (self.initial_origin, bool(self.initial_origin and self.clients)),
+        )
 
     def remote_settings(self) -> tuple[str | None, bool]:
         with self.transaction() as db:

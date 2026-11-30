@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from chat_archive.agent_access.policy import Grant, Identifier
 from chat_archive.domain.app_card import AppCard
+from chat_archive.search import normalize_search_text
 
 Source = Literal["local", "remote"]
 SearchKind = Literal["message", "conversation", "person", "file"]
@@ -85,6 +87,7 @@ class MessagePosition(Arguments):
     ref: MessageRef
     digest: str
     text_offset: int = Field(default=0, ge=0)
+    transcript_offset: int = Field(default=0, ge=0)
     forward_index: int = Field(default=0, ge=0)
     forward_offset: int = Field(default=0, ge=0)
     attachment_offset: int = Field(default=0, ge=0)
@@ -205,6 +208,76 @@ class ConversationSyncReader(Protocol):
     ) -> Document: ...
 
 
+def _is_composing_unit(ch: str) -> bool:
+    if unicodedata.combining(ch) != 0:
+        return True
+    code = ord(ch)
+    return (
+        code in (0xFF9E, 0xFF9F)
+        or 0x1160 <= code <= 0x11FF
+        or 0xD7B0 <= code <= 0xD7FF
+    )
+
+
+def _find_normalized_span(text: str, query: str) -> tuple[int, int] | None:
+    """Locate ``query`` inside ``text`` under ``normalize_search_text`` and return original offsets."""
+    norm_needle = normalize_search_text(" ".join(query.split()))
+    if not norm_needle:
+        return None
+    full_norm = normalize_search_text(text)
+    full_found = full_norm.find(norm_needle)
+    if full_found < 0:
+        return None
+    norm_parts: list[str] = []
+    spans: list[tuple[int, int]] = []
+    length = len(text)
+    index = 0
+    while index < length:
+        end = index + 1
+        while end < length and _is_composing_unit(text[end]):
+            end += 1
+        piece = normalize_search_text(text[index:end])
+        if piece:
+            norm_parts.append(piece)
+            spans.extend([(index, end)] * len(piece))
+        index = end
+    if "".join(norm_parts) == full_norm:
+        return spans[full_found][0], spans[full_found + len(norm_needle) - 1][1]
+    # Exact whole-string prefix verification fallback for any remaining cross-cluster interaction.
+    prefix_target = full_norm[:full_found]
+    end_target = full_norm[: full_found + len(norm_needle)]
+    orig_start = 0
+    for pos in range(length + 1):
+        pref = normalize_search_text(text[:pos])
+        if len(pref) <= len(prefix_target) and prefix_target.startswith(pref):
+            orig_start = pos
+        elif len(pref) > len(prefix_target) + 4:
+            break
+    orig_end = length
+    for pos in range(orig_start + 1, length + 1):
+        if normalize_search_text(text[:pos]).startswith(end_target):
+            orig_end = pos
+            break
+    return orig_start, max(orig_start + 1, orig_end)
+
+
+def transcript_search_excerpt(
+    text: str, query: str, *, limit: int = 240
+) -> tuple[str, bool]:
+    """Return a bounded excerpt of a voice transcript centered on the matched query."""
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned, False
+    span = _find_normalized_span(cleaned, query)
+    if span is not None:
+        match_start, match_end = span
+        match_len = max(1, match_end - match_start)
+        lead = min(40, max(0, (limit - match_len) // 3))
+        start = max(0, min(match_start - lead, len(cleaned) - limit))
+        return cleaned[start : start + limit], True
+    return cleaned[:limit], True
+
+
 def message_document(
     ref: MessageRef,
     *,
@@ -216,6 +289,7 @@ def message_document(
     reply: str | None,
     card: AppCard | None,
     attachments: list[Document],
+    transcript: str | None = None,
 ) -> Document:
     forwarded = None
     if card is not None and card.items:
@@ -235,6 +309,7 @@ def message_document(
     return {
         "ref": ref.model_dump(), "created_at": created_at, "message_type": message_type,
         "sender_id": sender_id, "sender_name": sender_name, "text": text,
+        "transcript": transcript,
         "reply": {"message_id": reply, "conversation_id": ref.conversation_id} if reply else None,
         "forwarded": forwarded, "attachments": attachments,
     }
@@ -445,12 +520,24 @@ class QueryTools:
         if position.ref != ref or position.digest != digest:
             raise ToolError("invalid_or_stale_reference")
         text = TypeAdapter(str).validate_python(message["text"])
+        transcript_value = TypeAdapter[str | None](str | None).validate_python(message.get("transcript"))
         forward = TypeAdapter[dict[str, object] | None](dict[str, object] | None).validate_python(message.get("forwarded"))
         items = TypeAdapter(list[Document]).validate_python(forward.get("items", []) if forward else [])
         attachments = TypeAdapter(list[Document]).validate_python(message.get("attachments", []))
-        if position.text_offset > len(text) or position.forward_index > len(items) or position.attachment_offset > len(attachments):
+        transcript_len = len(transcript_value) if transcript_value is not None else 0
+        if (
+            position.text_offset > len(text)
+            or position.transcript_offset > transcript_len
+            or position.forward_index > len(items)
+            or position.attachment_offset > len(attachments)
+        ):
             raise ToolError("invalid_or_stale_reference")
         text_end = min(len(text), position.text_offset + 4_000)
+        transcript_end = (
+            min(transcript_len, position.transcript_offset + 4_000)
+            if transcript_value is not None
+            else 0
+        )
         index, offset = position.forward_index, position.forward_offset
         forwarded: list[Document] = []
         while index < len(items) and len(forwarded) < 10:
@@ -467,20 +554,41 @@ class QueryTools:
             else:
                 index, offset = index + 1, 0
         attachment_end = min(len(attachments), position.attachment_offset + 20)
-        has_more = text_end < len(text) or index < len(items) or attachment_end < len(attachments)
+        has_more = (
+            text_end < len(text)
+            or (transcript_value is not None and transcript_end < transcript_len)
+            or index < len(items)
+            or attachment_end < len(attachments)
+        )
         next_cursor = None
         if has_more:
             next_cursor = self._seal("message", connection_id, grant, MessagePosition(
-                ref=ref, digest=digest, text_offset=text_end, forward_index=index,
+                ref=ref, digest=digest, text_offset=text_end,
+                transcript_offset=transcript_end, forward_index=index,
                 forward_offset=offset, attachment_offset=attachment_end,
             ).model_dump())
         source_truncated = bool(forward and forward.get("source_truncated"))
-        first_page = not any((position.text_offset, position.forward_index,
-                              position.forward_offset, position.attachment_offset))
+        first_page = not any((position.text_offset, position.transcript_offset,
+                              position.forward_index, position.forward_offset,
+                              position.attachment_offset))
         return {
             **message, "text": text[position.text_offset:text_end],
             "text_range": [position.text_offset, text_end, len(text)],
             "truncated": position.text_offset > 0 or text_end < len(text),
+            "transcript": (
+                transcript_value[position.transcript_offset:transcript_end]
+                if transcript_value is not None
+                else None
+            ),
+            "transcript_range": (
+                [position.transcript_offset, transcript_end, transcript_len]
+                if transcript_value is not None
+                else None
+            ),
+            "transcript_truncated": (
+                transcript_value is not None
+                and (position.transcript_offset > 0 or transcript_end < transcript_len)
+            ),
             "forwarded": ({"items": forwarded, "truncated": source_truncated or
                            position.forward_index > 0 or position.forward_offset > 0 or index < len(items),
                            "source_truncated": source_truncated} if forward else None),

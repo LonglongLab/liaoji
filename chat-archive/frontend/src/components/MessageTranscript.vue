@@ -118,6 +118,10 @@ const props = withDefaults(defineProps<{
   windowHasNewer?: boolean;
   windowFetchingNewer?: boolean;
   highlightedId: string | null;
+  /** 从搜索命中跳入上下文时高亮的关键词，仅用于目标锚点消息。 */
+  highlightQuery?: string | null;
+  /** 接收关键词高亮的消息 id；缺省时跟随 `highlightedId`。 */
+  highlightQueryMessageId?: string | null | undefined;
   errorText: string | null;
   searchReturnAvailable: boolean;
   infoOpen: boolean;
@@ -172,6 +176,8 @@ const props = withDefaults(defineProps<{
   showSenderNames: null,
   windowHasNewer: false,
   windowFetchingNewer: false,
+  highlightQuery: null,
+  highlightQueryMessageId: undefined,
   activeMediaId: null,
   activeFileId: null,
   activeZoom: null,
@@ -1893,6 +1899,11 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                 :message="row.message"
                 :reply-preview="replyPreviewFor(row.message.reply_to_id, messagesById)"
                 :highlighted="row.message.id === highlightedId"
+                :highlight-query="
+                  row.message.id === (highlightQueryMessageId !== undefined ? highlightQueryMessageId : highlightedId)
+                    ? (highlightQuery ?? undefined)
+                    : undefined
+                "
                 :show-sender-name="senderNamesShown"
                 :selection-active="selection.active"
                 :selected="selection.isPicked(row.message.id)"
@@ -2035,6 +2046,11 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                 :message="row.message"
                 :reply-preview="replyPreviewFor(row.message.reply_to_id, messagesById)"
                 :highlighted="row.message.id === highlightedId"
+                :highlight-query="
+                  row.message.id === (highlightQueryMessageId !== undefined ? highlightQueryMessageId : highlightedId)
+                    ? (highlightQuery ?? undefined)
+                    : undefined
+                "
                 :show-sender-name="senderNamesShown"
                 :selection-active="selection.active"
                 :selected="selection.isPicked(row.message.id)"

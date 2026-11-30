@@ -44,7 +44,6 @@ def main() -> None:
     parser.add_argument("--allow-modified", action="store_true", help="Build your reviewed edits")
     parser.add_argument("--frontend-only", action="store_true")
     parser.add_argument("--backend-only", action="store_true", help="Build the Python wheel only")
-    parser.add_argument("--workers", action="store_true", help="Build the separate Workers profile")
     parser.add_argument("--context-only", action="store_true", help="Prepare a self-hosted Docker context without running Docker")
     parser.add_argument("--repository", default="local/liaoji-server")
     args = parser.parse_args()
@@ -55,15 +54,6 @@ def main() -> None:
         return
     backend = ROOT / "chat-archive/backend"
     frontend = ROOT / "chat-archive/frontend"
-    if args.workers:
-        if manifest["target"] != "server":
-            raise SystemExit("Workers is available in the server source package")
-        workers = ROOT / "chat-archive/remote"
-        run(["corepack", "pnpm", "install", "--frozen-lockfile"], workers)
-        run(["corepack", "pnpm", "exec", "tsc", "-b"], workers)
-        run(["corepack", "pnpm", "exec", "wrangler", "deploy", "--dry-run",
-             "--outdir", str(ROOT / "build/workers")], workers)
-        return
     if args.backend_only:
         run(["uv", "build", "--wheel", "--out-dir", str(ROOT / "build/wheels"), str(backend)], ROOT)
         return

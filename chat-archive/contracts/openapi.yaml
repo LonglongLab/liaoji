@@ -2216,16 +2216,15 @@ paths:
           required: false
           schema: { type: string }
           description: >-
-            会话名称过滤；LIKE 通配符按字面处理。匹配会话名、联系人名与备注，
-            以及群成员的名字。
+            会话名称过滤；通配符按字面处理。匹配会话名、联系人名与备注，
+            以及群成员的名字、群昵称与成员联系人名/备注。
 
-            名字这几列按**子序列**匹配（PSU-2.74）：查询里的每个字按顺序出现即可，
-            所以「示软」找得到「示例软件」。群成员那一支仍是子串——它是一条相关
-            子查询，放宽等于为每个会话多扫一遍成员表。输入超过 16 个字时整体退回
-            子串：名录里搜的是名字，而几百个通配符的回溯不是名录该付的钱。
+            名字三列支持字面前缀/子串/子序列（PSU-2.74，上限 16 字）及连续拼音匹配
+            （PSU-2.290：全拼、首字母、`zh/ch/sh` 双声母、全简/中拼混合、多音字与
+            `ü→v/u`，上限 32 字符）；群成员支线支持字面子串与连续拼音匹配（不做子序列）。
 
-            结果先按**匹配得有多准**分档（前缀 / 子串 / 只有子序列），再按最近
-            活跃倒序——不然输入一个准确的名字，它会被一堆勉强算命中的名字埋掉。
+            结果先按匹配准确度分档（字面前缀 / 字面子串 / 拼音前缀 / 拼音子串 /
+            字面子序列或群成员），再按最近活跃倒序。
       responses:
         "200":
           description: 会话游标分页
@@ -2603,7 +2602,7 @@ paths:
   /api/v1/stats/analysis:
     x-chat-archive-deployments: [local, remote]
     x-chat-archive-profiles: [local, self_hosted_sqlite]
-    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. Workers and PostgreSQL do not claim these capabilities.
+    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. PostgreSQL does not claim these capabilities.
     get:
       operationId: getAnalysis
       summary: Local materialized analysis with inclusive Beijing calendar dates
@@ -2961,9 +2960,9 @@ paths:
           required: false
           schema: { type: string }
           description: >-
-            按名字过滤；LIKE 通配符按字面处理。与 `/api/v1/conversations` 的 `q`
-            同一套规矩（PSU-2.74）：子序列匹配，结果先按匹配得有多准分档，
-            再按名字排。
+            按名字与备注过滤；通配符按字面处理。与 `/api/v1/conversations` 的 `q`
+            同一套规矩（PSU-2.74 / PSU-2.290）：支持字面前缀/子串/子序列与连续拼音匹配，
+            结果先按匹配准确度分档，再按名字排。
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -3090,6 +3089,7 @@ paths:
         - name: q
           in: query
           schema: { type: string, maxLength: 120 }
+          description: 微信源会话名称过滤，复用统一名录字面与拼音匹配并按准确度排序（PSU-2.290）
         - name: offset
           in: query
           schema: { type: integer, minimum: 0, default: 0 }
@@ -3237,7 +3237,7 @@ paths:
   /api/v1/exports/estimate:
     x-chat-archive-deployments: [local, remote]
     x-chat-archive-profiles: [local, self_hosted_sqlite]
-    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. Workers and PostgreSQL do not claim these capabilities.
+    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. PostgreSQL does not claim these capabilities.
     post:
       operationId: estimateExport
       requestBody:
@@ -3255,7 +3255,7 @@ paths:
   /api/v1/exports:
     x-chat-archive-deployments: [local, remote]
     x-chat-archive-profiles: [local, self_hosted_sqlite]
-    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. Workers and PostgreSQL do not claim these capabilities.
+    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. PostgreSQL does not claim these capabilities.
     post:
       operationId: createExport
       requestBody:
@@ -3286,7 +3286,7 @@ paths:
     delete:
       operationId: deleteExport
       summary: Delete one owned export and its system-managed derivatives
-      description: Requires a terminal export task. Removes only validated export files, temporary snapshots, export history and precisely linked job events. Original messages and attachment objects are preserved. Downloaded copies, independent shares, backups and forensic media erasure are outside this operation. Cleanup failures remain retryable with download access revoked. Legacy jobs without export identity are retained and explicitly reported. Workers and PostgreSQL do not claim export capabilities.
+      description: Requires a terminal export task. Removes only validated export files, temporary snapshots, export history and precisely linked job events. Original messages and attachment objects are preserved. Downloaded copies, independent shares, backups and forensic media erasure are outside this operation. Cleanup failures remain retryable with download access revoked. Legacy jobs without export identity are retained and explicitly reported. PostgreSQL does not claim export capabilities.
       parameters:
         - { name: export_id, in: path, required: true, schema: { type: string } }
         - { $ref: "#/components/parameters/AccountId" }
@@ -3315,7 +3315,7 @@ paths:
   /api/v1/exports/preview:
     x-chat-archive-deployments: [local, remote]
     x-chat-archive-profiles: [local, self_hosted_sqlite]
-    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. Workers and PostgreSQL do not claim these capabilities.
+    description: Shared local/self-hosted SQLite operation. Remote requires browser session and remote-stats or remote-export capability. PostgreSQL does not claim these capabilities.
     post:
       operationId: previewExport
       parameters:
@@ -3434,12 +3434,10 @@ components:
       required: false
       schema: { type: string, minLength: 1, maxLength: 512 }
       description: >-
-        只保留匹配这段文字的会话（记录模型 v4，PSU-2.39）。缺省不过滤。匹配会话
-        名称，以及名字还没送到时列表实际显示的那个不透明标识。与本机
-        `/api/v1/conversations` 的 `q` 是同一个框里的同一次输入，但这一端能匹配的
-        **更少**：远程归档没有联系人备注与群成员名单。远端不到 v4 时答
-        QUERY_INVALID，绝不悄悄不过滤——那会让人以为「搜不到」而不是「这一端
-        搜不了」。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。
+        只保留匹配这段文字的会话（记录模型 v4，PSU-2.39；PSU-2.290 接入统一名录拼音匹配）。
+        缺省不过滤。匹配会话名称、未送达名字时的不透明标识，以及已同步的联系人名/备注与群成员。
+        支持字面前缀/子串/子序列与连续拼音（全拼/首字母/混合/多音字），并维持最近活跃序键集分页。
+        远端不到 v4 时答 QUERY_INVALID，绝不悄悄忽略过滤。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。
     Limit:
       name: limit
       in: query
@@ -5796,6 +5794,17 @@ components:
     MessageType:
       type: string
       enum: [text, image, audio, video, file, link, quote, emoji, app, system, unknown]
+    SearchHitTranscript:
+      type: object
+      additionalProperties: false
+      description: >-
+        Completed machine transcript attached to a voice search hit (PSU-2.289).
+        Never merged into snippet so the UI can distinguish machine-written text
+        from archived human messages.
+      required: [text, low_confidence]
+      properties:
+        text: { type: string, minLength: 1 }
+        low_confidence: { type: boolean }
     SearchHit:
       type: object
       additionalProperties: false
@@ -5839,6 +5848,13 @@ components:
           description: Stored media variant, such as thumbnail.
           type: [string, "null"]
         attachment_content_available: { type: boolean }
+        transcript:
+          description: >-
+            Completed machine transcript for a voice hit, or null when absent,
+            empty, failed, or not applicable.
+          anyOf:
+            - { $ref: "#/components/schemas/SearchHitTranscript" }
+            - { type: "null" }
     MessageDaysPage:
       type: object
       additionalProperties: false

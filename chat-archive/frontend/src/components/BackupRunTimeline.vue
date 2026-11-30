@@ -29,10 +29,12 @@ const domain = computed(() => {
   return { from: first - pad, to: end + pad };
 });
 
-const leftOf = (at: number): string => {
+const percentOf = (at: number): number => {
   const { from, to } = domain.value;
-  return `${(((at - from) / (to - from)) * 100).toFixed(2)}%`;
+  return Math.max(0, Math.min(100, ((at - from) / (to - from)) * 100));
 };
+
+const leftOf = (at: number): string => `${percentOf(at).toFixed(2)}%`;
 
 const dayLabel = (at: number): string => {
   const date = new Date(at * 1000);
@@ -92,10 +94,14 @@ const hoveredLines = computed(() => {
   const mark = index === null ? undefined : props.marks[index];
   return mark === undefined ? null : describe(mark);
 });
-const hoveredLeft = computed(() => {
+const hoveredTipStyle = computed(() => {
   const index = hovered.value;
   const mark = index === null ? undefined : props.marks[index];
-  return mark === undefined ? "0%" : leftOf(mark.at);
+  const pct = mark === undefined ? 0 : percentOf(mark.at);
+  return {
+    left: `${pct.toFixed(2)}%`,
+    transform: `translateX(-${pct.toFixed(2)}%)`,
+  };
 });
 
 const hasMissed = computed(() => props.marks.some((mark) => mark.kind === "missed"));
@@ -140,7 +146,7 @@ const hasFailed = computed(() =>
       <div
         v-if="hoveredLines !== null"
         class="backup-timeline-tip"
-        :style="{ left: hoveredLeft }"
+        :style="hoveredTipStyle"
         role="tooltip"
       >
         <strong>{{ hoveredLines[0] }}</strong>
@@ -295,6 +301,8 @@ const hasFailed = computed(() =>
   z-index: 5;
   bottom: calc(100% + 4px);
   display: grid;
+  width: max-content;
+  max-width: min(300px, 100%);
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--ink-strong);
@@ -302,8 +310,7 @@ const hasFailed = computed(() =>
   font-size: 12px;
   line-height: 1.5;
   pointer-events: none;
-  transform: translateX(-50%);
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .backup-timeline-tip strong {

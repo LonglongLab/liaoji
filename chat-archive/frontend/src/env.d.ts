@@ -32,6 +32,15 @@ declare const __CHATLOG_KEEPER__: {
   upstream_url: string;
 };
 declare const __CHATLOG_KEEPER_LICENSE__: string;
+declare const __PINYIN_DATA__: {
+  name: string;
+  version: string;
+  commit: string;
+  license: string;
+  retrieved_on: string;
+  upstream_url: string;
+};
+declare const __PINYIN_DATA_LICENSE__: string;
 declare const __FRONTEND_DEPENDENCIES__: Array<{ name: string; version: string }>;
 declare const __REFERENCE_PROJECTS__: Array<{
   name: string;

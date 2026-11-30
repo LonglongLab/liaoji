@@ -34,6 +34,9 @@ export interface RemoteSearchFormState {
    * 类型：两端挂的是同一套组件，返回上下文没有理由长两个样。
    */
   filters: SearchFilters;
+  /** 本次跳转定位到的会话与消息，仅用于上下文内瞬态关键词高亮，不污染 URL。 */
+  conversationId?: string;
+  messageId?: string;
 }
 
 interface RemoteArchiveUiState {

@@ -28,10 +28,21 @@ from enum import Enum
 from typing import TypedDict, cast
 
 from chat_archive.search_summaries import (
+    SEARCH_SCHEMA_VERSION as SEARCH_SCHEMA_VERSION,
+)
+from chat_archive.search_summaries import (
+    SEARCH_SCHEMA_VERSION_KEY,
     browse_counts,
     ensure_search_summaries,
     index_totals,
     source_total,
+    verify_search_schema_version_compatible,
+)
+from chat_archive.search_summaries import (
+    SEARCH_SCHEMA_VERSION_TOO_NEW_CODE as SEARCH_SCHEMA_VERSION_TOO_NEW_CODE,
+)
+from chat_archive.search_summaries import (
+    SearchSchemaVersionTooNewError as SearchSchemaVersionTooNewError,
 )
 from chat_archive.search_timing import search_stage
 
@@ -107,6 +118,7 @@ _INITIALIZED_KEY = "initialized"
 # 初始化回填读到 `messages.rowid` 的哪里了。与 `backfill_watermark` 分开:那一条
 # 走的是 `search_messages`(v1→v2 再推导),这一条走的是归档的消息表。
 _INIT_WATERMARK_KEY = "init_watermark"
+_SEARCH_SCHEMA_VERSION_KEY = SEARCH_SCHEMA_VERSION_KEY
 
 # 三个取值而不是布尔。回填要跑几分钟,期间索引是**部分**的:报 ready 会让搜不到
 # 的那一半看起来像不存在,而报「没开」又不对——它正在开。中间这个状态本来就在
@@ -202,6 +214,10 @@ class SearchHit:
     attachment_cache_status: str | None = None
     attachment_variant: str | None = None
     attachment_content_available: bool = False
+    #: Completed machine transcript text for a voice hit, kept separate from
+    #: `content` so callers can label it honestly as machine-written.
+    transcript_text: str | None = None
+    transcript_low_confidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -498,6 +514,7 @@ class MessageSearchIndex:
         self._connection.row_factory = sqlite3.Row
         self._account_refs: dict[str, int] = {}
         self._conversation_refs: dict[tuple[int, str], int] = {}
+        self._verify_schema_version_compatible()
         if ensure_schema:
             native = not force_fallback and probe_fts5_trigram(connection)
         else:
@@ -512,6 +529,22 @@ class MessageSearchIndex:
         # 而这里想要的是「快一点」，不是「没有就别答了」。
         self._file_class_index = self._has_index(connection, _FILE_CLASS_INDEX)
         self._file_order_index = self._has_index(connection, _FILE_ORDER_INDEX)
+        # Legacy read-only archives may predate the `transcript` column.
+        self._has_transcript_column = ensure_schema or self._has_column(
+            connection, "search_messages", "transcript"
+        )
+
+    @staticmethod
+    def _has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
+        if not _table_exists(connection, table):
+            return False
+        return any(
+            str(row[1]) == column
+            for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        )
+
+    def _transcript_column_sql(self) -> str:
+        return ", m.transcript" if self._has_transcript_column else ""
 
     @staticmethod
     def _has_fts_table(connection: sqlite3.Connection) -> bool:
@@ -601,6 +634,7 @@ class MessageSearchIndex:
             # while v1 keeps answering queries.
             self._connection.execute("BEGIN IMMEDIATE")
             migration_started = True
+            self._verify_schema_version_compatible()
             self._connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS search_messages (
@@ -968,11 +1002,29 @@ class MessageSearchIndex:
                     """
                 )
             ensure_search_summaries(self._connection, excluded_types=NON_SEARCHABLE_MESSAGE_TYPES)
+            self._connection.execute(
+                "INSERT OR REPLACE INTO search_index_state(key, value) VALUES (?, ?)",
+                (_SEARCH_SCHEMA_VERSION_KEY, SEARCH_SCHEMA_VERSION),
+            )
             self._connection.commit()
         except BaseException:
             if migration_started and self._connection.in_transaction:
                 self._connection.rollback()
             raise
+
+    def _verify_schema_version_compatible(self) -> None:
+        verify_search_schema_version_compatible(self._connection)
+
+    def schema_version(self) -> str | None:
+        """Return the recorded search schema version from ``search_index_state``, or None."""
+        try:
+            row = self._connection.execute(
+                "SELECT value FROM search_index_state WHERE key = ?",
+                (_SEARCH_SCHEMA_VERSION_KEY,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return None if row is None else str(row[0])
 
     def _initialize_purge_state(self, *, retyped: bool) -> None:
         """Record whether this archive still holds rows this build would not index.
@@ -1749,29 +1801,39 @@ class MessageSearchIndex:
 
     @staticmethod
     def _to_hits(rows: list[sqlite3.Row]) -> list[SearchHit]:
-        return [
-            SearchHit(
-                message_id=str(row["message_id"]),
-                conversation_id=str(row["conversation_id"]),
-                created_at=int(row["created_at"]),
-                content=str(row["content"]),
-                sender_uid=str(row["sender_uid"]),
-                sender_display_name=(
-                    str(row["sender_display_name"])
-                    if row["sender_display_name"] is not None
-                    else None
-                ),
-                message_type=str(row["message_type"]),
-                has_attachment=bool(row["has_attachment"]),
-                attachment_file_name=(
-                    str(row["attachment_file_name"])
-                    if row["attachment_file_name"] is not None
-                    else None
-                ),
-                is_self=bool(row["is_self"]),
+        hits: list[SearchHit] = []
+        for row in rows:
+            keys = row.keys()
+            raw_transcript = row["transcript"] if "transcript" in keys else None
+            transcript_text = (
+                str(raw_transcript)
+                if raw_transcript is not None and str(raw_transcript).strip()
+                else None
             )
-            for row in rows
-        ]
+            hits.append(
+                SearchHit(
+                    message_id=str(row["message_id"]),
+                    conversation_id=str(row["conversation_id"]),
+                    created_at=int(row["created_at"]),
+                    content=str(row["content"]),
+                    sender_uid=str(row["sender_uid"]),
+                    sender_display_name=(
+                        str(row["sender_display_name"])
+                        if row["sender_display_name"] is not None
+                        else None
+                    ),
+                    message_type=str(row["message_type"]),
+                    has_attachment=bool(row["has_attachment"]),
+                    attachment_file_name=(
+                        str(row["attachment_file_name"])
+                        if row["attachment_file_name"] is not None
+                        else None
+                    ),
+                    is_self=bool(row["is_self"]),
+                    transcript_text=transcript_text,
+                )
+            )
+        return hits
 
     def search(self, account_id: str, query: str, *, limit: int = 50) -> list[SearchHit]:
         return self.search_page(account_id, query, limit=limit).hits
@@ -2021,7 +2083,7 @@ class MessageSearchIndex:
                 f"""
                 SELECT m.message_id, m.conversation_id, m.created_at, m.content,
                        m.sender_uid, m.sender_display_name, m.message_type,
-                       m.has_attachment, m.attachment_file_name, m.is_self
+                       m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
                 FROM search_messages AS m{page_index}
                 WHERE {" AND ".join(conditions)}
                 ORDER BY m.created_at {order}, m.message_id ASC
@@ -2076,7 +2138,7 @@ class MessageSearchIndex:
             f"""
             SELECT m.message_id, m.conversation_id, m.created_at, m.content,
                    m.sender_uid, m.sender_display_name, m.message_type,
-                   m.has_attachment, m.attachment_file_name, m.is_self
+                   m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
             FROM search_messages AS m
             WHERE m.docid IN ({placeholders})
             ORDER BY m.docid {"DESC" if sort == SORT_NEWEST else "ASC"}
@@ -2545,7 +2607,7 @@ class MessageSearchIndex:
                 f"""
                 SELECT m.message_id, m.conversation_id, m.created_at, m.content,
                        m.sender_uid, m.sender_display_name, m.message_type,
-                       m.has_attachment, m.attachment_file_name, m.is_self
+                       m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
                 FROM search_messages_fts AS f
                 JOIN search_messages AS m ON m.message_id = f.message_id
                 WHERE search_messages_fts MATCH ? AND {where_extra}
@@ -2620,7 +2682,7 @@ class MessageSearchIndex:
                     f"""
                     SELECT m.message_id, m.conversation_id, m.created_at, m.content,
                            m.sender_uid, m.sender_display_name, m.message_type,
-                           m.has_attachment, m.attachment_file_name, m.is_self
+                           m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
                     FROM search_messages AS m INDEXED BY {_ACCOUNT_ORDER_INDEX}
                     WHERE {where_extra}
                       AND EXISTS (
@@ -2638,7 +2700,7 @@ class MessageSearchIndex:
                     f"""
                     SELECT m.message_id, m.conversation_id, m.created_at, m.content,
                            m.sender_uid, m.sender_display_name, m.message_type,
-                           m.has_attachment, m.attachment_file_name, m.is_self
+                           m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
                     FROM {candidate_source}
                     WHERE {gram_prefix}{where_extra}{verify_condition}
                     ORDER BY m.created_at {"DESC" if newest_first else "ASC"},
@@ -3150,6 +3212,7 @@ def drop_search_index(connection: sqlite3.Connection) -> None:
     with connection:
         if not connection.in_transaction:
             connection.execute("BEGIN IMMEDIATE")
+        verify_search_schema_version_compatible(connection)
         for table in (
             "search_fts_v2",
             "search_messages_fts",

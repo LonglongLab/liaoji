@@ -124,11 +124,20 @@ const workspace = useWorkspaceRoute({
       sidebarFilter.write(value);
     },
   },
+  externalHighlightQuery: (conversationId, messageId) =>
+    remoteUi.searchReturn !== null &&
+    (remoteUi.searchReturn.conversationId === undefined ||
+      (remoteUi.searchReturn.conversationId === conversationId &&
+        remoteUi.searchReturn.messageId === messageId))
+      ? remoteUi.searchReturn.q
+      : null,
 });
 const {
   selectedId,
   routeLayer,
+  routeMessageId,
   searchReturnAvailable,
+  anchorHighlightQuery,
   conversationQuery,
   selectConversation,
   openSidebarSearchGroup,
@@ -1056,6 +1065,8 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
           :window-has-newer="anchor.windowHasNewer.value"
           :window-fetching-newer="anchor.windowFetchingNewer.value"
           :highlighted-id="transcriptHighlightId"
+          :highlight-query="anchorHighlightQuery"
+          :highlight-query-message-id="routeLayer === 'context' ? routeMessageId : null"
           :error-text="jumpError"
           :search-return-available="searchReturnAvailable"
           :info-open="infoOpen"

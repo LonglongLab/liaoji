@@ -16,6 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
+from chat_archive.adapters.sqlite.schema_version import (
+    AGENT_POLICY_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 
@@ -94,43 +98,62 @@ class PolicyStore:
             yield connection
 
     def initialize(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(
-            open_sqlite(
+        ensure_sqlite_schema_version(
+            self.path,
+            component="agent_policy",
+            target_version=AGENT_POLICY_SCHEMA_VERSION,
+            connect=lambda: open_sqlite(
                 self.path,
                 busy_timeout_ms=self._busy_timeout_ms,
                 wal=True,
                 guard_name="agent-access",
+            ),
+            baseline_fn=self._apply_baseline_schema,
+        )
+
+    @staticmethod
+    def _apply_baseline_schema(db: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS grants (
+                id TEXT PRIMARY KEY, archive_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                version INTEGER NOT NULL, scope TEXT
             )
-        ) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS grants (
-                    id TEXT PRIMARY KEY, archive_id TEXT NOT NULL, account_id TEXT NOT NULL,
-                    version INTEGER NOT NULL, scope TEXT
-                );
-                CREATE TABLE IF NOT EXISTS policy_operations (
-                    grant_id TEXT NOT NULL REFERENCES grants(id),
-                    operation_id TEXT NOT NULL, request_digest TEXT NOT NULL,
-                    PRIMARY KEY (grant_id, operation_id)
-                );
-                CREATE TABLE IF NOT EXISTS connections (
-                    id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id),
-                    token_digest TEXT UNIQUE NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS grant_creation (
-                    archive_id TEXT NOT NULL, operation_id TEXT NOT NULL,
-                    grant_id TEXT NOT NULL REFERENCES grants(id), request_digest TEXT NOT NULL,
-                    PRIMARY KEY (archive_id, operation_id)
-                );
-                CREATE TABLE IF NOT EXISTS declined_chats (
-                    grant_id TEXT NOT NULL REFERENCES grants(id), conversation_id TEXT NOT NULL,
-                    PRIMARY KEY (grant_id, conversation_id)
-                );
-                CREATE TABLE IF NOT EXISTS agent_service (
-                    id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL
-                );
-                INSERT OR IGNORE INTO agent_service VALUES (1, 0);
-                """)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS policy_operations (
+                grant_id TEXT NOT NULL REFERENCES grants(id),
+                operation_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+                PRIMARY KEY (grant_id, operation_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS connections (
+                id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id),
+                token_digest TEXT UNIQUE NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS grant_creation (
+                archive_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+                grant_id TEXT NOT NULL REFERENCES grants(id), request_digest TEXT NOT NULL,
+                PRIMARY KEY (archive_id, operation_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS declined_chats (
+                grant_id TEXT NOT NULL REFERENCES grants(id), conversation_id TEXT NOT NULL,
+                PRIMARY KEY (grant_id, conversation_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS agent_service (
+                id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL
+            )
+            """,
+            "INSERT OR IGNORE INTO agent_service VALUES (1, 0)",
+        ):
+            db.execute(statement)
 
     @staticmethod
     def _grant(row: sqlite3.Row) -> Grant:

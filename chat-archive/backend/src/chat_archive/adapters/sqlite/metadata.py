@@ -52,6 +52,11 @@ from chat_archive.adapters.sqlite.guards import (
     DEFAULT_STATEMENT_ABORT_SECONDS,
     BoundedWriterLock,
 )
+from chat_archive.adapters.sqlite.schema_version import (
+    METADATA_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
+from chat_archive.directory_match import register_directory_match
 from chat_archive.domain.forward_media import card_media_refs, media_publication
 from chat_archive.domain.identity import thumbnail_blob_id
 from chat_archive.domain.preview import conversation_preview
@@ -109,7 +114,7 @@ from chat_archive.ports.portable import (
     portable_row_cursor,
 )
 from chat_archive.remote_search import DEFAULT_BACKFILL_CHUNK, RemoteSearchIndex
-from chat_archive.search import escape_like, normalize_search_text
+from chat_archive.search import normalize_search_text
 from chat_archive.search_timing import search_stage
 
 # 状态表里那份正文副本存多长。比 `conversation_preview` 最长吐出的 160 长得多
@@ -249,18 +254,16 @@ _logger = logging.getLogger(__name__)
 # 账号下各有一行，**联进来会把状态行乘上账号数**——而外面正在 `SUM(message_count)`，
 # 真机上就这样把 3 / 32 / 46 报成了 6 / 64 / 92。所以那一支改用 EXISTS 问
 # 「有没有一行像」，行数一个都不多。
-_CONTACT_MATCH_JOINED_SQL = """ci.display_name LIKE ? ESCAPE '\\'
-    OR ci.remark LIKE ? ESCAPE '\\'"""
+_CONTACT_MATCH_JOINED_SQL = "directory_match(ci.display_name, ci.remark, ?) = 1"
 _CONTACT_MATCH_EXISTS_SQL = """EXISTS (
         SELECT 1
         FROM archive_identities AS ci
         WHERE ci.archive_id = s.archive_id
           AND ci.uid = pf.contact_uid
-          AND (ci.display_name LIKE ? ESCAPE '\\' OR ci.remark LIKE ? ESCAPE '\\')
+          AND directory_match(ci.display_name, ci.remark, ?) = 1
     )"""
 _NAME_FILTER_SQL = """(
-    c.display_name LIKE ? ESCAPE '\\'
-    OR s.conversation_id LIKE ? ESCAPE '\\'
+    directory_match(c.display_name, s.conversation_id, ?) = 1
     OR {contact}
     OR EXISTS (
         SELECT 1
@@ -272,15 +275,16 @@ _NAME_FILTER_SQL = """(
         WHERE m.archive_id = s.archive_id
           AND m.conversation_id = s.conversation_id
           {scope}
-          AND (
-            m.display_name LIKE ? ESCAPE '\\'
-            OR m.group_alias LIKE ? ESCAPE '\\'
-            OR mi.display_name LIKE ? ESCAPE '\\'
-            OR mi.remark LIKE ? ESCAPE '\\'
-          )
+          AND directory_member_match(
+            m.display_name,
+            m.group_alias,
+            mi.display_name,
+            mi.remark,
+            ?
+          ) = 1
     )
 )"""
-_NAME_FILTER_PATTERNS = 8
+_NAME_FILTER_PATTERNS = 3
 
 
 
@@ -607,8 +611,7 @@ class SQLiteMetadataStore:
         # empty-target check between chunks and carries the row counts the
         # finalize self-check compares against what actually landed.
         self._portable_imports: dict[str, PortableImportState] = {}
-        database_path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+        self._schema_version = self._initialize()
         # 检索索引住在自己的库里（PSU-2.45），缺省与归档库并排。这个参数说的是
         # **放在哪**，不是**要不要**：一个能答 `search_page` 却其实没有索引的
         # store，会让 `record_model_version` 报 7 而请求打进来就炸——能力探测问的
@@ -619,6 +622,14 @@ class SQLiteMetadataStore:
             else search_index_path,
             busy_timeout_ms=busy_timeout_ms,
         )
+
+    @property
+    def schema_version(self) -> int:
+        return self._schema_version
+
+    @property
+    def schema_version_tag(self) -> str:
+        return f"sqlite-v{self._schema_version}"
 
     @property
     def search_index(self) -> RemoteSearchIndex:
@@ -742,354 +753,367 @@ class SQLiteMetadataStore:
             statement_abort_seconds=self._statement_abort_seconds,
         )
 
-    def _initialize(self) -> None:
-        with closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS forward_media_publications (
-                    archive_id TEXT NOT NULL,
-                    record_key TEXT NOT NULL,
-                    device_id TEXT NOT NULL,
-                    publication_sha256 TEXT NOT NULL,
-                    media_manifest_json TEXT NOT NULL,
-                    source_instance_id TEXT,
-                    source_schema_version TEXT,
-                    PRIMARY KEY (archive_id, record_key, device_id, publication_sha256),
-                    FOREIGN KEY (archive_id, record_key) REFERENCES archive_records(archive_id, record_key) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS archive_sequences (
-                    archive_id TEXT PRIMARY KEY,
-                    last_server_sequence INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS device_cursors (
-                    archive_id TEXT NOT NULL,
-                    device_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    last_local_sequence INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, device_id, source_account_id)
-                );
-                CREATE TABLE IF NOT EXISTS sync_batches (
-                    archive_id TEXT NOT NULL,
-                    device_id TEXT NOT NULL,
-                    client_batch_id TEXT NOT NULL,
-                    payload_sha256 TEXT NOT NULL,
-                    server_sequence_start INTEGER NOT NULL,
-                    server_sequence_end INTEGER NOT NULL,
-                    inserted_count INTEGER NOT NULL,
-                    updated_count INTEGER NOT NULL,
-                    conflict_count INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (archive_id, device_id, client_batch_id)
-                );
-                CREATE TABLE IF NOT EXISTS archive_records (
-                    archive_id TEXT NOT NULL,
-                    record_key TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    content_text TEXT NOT NULL,
-                    normalized_content TEXT NOT NULL,
-                    content_sha256 TEXT NOT NULL,
-                    source_instance_id TEXT,
-                    origin_device_id TEXT,
-                    server_sequence INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, record_key)
-                );
-                CREATE INDEX IF NOT EXISTS ix_archive_records_cursor
-                    ON archive_records(archive_id, server_sequence, record_key);
-                CREATE INDEX IF NOT EXISTS ix_archive_records_created_at
-                    ON archive_records(archive_id, created_at);
-                CREATE TABLE IF NOT EXISTS archive_transcripts (
-                    archive_id TEXT NOT NULL,
-                    record_key TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    -- 哪个引擎写的。多台机器的转写在这里汇合，而覆盖只看
-                    -- `updated_at`；哪一版赢了，事后只能从这一列读出来。
-                    engine TEXT NOT NULL DEFAULT '',
-                    low_confidence INTEGER NOT NULL DEFAULT 0,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, record_key)
-                );
-                CREATE TABLE IF NOT EXISTS archive_accounts (
-                    archive_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    display_name TEXT NOT NULL,
-                    -- 这个账号自己的头像（记录模型 v10）。与通讯录那两张表里的
-                    -- 同一个口径：台账算出来的 blob id，不是本机资源路径。
-                    avatar_blob_id TEXT,
-                    -- The sender's own row version, used only to order two
-                    -- writes to the same account. A batch replayed out of
-                    -- order carries an older one and must not restore a name
-                    -- the archive has already moved past.
-                    source_updated_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, source_account_id)
-                );
-                CREATE TABLE IF NOT EXISTS archive_account_links (
-                    archive_id TEXT NOT NULL,
-                    -- 上传流身份：请求路径上的那个 id，一台机器一个，**永不改写**。
-                    -- `device_cursors` 与 `sync_batches` 也按它记账，那两张表的
-                    -- 1..N 连续性判据就挂在这上面。
-                    source_account_id TEXT NOT NULL,
-                    -- 微信自己的身份（裸 wxid，记录模型 v11）。两台机器采集同一个
-                    -- 微信时，只有这一个值相同。
-                    account_key TEXT NOT NULL,
-                    -- 阅读身份：同 `account_key` 那一组里字典序最小的上传流 id。
-                    -- 取最小而不是「最早」——远端没有可靠的「最早」，而最小值在
-                    -- 任何到达顺序下都收敛到同一个答案。
-                    primary_account_id TEXT NOT NULL,
-                    -- 这条流的行还没搬完。**没有它就得每轮 sync 全表扫一遍**：
-                    -- `archive_records` 上没有按账号的索引，问一句「这条流还剩
-                    -- 几行」在 73 万行的归档上就是一次全表扫描，而账号身份每轮
-                    -- 必发。只在 primary 真的变了的时候置位，搬完清零，于是稳态
-                    -- 下一次都不扫。
-                    pending_merge INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (archive_id, source_account_id)
-                );
-                CREATE INDEX IF NOT EXISTS ix_archive_account_links_key
-                    ON archive_account_links(archive_id, account_key);
-                -- 搬过行、索引还没跟上的记录（PSU-2.101）。归并把索引写搬出了
-                -- 写锁：归档库事务里只搬行 + 记这里，提交、放锁之后再写索引，
-                -- 写完才删。崩在中间或搜索库被占，键留在这里，下一趟按记录表
-                -- 现状整条重写。回填救不了搬过的行（水位不后退），这张表是
-                -- 唯一的记性。
-                CREATE TABLE IF NOT EXISTS search_rehome_pending (
-                    archive_id TEXT NOT NULL,
-                    record_key TEXT NOT NULL,
-                    PRIMARY KEY (archive_id, record_key)
-                );
-                CREATE TABLE IF NOT EXISTS archive_conversation_links (
-                    archive_id TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL,
-                    -- 这条会话在微信眼里的身份（记录模型 v11）。已经按
-                    -- `account_key` 加过盐，所以不带账号也不会跨微信撞上——
-                    -- 而不带账号，账号归并改写 `source_account_id` 时这张表
-                    -- 就一行都不用跟着动。
-                    conversation_key TEXT NOT NULL,
-                    primary_conversation_id TEXT NOT NULL,
-                    pending_merge INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (archive_id, conversation_id)
-                );
-                CREATE INDEX IF NOT EXISTS ix_archive_conversation_links_key
-                    ON archive_conversation_links(archive_id, conversation_key);
-                CREATE TABLE IF NOT EXISTS archive_conversations (
-                    archive_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL,
-                    display_name TEXT NOT NULL,
-                    is_group INTEGER NOT NULL,
-                    source_updated_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, source_account_id, conversation_id)
-                );
-                CREATE TABLE IF NOT EXISTS record_conflicts (
-                    archive_id TEXT NOT NULL,
-                    server_sequence INTEGER NOT NULL,
-                    record_key TEXT NOT NULL,
-                    canonical_content_sha256 TEXT NOT NULL,
-                    incoming_content_sha256 TEXT NOT NULL,
-                    canonical_source_instance_id TEXT,
-                    incoming_source_instance_id TEXT,
-                    incoming_schema_version TEXT,
-                    canonical_device_id TEXT,
-                    incoming_device_id TEXT,
-                    detected_at INTEGER NOT NULL DEFAULT 0,
-                    reason TEXT NOT NULL DEFAULT 'content',
-                    PRIMARY KEY (archive_id, server_sequence)
-                );
-                CREATE INDEX IF NOT EXISTS ix_record_conflicts_key
-                    ON record_conflicts(archive_id, record_key);
-                CREATE TABLE IF NOT EXISTS archive_identities (
-                    archive_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    -- 通讯录里那个人的标识。与记录上的 `sender_uid` 同一个口径,
-                    -- 所以气泡上的头像是一次 JOIN 就能接上的。
-                    uid TEXT NOT NULL,
-                    display_name TEXT NOT NULL,
-                    remark TEXT,
-                    avatar_blob_id TEXT,
-                    source_updated_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, source_account_id, uid)
-                );
-                CREATE TABLE IF NOT EXISTS archive_conversation_members (
-                    archive_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL,
-                    member_uid TEXT NOT NULL,
-                    display_name TEXT NOT NULL,
-                    group_alias TEXT,
-                    is_self INTEGER NOT NULL DEFAULT 0,
-                    source_updated_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (
-                        archive_id, source_account_id, conversation_id, member_uid
-                    )
-                );
-                CREATE TABLE IF NOT EXISTS archive_conversation_profiles (
-                    archive_id TEXT NOT NULL,
-                    source_account_id TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL,
-                    -- 单聊对面那个人的标识。本机 `conversations.conversation_uid`
-                    -- 就是它,名字过滤要靠它去匹配联系人名与备注——本机匹配 7 列,
-                    -- 少了这一列这一端只能匹配到 5 列。
-                    contact_uid TEXT,
-                    avatar_blob_id TEXT,
-                    announcement TEXT,
-                    my_group_alias TEXT,
-                    source_updated_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (archive_id, source_account_id, conversation_id)
-                );
-                CREATE INDEX IF NOT EXISTS ix_archive_identities_name
-                    ON archive_identities(archive_id, source_account_id, display_name);
-                CREATE INDEX IF NOT EXISTS ix_archive_members_conversation
-                    ON archive_conversation_members(
-                        archive_id, source_account_id, conversation_id, member_uid
-                    );
-                CREATE TABLE IF NOT EXISTS archive_stats (
-                    archive_id TEXT PRIMARY KEY,
-                    message_count INTEGER NOT NULL,
-                    conversation_count INTEGER NOT NULL,
-                    last_server_sequence INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS blob_manifests (
-                    archive_id TEXT NOT NULL,
-                    blob_id TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    PRIMARY KEY (archive_id, blob_id)
-                );
-                """
+    @staticmethod
+    def _schema_intact(connection: sqlite3.Connection) -> bool:
+        def _cols(table: str) -> set[str]:
+            return {
+                str(row["name"])
+                for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+
+        return (
+            "source_account_id" in _cols("device_cursors")
+            and "source_account_id" in _cols("archive_records")
+            and "source_account_id" in _cols("archive_conversations")
+            and {"avatar_blob_id", "account_key"}.issubset(_cols("archive_accounts"))
+            and "last_message_type" in _cols("archive_conversation_state")
+            and bool(_cols("forward_media_publications"))
+        )
+
+    def _initialize(self) -> int:
+        return ensure_sqlite_schema_version(
+            self._database_path,
+            component="metadata",
+            target_version=METADATA_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_baseline_schema,
+            schema_intact=self._schema_intact,
+        )
+
+    def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
+        # Execute each DDL statement individually inside the caller's active
+        # BEGIN IMMEDIATE transaction — never ``executescript()``, which would
+        # commit implicitly and risk leaving a torn mid-migration schema.
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS forward_media_publications (
+                archive_id TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                publication_sha256 TEXT NOT NULL,
+                media_manifest_json TEXT NOT NULL,
+                source_instance_id TEXT,
+                source_schema_version TEXT,
+                PRIMARY KEY (archive_id, record_key, device_id, publication_sha256),
+                FOREIGN KEY (archive_id, record_key) REFERENCES archive_records(archive_id, record_key) ON DELETE CASCADE
             )
-            self._ensure_column(
-                connection,
-                table="sync_batches",
-                column="conflict_count",
-                declaration="INTEGER NOT NULL DEFAULT 0",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_sequences (
+                archive_id TEXT PRIMARY KEY,
+                last_server_sequence INTEGER NOT NULL
             )
-            # Which upload stream a batch belonged to. NULL on rows committed
-            # before cursors were account-scoped: their stream cannot be proven
-            # after the fact, and inventing one would corrupt the sequence
-            # continuity the recovery drill checks.
-            self._ensure_column(
-                connection,
-                table="sync_batches",
-                column="source_account_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS device_cursors (
+                archive_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                last_local_sequence INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, device_id, source_account_id)
             )
-            self._rebuild_legacy_device_cursors(connection)
-            self._ensure_column(
-                connection,
-                table="archive_records",
-                column="source_instance_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sync_batches (
+                archive_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                client_batch_id TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                server_sequence_start INTEGER NOT NULL,
+                server_sequence_end INTEGER NOT NULL,
+                inserted_count INTEGER NOT NULL,
+                updated_count INTEGER NOT NULL,
+                conflict_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (archive_id, device_id, client_batch_id)
             )
-            self._ensure_column(
-                connection,
-                table="archive_records",
-                column="origin_device_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_records (
+                archive_id TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                content_text TEXT NOT NULL,
+                normalized_content TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                source_instance_id TEXT,
+                origin_device_id TEXT,
+                server_sequence INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, record_key)
             )
-            self._ensure_column(
-                connection,
-                table="record_conflicts",
-                column="canonical_source_instance_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_records_cursor
+                ON archive_records(archive_id, server_sequence, record_key)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_records_created_at
+                ON archive_records(archive_id, created_at)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_transcripts (
+                archive_id TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                text TEXT NOT NULL,
+                engine TEXT NOT NULL DEFAULT '',
+                low_confidence INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, record_key)
             )
-            self._ensure_column(
-                connection,
-                table="record_conflicts",
-                column="canonical_device_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_accounts (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                avatar_blob_id TEXT,
+                source_updated_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, source_account_id)
             )
-            self._ensure_column(
-                connection,
-                table="record_conflicts",
-                column="incoming_device_id",
-                declaration="TEXT",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_account_links (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                account_key TEXT NOT NULL,
+                primary_account_id TEXT NOT NULL,
+                pending_merge INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (archive_id, source_account_id)
             )
-            self._ensure_column(
-                connection,
-                table="record_conflicts",
-                column="detected_at",
-                declaration="INTEGER NOT NULL DEFAULT 0",
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_account_links_key
+                ON archive_account_links(archive_id, account_key)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS search_rehome_pending (
+                archive_id TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                PRIMARY KEY (archive_id, record_key)
             )
-            # 分歧的**种类**（PSU-2.82）。既有行全部是内容分歧，所以常量
-            # DEFAULT 就是回填，没有第二趟可以被打断。
-            self._ensure_column(
-                connection,
-                table="record_conflicts",
-                column="reason",
-                declaration="TEXT NOT NULL DEFAULT 'content'",
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_conversation_links (
+                archive_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                conversation_key TEXT NOT NULL,
+                primary_conversation_id TEXT NOT NULL,
+                pending_merge INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (archive_id, conversation_id)
             )
-            # PSU-2.30's render model. Every one of these is nullable and stays
-            # NULL on rows written before this build: NULL means "the sender
-            # never told us", which the read model must keep distinct from an
-            # empty value — that difference is what the page shows honestly
-            # instead of inventing a sender or a type.
-            #
-            # The two position columns are the exception, and deliberately so:
-            # they are NOT NULL DEFAULT 0, the same sentinel the local
-            # ``messages`` table uses for "the source did not say". Left
-            # nullable, the reading-order index could not be used without a
-            # COALESCE in ORDER BY, and every pre-existing row would have had
-            # to wait for the backfill before it could be ordered at all.
-            for column, declaration in (
-                ("sender_uid", "TEXT"),
-                ("sender_display_name", "TEXT"),
-                ("is_self", "INTEGER"),
-                ("message_type", "TEXT"),
-                ("app_card_json", "TEXT"),
-                ("reply_to_key", "TEXT"),
-                ("source_sequence", "INTEGER NOT NULL DEFAULT 0"),
-                ("source_local_id", "INTEGER NOT NULL DEFAULT 0"),
-                ("attachment_refs", "TEXT"),
-                ("metadata_fingerprint", "TEXT"),
-            ):
-                self._ensure_column(
-                    connection,
-                    table="archive_records",
-                    column=column,
-                    declaration=declaration,
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_conversation_links_key
+                ON archive_conversation_links(archive_id, conversation_key)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_conversations (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                is_group INTEGER NOT NULL,
+                source_updated_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, source_account_id, conversation_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS record_conflicts (
+                archive_id TEXT NOT NULL,
+                server_sequence INTEGER NOT NULL,
+                record_key TEXT NOT NULL,
+                canonical_content_sha256 TEXT NOT NULL,
+                incoming_content_sha256 TEXT NOT NULL,
+                canonical_source_instance_id TEXT,
+                incoming_source_instance_id TEXT,
+                incoming_schema_version TEXT,
+                canonical_device_id TEXT,
+                incoming_device_id TEXT,
+                detected_at INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT 'content',
+                PRIMARY KEY (archive_id, server_sequence)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_record_conflicts_key
+                ON record_conflicts(archive_id, record_key)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_identities (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                uid TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                remark TEXT,
+                avatar_blob_id TEXT,
+                source_updated_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, source_account_id, uid)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_conversation_members (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                member_uid TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                group_alias TEXT,
+                is_self INTEGER NOT NULL DEFAULT 0,
+                source_updated_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (
+                    archive_id, source_account_id, conversation_id, member_uid
                 )
-            # Created after the ALTERs, not in the script above: the columns it
-            # covers do not exist yet when that script runs on a v1 database.
-            # Serves both the reading-order page and the conversation list's
-            # GROUP BY, which until now scanned the whole table per request.
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS ix_archive_records_reading_order
-                    ON archive_records(
-                        archive_id, conversation_id, created_at,
-                        source_sequence, source_local_id, record_key
-                    )
-                """
             )
-            # 账号头像那一列（记录模型 v10）。`CREATE TABLE IF NOT EXISTS` 对一张
-            # 已经存在的表什么也不做，所以早于 v10 建起来的归档只能靠这一句补列。
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_conversation_profiles (
+                archive_id TEXT NOT NULL,
+                source_account_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                contact_uid TEXT,
+                avatar_blob_id TEXT,
+                announcement TEXT,
+                my_group_alias TEXT,
+                source_updated_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (archive_id, source_account_id, conversation_id)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_identities_name
+                ON archive_identities(archive_id, source_account_id, display_name)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_members_conversation
+                ON archive_conversation_members(
+                    archive_id, source_account_id, conversation_id, member_uid
+                )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS archive_stats (
+                archive_id TEXT PRIMARY KEY,
+                message_count INTEGER NOT NULL,
+                conversation_count INTEGER NOT NULL,
+                last_server_sequence INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS blob_manifests (
+                archive_id TEXT NOT NULL,
+                blob_id TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                state TEXT NOT NULL,
+                PRIMARY KEY (archive_id, blob_id)
+            )
+            """,
+        ):
+            connection.execute(statement)
+        self._ensure_column(
+            connection,
+            table="sync_batches",
+            column="conflict_count",
+            declaration="INTEGER NOT NULL DEFAULT 0",
+        )
+        # Which upload stream a batch belonged to. NULL on rows committed
+        # before cursors were account-scoped: their stream cannot be proven
+        # after the fact, and inventing one would corrupt the sequence
+        # continuity the recovery drill checks.
+        self._ensure_column(
+            connection,
+            table="sync_batches",
+            column="source_account_id",
+            declaration="TEXT",
+        )
+        self._rebuild_legacy_device_cursors(connection)
+        self._ensure_column(
+            connection,
+            table="archive_records",
+            column="source_instance_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="archive_records",
+            column="origin_device_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="record_conflicts",
+            column="canonical_source_instance_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="record_conflicts",
+            column="canonical_device_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="record_conflicts",
+            column="incoming_device_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="record_conflicts",
+            column="detected_at",
+            declaration="INTEGER NOT NULL DEFAULT 0",
+        )
+        self._ensure_column(
+            connection,
+            table="record_conflicts",
+            column="reason",
+            declaration="TEXT NOT NULL DEFAULT 'content'",
+        )
+        for column, declaration in (
+            ("sender_uid", "TEXT"),
+            ("sender_display_name", "TEXT"),
+            ("is_self", "INTEGER"),
+            ("message_type", "TEXT"),
+            ("app_card_json", "TEXT"),
+            ("reply_to_key", "TEXT"),
+            ("source_sequence", "INTEGER NOT NULL DEFAULT 0"),
+            ("source_local_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("attachment_refs", "TEXT"),
+            ("metadata_fingerprint", "TEXT"),
+        ):
             self._ensure_column(
                 connection,
-                table="archive_accounts",
-                column="avatar_blob_id",
-                declaration="TEXT",
+                table="archive_records",
+                column=column,
+                declaration=declaration,
             )
-            # 转写的引擎列（记录模型 v13）。这张表还没上过任何真远端，所以
-            # 上面那句 CREATE 就够了——补这一句是因为开发树里已经有按旧形状
-            # 建好的库，而 `IF NOT EXISTS` 对它一个字也不会改。
-            self._ensure_column(
-                connection,
-                table="archive_transcripts",
-                column="engine",
-                declaration="TEXT NOT NULL DEFAULT ''",
-            )
-            if self._migrate_account_dimension(connection):
-                # That migration rewrites `archive_records.source_account_id`,
-                # and that column is the key the conversation state is grouped
-                # by — a state table built before it is now attributed to the
-                # wrong accounts. Drop it so the next step rebuilds it exactly.
-                connection.execute("DROP TABLE IF EXISTS archive_conversation_state")
-            self._migrate_conversation_state(connection)
-            connection.commit()
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS ix_archive_records_reading_order
+                ON archive_records(
+                    archive_id, conversation_id, created_at,
+                    source_sequence, source_local_id, record_key
+                )
+            """
+        )
+        self._ensure_column(
+            connection,
+            table="archive_accounts",
+            column="avatar_blob_id",
+            declaration="TEXT",
+        )
+        self._ensure_column(
+            connection,
+            table="archive_transcripts",
+            column="engine",
+            declaration="TEXT NOT NULL DEFAULT ''",
+        )
+        if self._migrate_account_dimension(connection):
+            connection.execute("DROP TABLE IF EXISTS archive_conversation_state")
+        self._migrate_conversation_state(connection)
 
     @staticmethod
     def _migrate_conversation_state(connection: sqlite3.Connection) -> None:
@@ -1326,16 +1350,16 @@ class SQLiteMetadataStore:
         }
         if "source_account_id" in columns:
             return
-        connection.executescript(
+        connection.execute("DROP TABLE device_cursors")
+        connection.execute(
             """
-            DROP TABLE device_cursors;
             CREATE TABLE device_cursors (
                 archive_id TEXT NOT NULL,
                 device_id TEXT NOT NULL,
                 source_account_id TEXT NOT NULL,
                 last_local_sequence INTEGER NOT NULL,
                 PRIMARY KEY (archive_id, device_id, source_account_id)
-            );
+            )
             """
         )
 
@@ -2893,7 +2917,7 @@ class SQLiteMetadataStore:
                 conditions.append("s.source_account_id = ?")
                 parameters.append(source_account_id)
             if query:
-                pattern = f"%{escape_like(query)}%"
+                register_directory_match(connection)
                 conditions.append(
                     _NAME_FILTER_SQL.format(
                         scope=account_scope,
@@ -2904,9 +2928,9 @@ class SQLiteMetadataStore:
                         ),
                     )
                 )
-                # 与本机 `conversations_page` 同一套 OR 条件、同一个 `(pattern,) * n`
-                # 的写法（`query.py:660-687`）：一处改了另一处会立刻显出来。
-                parameters.extend((pattern,) * _NAME_FILTER_PATTERNS)
+                # 与本机 `conversations_page` 共用同一套 `directory_match` 匹配口径
+                # （字面 + 拼音 + 群成员），同时保持远端最近活跃序键集游标不变。
+                parameters.extend((query,) * _NAME_FILTER_PATTERNS)
             # The rolled-up list compares the *aggregate* activity time, so the
             # keyset has to name it by its select alias rather than by the column.
             # Same predicate, same three parameters, one column expression apart.

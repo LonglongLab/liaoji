@@ -1,0 +1,11 @@
+{
+  "name": "pinyin-data",
+  "upstream_url": "https://github.com/mozillazg/pinyin-data",
+  "commit": "fe29ad32bdf352b31a02b9936e537f575432e9a6",
+  "version": "0.16.0",
+  "license": "MIT",
+  "license_text_sha256": "f3938ac6863abe1bf72e42d38b3cb2b0b646381b89fbba84f07dacf9090f1092",
+  "retrieved_on": "2026-11-29",
+  "vendored_source": true,
+  "modifications": "compiled into compact backend/frontend lookup tables via chat-archive/backend/scripts/build_pinyin_table.py"
+}

@@ -28,6 +28,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
+from chat_archive.adapters.sqlite.schema_version import (
+    BROWSER_AUTH_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.domain.client_info import BrowserClientInfo, DeviceKind
 from chat_archive.ports.browser_auth import (
     BootstrapToken,
@@ -162,73 +166,101 @@ class SqliteBrowserAuthStore:
         )
 
     def _initialize(self) -> None:
-        with closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS browser_identity (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    password_salt BLOB NOT NULL,
-                    password_digest BLOB NOT NULL,
-                    kdf TEXT NOT NULL,
-                    totp_enabled INTEGER NOT NULL CHECK (totp_enabled IN (0, 1)),
-                    totp_key_version INTEGER,
-                    totp_nonce BLOB,
-                    totp_ciphertext BLOB,
-                    totp_consumed_step INTEGER,
-                    recovery_salt BLOB,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_bootstrap_tokens (
-                    id TEXT PRIMARY KEY,
-                    secret_hash TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('active', 'used')),
-                    created_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_sessions (
-                    id TEXT PRIMARY KEY,
-                    secret_hash TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    last_seen_at INTEGER NOT NULL,
-                    absolute_expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_login_attempts (
-                    source_hash TEXT PRIMARY KEY,
-                    failure_count INTEGER NOT NULL,
-                    last_failure_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_session_clients (
-                    session_id TEXT PRIMARY KEY REFERENCES browser_sessions(id) ON DELETE CASCADE,
-                    model TEXT,
-                    platform TEXT,
-                    browser TEXT,
-                    device_type TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS browser_recovery_codes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    digest BLOB NOT NULL,
-                    consumed_at INTEGER
-                );
-                CREATE TABLE IF NOT EXISTS browser_totp_enrollment (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    session_id TEXT NOT NULL,
-                    key_version INTEGER NOT NULL,
-                    nonce BLOB NOT NULL,
-                    ciphertext BLOB NOT NULL,
-                    created_at INTEGER NOT NULL
-                );
-                -- 与 device_auth.py 逐字相同的一份。审计写在同一张表上，
-                -- 但两个 store 的构造顺序不该成为隐式前提：谁先到谁建。
-                CREATE TABLE IF NOT EXISTS security_audit (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    archive_id TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    actor_device_id TEXT,
-                    target_id TEXT,
-                    created_at INTEGER NOT NULL
-                );
-                """
+        ensure_sqlite_schema_version(
+            self._database_path,
+            component="browser_auth",
+            target_version=BROWSER_AUTH_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_baseline_schema,
+            required_tables=(
+                "browser_identity",
+                "browser_sessions",
+                "browser_session_clients",
+            ),
+            now=self._now,
+        )
+
+    @staticmethod
+    def _apply_baseline_schema(connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS browser_identity (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                password_salt BLOB NOT NULL,
+                password_digest BLOB NOT NULL,
+                kdf TEXT NOT NULL,
+                totp_enabled INTEGER NOT NULL CHECK (totp_enabled IN (0, 1)),
+                totp_key_version INTEGER,
+                totp_nonce BLOB,
+                totp_ciphertext BLOB,
+                totp_consumed_step INTEGER,
+                recovery_salt BLOB,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
             )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_bootstrap_tokens (
+                id TEXT PRIMARY KEY,
+                secret_hash TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active', 'used')),
+                created_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_sessions (
+                id TEXT PRIMARY KEY,
+                secret_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                absolute_expires_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_login_attempts (
+                source_hash TEXT PRIMARY KEY,
+                failure_count INTEGER NOT NULL,
+                last_failure_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_session_clients (
+                session_id TEXT PRIMARY KEY REFERENCES browser_sessions(id) ON DELETE CASCADE,
+                model TEXT,
+                platform TEXT,
+                browser TEXT,
+                device_type TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_recovery_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                digest BLOB NOT NULL,
+                consumed_at INTEGER
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS browser_totp_enrollment (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                session_id TEXT NOT NULL,
+                key_version INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS security_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id TEXT NOT NULL,
+                event TEXT NOT NULL,
+                actor_device_id TEXT,
+                target_id TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """,
+        ):
+            connection.execute(statement)
 
     def _audit(
         self,

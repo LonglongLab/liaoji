@@ -2,7 +2,7 @@
 import AppAction from "@/components/ui/AppAction.vue";
 import { useQuery } from "@tanstack/vue-query";
 import { computed, ref, watch, toRef, onBeforeUnmount } from "vue";
-import { ArchiveApiError, type AnalysisOptions, type ConversationPage } from "@/api/archiveApi";
+import { ArchiveApiError, type AnalysisOptions } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import AppSelect from "@/components/ui/AppSelect.vue";
 import AppDatePicker from "@/components/ui/AppDatePicker.vue";
@@ -37,12 +37,41 @@ const searchDirectory = (event: { value: string }): void => {
   directoryDraft.value = query;
   directoryTimer = globalThis.setTimeout(() => { directorySearch.value = query; }, 250);
 };
+interface DirectoryChoice {
+  value: string;
+  label: string;
+  isGroup: boolean;
+  serverMatchedQuery?: string;
+}
+
 const directoryKey = computed(() => ["analysis-directory", workspace.identity.value, accountId.value, directorySearch.value] as const);
-const directory = useQuery<ConversationPage, Error, ConversationPage, typeof directoryKey.value>({
+const directory = useQuery<DirectoryChoice[], Error, DirectoryChoice[], typeof directoryKey.value>({
   queryKey: directoryKey,
-  placeholderData: computed(() => directoryPlaceholder<ConversationPage>(directoryKey.value)),
+  placeholderData: computed(() => directoryPlaceholder<DirectoryChoice[]>(directoryKey.value)),
   enabled: computed(() => directoryOpen.value && accountId.value !== null),
-  queryFn: ({ queryKey: [, , account, query] }) => api.listConversations(account ?? "", { q: query, limit: 50 }),
+  queryFn: async ({ queryKey: [, , account, query] }) => {
+    const matchedTag = query !== "" ? { serverMatchedQuery: query } : {};
+    if (props.mode === "remote") {
+      const page = await api.listRemoteConversations({
+        ...(account ? { sourceAccountId: account } : {}),
+        q: query,
+        limit: 50,
+      });
+      return page.items.map((row) => ({
+        value: `conv:${row.conversation_id}`,
+        label: row.display_name ?? row.conversation_id,
+        isGroup: row.is_group === true,
+        ...matchedTag,
+      }));
+    }
+    const page = await api.listConversations(account ?? "", { q: query, limit: 50 });
+    return page.items.map((row) => ({
+      value: `conv:${row.id}`,
+      label: row.display_name,
+      isGroup: row.is_group,
+      ...matchedTag,
+    }));
+  },
 });
 const directoryPending = computed(() => directoryDraft.value !== directorySearch.value || directory.isFetching.value);
 const directoryFilterMessage = computed(() =>
@@ -54,20 +83,20 @@ const closeDirectory = (): void => {
   directoryDraft.value = "";
   directorySearch.value = "";
 };
-const conversationChoices = ref<{ value: string; label: string; isGroup: boolean }[]>([]);
-const directoryChoices = computed(() =>
-  (directory.data.value?.items ?? []).map(row => ({
-    value: `conv:${row.id}`, label: row.display_name, isGroup: row.is_group,
-  })),
-);
+const conversationChoices = ref<DirectoryChoice[]>([]);
+const directoryChoices = computed<DirectoryChoice[]>(() => directory.data.value ?? []);
 const scopeOptions = computed(() => {
-  const choices = new Map([...conversationChoices.value, ...directoryChoices.value].map(row => [row.value, row]));
+  const choices = new Map<string, DirectoryChoice>(
+    [...conversationChoices.value, ...directoryChoices.value].map((row) => [row.value, row]),
+  );
   if (scope.value.startsWith("conv:") && !choices.has(scope.value)) {
-    choices.set(scope.value, {value: scope.value, label: selectedName.value, isGroup: selectedIsGroup.value});
+    choices.set(scope.value, { value: scope.value, label: selectedName.value, isGroup: selectedIsGroup.value });
   }
   return [
-    { value: "all", label: "全部会话", isGroup: false }, { value: "private", label: "仅私聊", isGroup: false },
-    { value: "group", label: "仅群聊", isGroup: false }, ...choices.values(),
+    { value: "all", label: "全部会话", isGroup: false },
+    { value: "private", label: "仅私聊", isGroup: false },
+    { value: "group", label: "仅群聊", isGroup: false },
+    ...choices.values(),
   ];
 });
 const changeScope = (value: string): void => {

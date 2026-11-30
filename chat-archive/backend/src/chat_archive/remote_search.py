@@ -38,6 +38,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    REMOTE_SEARCH_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+    verify_sqlite_schema_versions,
+)
 from chat_archive.ports.metadata import StoredRecord
 from chat_archive.search import IndexedMessage, MessageSearchIndex, SearchIndexStatus
 from chat_archive.search_timing import search_stage
@@ -95,37 +100,48 @@ class RemoteSearchIndex:
         )
 
     def _initialize(self) -> None:
+        # Read-only fail-closed check before touching the file or creating search tables.
+        versions = verify_sqlite_schema_versions(
+            self._database_path,
+            {"remote_search": REMOTE_SEARCH_SCHEMA_VERSION},
+        )
+        if versions.get("remote_search") == REMOTE_SEARCH_SCHEMA_VERSION:
+            return
         with closing(self._connect(wal=True)) as connection:
             # 索引自己那六张表由 `MessageSearchIndex` 建；一个空库开出来就是 v2
             # （`_create_schema` 在没有存量行时直接落 engine='v2'），所以远端这条
             # 路上根本不存在 v1 遗留那一支。
             MessageSearchIndex(connection, ensure_schema=True)
-            # 我自己的那张：回填水位。刻意**不**去写 `search_index_state`——
-            # 那几个键是 `search.py` 自己的状态机，塞一个它不认得的键进去，
-            # 将来它多一个键就撞上了。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS remote_search_state (
-                    archive_id TEXT PRIMARY KEY,
-                    -- 已经喂进索引的最大 server_sequence。回填从这里往后走，
-                    -- 进程被杀了也能从这里续。
-                    indexed_server_sequence INTEGER NOT NULL
-                )
-                """
+        ensure_sqlite_schema_version(
+            self._database_path,
+            component="remote_search",
+            target_version=REMOTE_SEARCH_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_remote_search_schema,
+        )
+
+    @staticmethod
+    def _apply_remote_search_schema(connection: sqlite3.Connection) -> None:
+        # 我自己的那张：回填水位。刻意**不**去写 `search_index_state`——
+        # 那几个键是 `search.py` 自己的状态机，塞一个它不认得的键进去，
+        # 将来它多一个键就撞上了。
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS remote_search_state (
+                archive_id TEXT PRIMARY KEY,
+                indexed_server_sequence INTEGER NOT NULL
             )
-            # 存量转写补索引的进度。转写与记录分开到达：先于记录到的，记录进索引时
-            # 顺带接上；晚于记录到的，收下那一刻接上。这张表管的是这两条路上线以前
-            # 就已经收下的那些——它们两条路都没赶上。按 `record_key` 走，扫完记 done。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS remote_search_transcript_sweep (
-                    archive_id TEXT PRIMARY KEY,
-                    after_record_key TEXT NOT NULL,
-                    done INTEGER NOT NULL
-                )
-                """
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS remote_search_transcript_sweep (
+                archive_id TEXT PRIMARY KEY,
+                after_record_key TEXT NOT NULL,
+                done INTEGER NOT NULL
             )
-            connection.commit()
+            """
+        )
 
     def _index(self, connection: sqlite3.Connection) -> MessageSearchIndex:
         # `ensure_schema=False`：只读连接与工作线程都不该跑 DDL，后端用哪一种

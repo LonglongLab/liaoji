@@ -37,11 +37,8 @@ docker compose --env-file .env -p liaoji-selfbuilt exec -T api cat /var/lib/chat
 ```sh
 python build.py --frontend-only
 python build.py --backend-only
-python build.py --workers
 python build.py --context-only
 ```
-
-Workers 是远程包中的另一种运行时，`--workers` 完成类型检查与 Wrangler dry-run，不部署云资源。真实部署前编辑 `chat-archive/remote/wrangler.toml`，配置自己的 D1/R2，按迁移文件初始化数据库并设置自己的设备认证配置；自托管的文件系统、导出和长任务能力不等同 Workers。
 
 核对、审阅和修改后可用 `python build.py --allow-modified` 构建自己的改动。默认校验会拒绝与发行清单不一致的文件；修改后生成的产物不能宣称为官方签名版本。完整安装器逐字节可复现尚未保证。
 

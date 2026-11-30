@@ -336,7 +336,12 @@ watch(accountScope.selectedAccountId, () => {
 
 const openHit = (hit: SearchHit): void => {
   if (hit.conversation_id === "") return;
-  remoteUi.rememberSearchReturn({ q: queryInput.value, filters: filters.value });
+  remoteUi.rememberSearchReturn({
+    q: queryInput.value,
+    filters: filters.value,
+    conversationId: hit.conversation_id,
+    messageId: hit.message_id,
+  });
   // 命中整条进 URL（PSU-2.46）：这样这一跳可以后退回来，链接也发得出去。
   // `account` 一起带上——远端会话的主键是三元组。
   const query: Record<string, string> = {

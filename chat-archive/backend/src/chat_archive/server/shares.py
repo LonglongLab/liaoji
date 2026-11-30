@@ -30,6 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    SHARES_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 
 SHARES_DATABASE = "shares.sqlite"
 # 分享副本的对象前缀。以下划线开头，而 `chat-archive-server provision` 拒收这个 id，
@@ -136,35 +140,50 @@ class SqliteShareStore:
         )
 
     def _initialize(self) -> None:
-        with self._lock, closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS shares (
-                    token TEXT PRIMARY KEY,
-                    archive_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    message_count INTEGER NOT NULL CHECK (message_count >= 0),
-                    snapshot_json TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN ('draft', 'live')),
-                    created_at INTEGER NOT NULL,
-                    expires_at INTEGER,
-                    views INTEGER NOT NULL DEFAULT 0,
-                    last_viewed_at INTEGER
-                );
-                CREATE INDEX IF NOT EXISTS shares_by_archive
-                    ON shares (archive_id, created_at);
-                CREATE TABLE IF NOT EXISTS share_objects (
-                    token TEXT NOT NULL REFERENCES shares (token) ON DELETE CASCADE,
-                    attachment_id TEXT NOT NULL,
-                    object_key TEXT NOT NULL,
-                    size INTEGER NOT NULL CHECK (size >= 0),
-                    mime_type TEXT,
-                    uploaded INTEGER NOT NULL DEFAULT 0 CHECK (uploaded IN (0, 1)),
-                    PRIMARY KEY (token, attachment_id)
-                );
-                """
+        with self._lock:
+            ensure_sqlite_schema_version(
+                self._database_path,
+                component="shares",
+                target_version=SHARES_SCHEMA_VERSION,
+                connect=lambda: self._connect(wal=True),
+                baseline_fn=self._apply_baseline_schema,
+                now=self._now,
             )
-            connection.commit()
+
+    @staticmethod
+    def _apply_baseline_schema(connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS shares (
+                token TEXT PRIMARY KEY,
+                archive_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message_count INTEGER NOT NULL CHECK (message_count >= 0),
+                snapshot_json TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('draft', 'live')),
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER,
+                views INTEGER NOT NULL DEFAULT 0,
+                last_viewed_at INTEGER
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS shares_by_archive
+                ON shares (archive_id, created_at)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS share_objects (
+                token TEXT NOT NULL REFERENCES shares (token) ON DELETE CASCADE,
+                attachment_id TEXT NOT NULL,
+                object_key TEXT NOT NULL,
+                size INTEGER NOT NULL CHECK (size >= 0),
+                mime_type TEXT,
+                uploaded INTEGER NOT NULL DEFAULT 0 CHECK (uploaded IN (0, 1)),
+                PRIMARY KEY (token, attachment_id)
+            )
+            """,
+        ):
+            connection.execute(statement)
 
     # --- 建与改 -------------------------------------------------------------
 

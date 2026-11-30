@@ -121,6 +121,11 @@ export interface WorkspaceRouteOptions {
   sidebarFilter: WorkspaceSidebarFilterPort;
   /** 见 {@link WorkspaceExternalReturn}。 */
   externalReturn?: WorkspaceExternalReturn;
+  /**
+   * 独立搜索页跳入 `layer=context` 时，地址栏不携带 `q`（避免污染分享链接）。
+   * 此回调按 `(conversationId, messageId)` 提供内存中的搜索词用于锚点气泡瞬态高亮。
+   */
+  externalHighlightQuery?: (conversationId: string, messageId: string) => string | null;
 }
 
 export interface WorkspaceRoute {
@@ -131,6 +136,8 @@ export interface WorkspaceRoute {
   routeMessageId: ComputedRef<string | null>;
   /** 标题下那行「已定位到搜索结果 · 返回搜索」该不该出现。 */
   searchReturnAvailable: ComputedRef<boolean>;
+  /** 从搜索进入 `layer=context` 时需要高亮的瞬态关键词；离开上下文或切换会话即清空。 */
+  anchorHighlightQuery: ComputedRef<string | null>;
   conversationQuery: (
     conversationId: string,
     extra?: Record<string, string>,
@@ -202,6 +209,17 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
       return searchReturn.value.conversationId === conversation;
     }
     return options.externalReturn?.current()?.conversationId === conversation;
+  });
+
+  const anchorHighlightQuery = computed<string | null>(() => {
+    if (routeLayer.value !== "context") return null;
+    const conversation = selectedId.value;
+    const messageId = routeMessageId.value;
+    if (conversation === null || messageId === null) return null;
+    const fromRoute = queryString(route.query.q)?.trim() ?? "";
+    if (fromRoute !== "") return fromRoute;
+    const fromExternal = options.externalHighlightQuery?.(conversation, messageId)?.trim() ?? "";
+    return fromExternal === "" ? null : fromExternal;
   });
 
   const conversationQuery = (
@@ -401,6 +419,7 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     routeLayer,
     routeMessageId,
     searchReturnAvailable,
+    anchorHighlightQuery,
     conversationQuery,
     searchLayerQuery,
     canNavigateBack,

@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, useId } from "vue";
 
 import type { SearchHit } from "@/api/archiveApi";
 import FileIcon from "@/components/FileIcon.vue";
 import MiddleFilename from "@/components/MiddleFilename.vue";
 import SearchHitMediaPreview from "@/components/SearchHitMediaPreview.vue";
 import { attachmentStatusWord } from "@/lib/attachmentStatus";
-import { hitSenderName, hitSummary } from "@/lib/conversationSearchTabs";
+import {
+  hitSenderName,
+  hitSummary,
+  hitVoiceDurationLabel,
+  hitVoiceTranscript,
+} from "@/lib/conversationSearchTabs";
 import { formatFileSize } from "@/lib/fileKinds";
-import { highlightParts } from "@/lib/highlight";
+import { excerptAroundQuery, highlightParts } from "@/lib/highlight";
 import { isSearchHitPreviewable } from "@/lib/searchHitMedia";
 import { messageTypeIcon } from "@/lib/searchScopes";
 import { formatSearchHitTime } from "@/utils/time";
@@ -35,11 +40,19 @@ const emit = defineEmits<{
   "open-media": [hit: SearchHit];
 }>();
 
+const titleId = useId();
+const voiceTranscript = computed(() => hitVoiceTranscript(props.hit));
+const voiceDurationLabel = computed(() => hitVoiceDurationLabel(props.hit));
+
 /**
- * 标题：文件名优先用附件自己的名字；老归档只有摘要时剥掉「[文件] 」；
- * 不是文件的消息用与别处同一份 `hitSummary`，不另立一套摘要口径。
+ * 标题：已转写的语音消息优先展示围绕首个命中词截取的机器转写文本；
+ * 文件名优先用附件自己的名字；老归档只有摘要时剥掉「[文件] 」；
+ * 其余消息用与别处同一份 `hitSummary`，不另立一套摘要口径。
  */
 const title = computed(() => {
+  if (voiceTranscript.value !== null) {
+    return excerptAroundQuery(voiceTranscript.value.text, props.query, 18);
+  }
   const attached = props.hit.attachment_file_name ?? "";
   if (attached !== "") return attached;
   if (props.hit.message_type === "file") return props.hit.snippet.replace(/^\[文件\]\s*/, "");
@@ -55,21 +68,28 @@ const showsThumbnail = computed(() => isSearchHitPreviewable(props.hit));
  * 读起来像它带了个附件——其余类型用与范围栏同一批线性图标。
  */
 const showsFileIcon = computed(
-  () => props.hit.message_type === "file" || props.hit.attachment_file_name !== null,
+  () =>
+    voiceTranscript.value === null &&
+    (props.hit.message_type === "file" || props.hit.attachment_file_name !== null),
 );
 const typeIcon = computed(() => messageTypeIcon(props.hit.message_type));
 
 /**
  * 副行。单聊里会话名就是对方的名字，微信照印两遍——两遍里没有第二份信息，
- * 而归档里一半的命中都是单聊，所以相同就只印一遍。
+ * 而归档里一半的命中都是单聊，所以相同就只印一遍。已转写语音把时长放在
+ * 副行开头，主行专注展示可扫读的转写文本。
  */
 const subLine = computed(() => {
   const sender = hitSenderName(props.hit);
   const conversation = props.conversationName;
-  if (conversation === undefined || conversation === "" || conversation === sender) {
-    return sender;
+  const base =
+    conversation === undefined || conversation === "" || conversation === sender
+      ? sender
+      : `${sender} ｜ ${conversation}`;
+  if (voiceTranscript.value !== null && voiceDurationLabel.value !== null) {
+    return `${voiceDurationLabel.value} ｜ ${base}`;
   }
-  return `${sender} ｜ ${conversation}`;
+  return base;
 });
 
 /** 归档里没有记下大小时就不显示，不用「未知」占位。 */
@@ -87,7 +107,8 @@ const statusWord = computed(() =>
   <button
     class="search-hit-row"
     type="button"
-    :aria-label="`定位到聊天位置：${title}`"
+    aria-label="定位到聊天位置"
+    :aria-describedby="titleId"
     @click="emit('open', hit)"
   >
     <!-- 图片与视频给画面，其余给纸张造型的类型图标——和气泡里的文件卡同一个组件。 -->
@@ -118,13 +139,23 @@ const statusWord = computed(() =>
     </span>
     <span class="search-hit-row-main">
       <span
+        :id="titleId"
         data-feedback-mask="message-preview"
         class="search-hit-row-title"
+        :class="{ 'is-transcript': voiceTranscript !== null }"
       ><MiddleFilename
         v-if="showsFileIcon"
         :name="title"
         :query="query"
-      /><template v-else><template
+      /><template v-else><span
+        v-if="voiceTranscript !== null"
+        class="search-stt-tag"
+        data-testid="search-hit-stt-badge"
+      >机器转写</span><span
+        v-if="voiceTranscript?.low_confidence"
+        class="search-stt-tag search-stt-tag-low"
+        data-testid="search-hit-stt-low-confidence"
+      >可能有误</span><template
         v-for="(part, index) in titleParts"
         :key="`${String(index)}:${part.text}`"
       ><mark v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></template></span>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import sqlite3
 from dataclasses import dataclass, replace
 from typing import Literal
 from urllib.error import HTTPError
@@ -11,6 +12,11 @@ from urllib.request import Request, build_opener
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    AGENT_POLICY_LINKS_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.agent_access.oauth import OAuthStore, valid_origin
 from chat_archive.agent_access.policy import (
     ChatScope,
@@ -91,26 +97,42 @@ class RemotePolicy:
             raise ValueError("sync token TTL must be positive")
         self.store = store
         self.token_ttl_seconds = token_ttl_seconds
-        with store.transaction(write=True) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS policy_links (
-                    code_digest TEXT UNIQUE, expires_at INTEGER NOT NULL,
-                    token_digest TEXT UNIQUE, grant_id TEXT NOT NULL REFERENCES grants(id),
-                    source_account_id TEXT NOT NULL, token_expires_at INTEGER
-                );
-                """)
-            columns = {
-                str(row["name"])
-                for row in db.execute("PRAGMA table_info(policy_links)").fetchall()
-            }
-            if "token_expires_at" not in columns:
-                db.execute("ALTER TABLE policy_links ADD COLUMN token_expires_at INTEGER")
-                db.execute(
-                    """UPDATE policy_links
-                       SET token_expires_at = expires_at + ?
-                       WHERE token_digest IS NOT NULL AND token_expires_at IS NULL""",
-                    (self.token_ttl_seconds,),
-                )
+        ensure_sqlite_schema_version(
+            store.path,
+            component="agent_policy_links",
+            target_version=AGENT_POLICY_LINKS_SCHEMA_VERSION,
+            connect=lambda: open_sqlite(
+                store.path,
+                busy_timeout_ms=store._busy_timeout_ms,  # pyright: ignore[reportPrivateUsage]
+                wal=True,
+                guard_name="agent-access",
+            ),
+            baseline_fn=self._apply_links_baseline_schema,
+            now=lambda: int(store.now()),
+        )
+
+    def _apply_links_baseline_schema(self, db: sqlite3.Connection) -> None:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS policy_links (
+                code_digest TEXT UNIQUE, expires_at INTEGER NOT NULL,
+                token_digest TEXT UNIQUE, grant_id TEXT NOT NULL REFERENCES grants(id),
+                source_account_id TEXT NOT NULL, token_expires_at INTEGER
+            )
+            """
+        )
+        columns = {
+            str(row["name"])
+            for row in db.execute("PRAGMA table_info(policy_links)").fetchall()
+        }
+        if "token_expires_at" not in columns:
+            db.execute("ALTER TABLE policy_links ADD COLUMN token_expires_at INTEGER")
+            db.execute(
+                """UPDATE policy_links
+                   SET token_expires_at = expires_at + ?
+                   WHERE token_digest IS NOT NULL AND token_expires_at IS NULL""",
+                (self.token_ttl_seconds,),
+            )
 
     def offer(self, grant: Grant, source_account_id: str) -> str:
         code = secrets.token_urlsafe(32)

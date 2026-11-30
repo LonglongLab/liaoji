@@ -38,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+from chat_archive.adapters.sqlite.schema_version import read_sqlite_schema_versions
 from chat_archive.canonical_json import canonical_json_text
 from chat_archive.server.backup_config import (
     MINIMUM_RETAINED,
@@ -110,8 +111,9 @@ RESTORE_NOTES: tuple[str, ...] = (
     "the backup target's own credentials are locked on the restored machine"
     " (backup-master.key is not in the backup); re-enter them or the restored"
     " deployment takes no backups of its own",
-    "AI authorization scopes and connection tokens are not part of this backup;"
-    " authorize AI connections again after restoring into a new directory",
+    "AI authorization policies and grants are included in this backup; in-flight"
+    " OAuth requests and live connection tokens are scrubbed on restore so"
+    " revoked tokens cannot be resurrected (re-connect AI clients after restoring)",
 )
 
 
@@ -156,6 +158,7 @@ class BackupManifest:
     stats: Mapping[str, object]
     restore_notes: tuple[str, ...] = RESTORE_NOTES
     encryption: Mapping[str, object] | None = None
+    db_schema_versions: Mapping[str, Mapping[str, int]] | None = None
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
@@ -172,6 +175,11 @@ class BackupManifest:
         }
         if self.encryption is not None:
             document["encryption"] = dict(self.encryption)
+        if self.db_schema_versions is not None:
+            document["db_schema_versions"] = {
+                db_name: dict(components)
+                for db_name, components in sorted(self.db_schema_versions.items())
+            }
         return document
 
     def canonical_json(self) -> str:
@@ -208,6 +216,31 @@ def _validate_encryption_meta(raw: object) -> Mapping[str, object]:
         "key_fingerprint": fingerprint,
         "chunk_size": chunk_size,
     }
+
+
+def _parse_db_schema_versions(
+    raw: object,
+) -> dict[str, dict[str, int]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise BackupArchiveError("backup manifest db_schema_versions is invalid")
+    parsed: dict[str, dict[str, int]] = {}
+    for db_name, components in cast(dict[object, object], raw).items():
+        if not isinstance(db_name, str) or db_name not in _ALLOWED_DB_NAMES:
+            raise BackupArchiveError("backup manifest db_schema_versions is invalid")
+        if not isinstance(components, dict):
+            raise BackupArchiveError("backup manifest db_schema_versions is invalid")
+        parsed_components: dict[str, int] = {}
+        for component, version in cast(dict[object, object], components).items():
+            if not isinstance(component, str) or not component:
+                raise BackupArchiveError("backup manifest db_schema_versions is invalid")
+            ver = _as_int(version)
+            if ver < 0:
+                raise BackupArchiveError("backup manifest db_schema_versions is invalid")
+            parsed_components[component] = ver
+        parsed[db_name] = parsed_components
+    return parsed
 
 
 def parse_manifest(payload: bytes) -> BackupManifest:
@@ -270,6 +303,7 @@ def parse_manifest(payload: bytes) -> BackupManifest:
     stats = cast(dict[str, object], raw_stats) if isinstance(raw_stats, dict) else {}
     raw_notes = fields.get("restore_notes")
     notes = cast(list[object], raw_notes) if isinstance(raw_notes, list) else []
+    db_schema_versions = _parse_db_schema_versions(fields.get("db_schema_versions"))
     try:
         backup_id = _as_str(fields["backup_id"])
         created_at = _as_int(fields["created_at"])
@@ -293,6 +327,7 @@ def parse_manifest(payload: bytes) -> BackupManifest:
         stats=stats,
         restore_notes=tuple(_as_str(note) for note in notes),
         encryption=encryption,
+        db_schema_versions=db_schema_versions,
     )
 
 
@@ -677,6 +712,12 @@ def run_backup(
         schema_version = BACKUP_SCHEMA_VERSION_V2
         notes = (*RESTORE_NOTES, ENCRYPTED_RESTORE_NOTE)
     try:
+        # Read schema versions from the live snapshots BEFORE _upload_snapshot
+        # compresses and unlinks each temporary snapshot file.
+        db_schema_versions = {
+            item.name: read_sqlite_schema_versions(item.path)
+            for item in snapshot.files
+        }
         refs, stored_bytes = _upload_snapshot(
             store, snapshot, prefix, backup_id, encryption_key=encryption_key
         )
@@ -692,6 +733,7 @@ def run_backup(
             stats=stats_document(snapshot.stats),
             restore_notes=notes,
             encryption=encryption_meta,
+            db_schema_versions=db_schema_versions,
         )
         payload = manifest.canonical_json().encode("ascii")
         # 完整性标记，最后一个写。

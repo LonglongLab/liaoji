@@ -10,6 +10,10 @@ from pathlib import Path
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
+from chat_archive.adapters.sqlite.schema_version import (
+    DEVICE_AUTH_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.domain.client_info import SyncClientInfo
 from chat_archive.ports.device_auth import (
     ArchiveSummary,
@@ -60,7 +64,6 @@ class SqliteDeviceAuthStore:
         self._pairing_issue_window_seconds = pairing_issue_window_seconds
         self._pairing_issue_window_limit = pairing_issue_window_limit
         self._writer_lock = BoundedWriterLock(name="device-auth")
-        database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self, *, wal: bool = False) -> sqlite3.Connection:
@@ -72,55 +75,76 @@ class SqliteDeviceAuthStore:
         )
 
     def _initialize(self) -> None:
-        with closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS archives (
-                    id TEXT PRIMARY KEY,
-                    display_name TEXT NOT NULL,
-                    created_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS devices (
-                    id TEXT PRIMARY KEY,
-                    archive_id TEXT NOT NULL REFERENCES archives(id),
-                    display_name TEXT NOT NULL,
-                    secret_hash TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
-                    created_at INTEGER NOT NULL,
-                    last_seen_at INTEGER,
-                    revoked_at INTEGER
-                );
-                CREATE INDEX IF NOT EXISTS ix_devices_archive ON devices(archive_id);
-                CREATE TABLE IF NOT EXISTS device_client_info (
-                    device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
-                    computer_name TEXT NOT NULL,
-                    platform TEXT NOT NULL,
-                    client_name TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS pairing_codes (
-                    id TEXT PRIMARY KEY,
-                    archive_id TEXT NOT NULL REFERENCES archives(id),
-                    secret_hash TEXT NOT NULL,
-                    created_by_device_id TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('active', 'used', 'revoked')),
-                    max_uses INTEGER NOT NULL,
-                    used_count INTEGER NOT NULL,
-                    failed_attempts INTEGER NOT NULL,
-                    expires_at INTEGER NOT NULL,
-                    created_at INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS ix_pairing_codes_archive
-                    ON pairing_codes(archive_id, status);
-                CREATE TABLE IF NOT EXISTS security_audit (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    archive_id TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    actor_device_id TEXT,
-                    target_id TEXT,
-                    created_at INTEGER NOT NULL
-                );
-                """
+        ensure_sqlite_schema_version(
+            self._database_path,
+            component="device_auth",
+            target_version=DEVICE_AUTH_SCHEMA_VERSION,
+            connect=lambda: self._connect(wal=True),
+            baseline_fn=self._apply_baseline_schema,
+            now=self._now,
+        )
+
+    @staticmethod
+    def _apply_baseline_schema(connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS archives (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                created_at INTEGER NOT NULL
             )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS devices (
+                id TEXT PRIMARY KEY,
+                archive_id TEXT NOT NULL REFERENCES archives(id),
+                display_name TEXT NOT NULL,
+                secret_hash TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+                created_at INTEGER NOT NULL,
+                last_seen_at INTEGER,
+                revoked_at INTEGER
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS ix_devices_archive ON devices(archive_id)",
+            """
+            CREATE TABLE IF NOT EXISTS device_client_info (
+                device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+                computer_name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                client_name TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS pairing_codes (
+                id TEXT PRIMARY KEY,
+                archive_id TEXT NOT NULL REFERENCES archives(id),
+                secret_hash TEXT NOT NULL,
+                created_by_device_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active', 'used', 'revoked')),
+                max_uses INTEGER NOT NULL,
+                used_count INTEGER NOT NULL,
+                failed_attempts INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_pairing_codes_archive
+                ON pairing_codes(archive_id, status)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS security_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id TEXT NOT NULL,
+                event TEXT NOT NULL,
+                actor_device_id TEXT,
+                target_id TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """,
+        ):
+            connection.execute(statement)
 
     def _audit(
         self,

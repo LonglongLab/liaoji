@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from chat_archive.adapters.sqlite.schema_version import METADATA_SCHEMA_VERSION
 from chat_archive.ports.metadata import (
     AccountIdentityMetadataStore,
     AccountScopedMetadataStore,
@@ -15,7 +16,15 @@ from chat_archive.ports.metadata import (
 )
 
 CONTRACT_VERSION = "0.0.1"
-SCHEMA_VERSION = "0008"
+SCHEMA_VERSION = f"sqlite-v{METADATA_SCHEMA_VERSION}"
+
+
+def schema_version_of(metadata_store: object) -> str:
+    """Return the live schema version tag reported by ``metadata_store``."""
+    tag = getattr(metadata_store, "schema_version_tag", None)
+    if isinstance(tag, str) and tag:
+        return tag
+    return SCHEMA_VERSION
 
 # 这一版代码**能够**提供的记录模型版本。真正下发的那个数还要过一道
 # `record_model_version_of` 的运行时判定，因为最终要服务这条请求的是那个

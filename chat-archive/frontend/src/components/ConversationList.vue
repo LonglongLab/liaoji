@@ -6,7 +6,17 @@ import type { SearchHit, SearchIndexStatus } from "@/api/archiveApi";
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import EmoticonText from "@/components/EmoticonText.vue";
 import { useVisibleIds } from "@/composables/useVisibleIds";
-import { hitSummary } from "@/lib/conversationSearchTabs";
+import {
+  hitSummary,
+  hitVoiceTranscript,
+  type VoiceHitTranscript,
+} from "@/lib/conversationSearchTabs";
+import {
+  excerptAroundQuery,
+  highlightDirectoryParts,
+  highlightParts,
+  type HighlightPart,
+} from "@/lib/highlight";
 import type { RenderConversation } from "@/lib/transcript";
 import { formatConversationListTime, formatRelativeTime } from "@/utils/time";
 
@@ -80,16 +90,12 @@ const emit = defineEmits<{
 const visibleRows = useVisibleIds();
 watch(visibleRows.ids, (ids) => { emit("visible-change", ids); }, { immediate: true });
 
-interface HighlightPart {
-  text: string;
-  matched: boolean;
-}
-
 interface MessageSearchGroup {
   conversationId: string;
   conversationName: string;
   hit: SearchHit;
   summary: string;
+  voiceTranscript: VoiceHitTranscript | null;
   count: number;
   nameParts: HighlightPart[];
   summaryParts: HighlightPart[];
@@ -123,22 +129,11 @@ const previewText = (item: RenderConversation): string => {
   return "暂无归档消息";
 };
 
-const splitHighlight = (text: string): HighlightPart[] => {
-  const query = normalizedFilter.value;
-  if (query === "") return [{ text, matched: false }];
-  const index = text.toLocaleLowerCase("zh-CN").indexOf(query.toLocaleLowerCase("zh-CN"));
-  if (index < 0) return [{ text, matched: false }];
-  const parts: HighlightPart[] = [];
-  if (index > 0) parts.push({ text: text.slice(0, index), matched: false });
-  parts.push({ text: text.slice(index, index + query.length), matched: true });
-  if (index + query.length < text.length) {
-    parts.push({ text: text.slice(index + query.length), matched: false });
-  }
-  return parts;
-};
-
 const conversationMatches = computed(() =>
-  props.items.map((item) => ({ item, nameParts: splitHighlight(item.display_name) })),
+  props.items.map((item) => ({
+    item,
+    nameParts: highlightDirectoryParts(item.display_name, normalizedFilter.value),
+  })),
 );
 
 const messageGroups = computed<MessageSearchGroup[]>(() => {
@@ -153,15 +148,20 @@ const messageGroups = computed<MessageSearchGroup[]>(() => {
   }
   return Array.from(groups, ([conversationId, group]) => {
     const conversationName = props.conversationNames[conversationId] ?? conversationId;
-    const summary = hitSummary(group.hit);
+    const voiceTranscript = hitVoiceTranscript(group.hit);
+    const summary =
+      voiceTranscript !== null
+        ? excerptAroundQuery(voiceTranscript.text, normalizedFilter.value, 10)
+        : hitSummary(group.hit);
     return {
       conversationId,
       conversationName,
       hit: group.hit,
       summary,
+      voiceTranscript,
       count: props.searchConversationCounts[conversationId] ?? group.count,
-      nameParts: splitHighlight(conversationName),
-      summaryParts: splitHighlight(summary),
+      nameParts: highlightParts(conversationName, normalizedFilter.value),
+      summaryParts: highlightParts(summary, normalizedFilter.value),
     };
   });
 });
@@ -374,9 +374,15 @@ const onScroll = (event: Event): void => {
             <span
               data-feedback-mask="message-preview"
               class="conv-search-snippet"
-            >
-              <EmoticonText :parts="group.summaryParts" />
-            </span>
+            ><span
+              v-if="group.voiceTranscript !== null"
+              class="search-stt-tag"
+              data-testid="search-hit-stt-badge"
+            >机器转写</span><span
+              v-if="group.voiceTranscript?.low_confidence"
+              class="search-stt-tag search-stt-tag-low"
+              data-testid="search-hit-stt-low-confidence"
+            >可能有误</span><EmoticonText :parts="group.summaryParts" /></span>
             <small>
               {{ group.count.toLocaleString("zh-CN") }} 条相关聊天记录
             </small>

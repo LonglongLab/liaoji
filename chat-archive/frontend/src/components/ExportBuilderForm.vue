@@ -14,6 +14,7 @@ import { conversationDirectoryEntry } from "@/lib/conversationDirectory";
 import type { ExportEstimate, MessageSummary } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import ExportDocument from "@/components/ExportDocument.vue";
+import HighlightText from "@/components/HighlightText.vue";
 import SearchDirectory from "@/components/SearchDirectory.vue";
 import ExportDateRangeSheet from "@/components/ExportDateRangeSheet.vue";
 import { exportDateLabel, useExportBuilderStore, type ExportPeriod } from "@/stores/exportBuilder";
@@ -522,7 +523,10 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
                 class="export-override-row"
               >
                 <div>
-                  <strong data-feedback-mask="conversation-name">{{ chat.name }}</strong>
+                  <strong data-feedback-mask="conversation-name"><HighlightText
+                    :text="chat.name"
+                    :query="searchText"
+                  /></strong>
                   <small>{{ store.dateOverrides[chat.id] ? rangeLabelFor(chat.id) : '跟随共同范围' }}</small>
                 </div>
                 <div class="export-override-actions">

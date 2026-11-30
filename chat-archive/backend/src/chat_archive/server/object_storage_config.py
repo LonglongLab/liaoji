@@ -30,6 +30,10 @@ from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.schema_version import (
+    OBJECT_STORAGE_CONFIG_SCHEMA_VERSION,
+    ensure_sqlite_schema_version,
+)
 from chat_archive.ports.objectstore import (
     CapabilityCache,
     CompletedPart,
@@ -364,37 +368,50 @@ class SqliteObjectStorageConfigStore:
         )
 
     def _initialize(self) -> None:
-        with self._lock, closing(self._connect(wal=True)) as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS object_storage_config (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    provider TEXT NOT NULL,
-                    endpoint TEXT NOT NULL,
-                    bucket TEXT NOT NULL,
-                    region TEXT NOT NULL,
-                    access_key_hint TEXT NOT NULL,
-                    storage_generation INTEGER NOT NULL CHECK (storage_generation >= 1),
-                    key_version INTEGER NOT NULL,
-                    nonce BLOB NOT NULL,
-                    ciphertext BLOB NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS object_storage_config_history (
-                    storage_generation INTEGER PRIMARY KEY CHECK (storage_generation >= 1),
-                    provider TEXT NOT NULL,
-                    endpoint TEXT NOT NULL,
-                    bucket TEXT NOT NULL,
-                    region TEXT NOT NULL,
-                    access_key_hint TEXT NOT NULL,
-                    key_version INTEGER NOT NULL,
-                    nonce BLOB NOT NULL,
-                    ciphertext BLOB NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                """
+        with self._lock:
+            ensure_sqlite_schema_version(
+                self._database_path,
+                component="object_storage_config",
+                target_version=OBJECT_STORAGE_CONFIG_SCHEMA_VERSION,
+                connect=lambda: self._connect(wal=True),
+                baseline_fn=self._apply_baseline_schema,
+                now=self._now,
             )
-            connection.commit()
+
+    @staticmethod
+    def _apply_baseline_schema(connection: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS object_storage_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                provider TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                region TEXT NOT NULL,
+                access_key_hint TEXT NOT NULL,
+                storage_generation INTEGER NOT NULL CHECK (storage_generation >= 1),
+                key_version INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS object_storage_config_history (
+                storage_generation INTEGER PRIMARY KEY CHECK (storage_generation >= 1),
+                provider TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                region TEXT NOT NULL,
+                access_key_hint TEXT NOT NULL,
+                key_version INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """,
+        ):
+            connection.execute(statement)
 
     def _encrypt(self, secret_id: str, secret_key: str) -> tuple[bytes, bytes]:
         return seal_secret_pair(

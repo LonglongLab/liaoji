@@ -8,6 +8,8 @@ import {
   chatlogKeeperLicense,
   contractVersion,
   frontendDependencies as dependencies,
+  pinyinData,
+  pinyinDataLicense,
   referenceProjects,
 } from "@/lib/buildInfo";
 
@@ -78,6 +80,50 @@ const emit = defineEmits<{ openUninstall: [] }>();
         </summary>
         <div class="settings-row-extra">
           <pre class="about-license-text">{{ chatlogKeeperLicense }}</pre>
+        </div>
+      </details>
+      <div
+        class="settings-row"
+        data-testid="about-pinyin"
+      >
+        <div class="settings-row-main">
+          <div class="settings-row-title">
+            名录拼音词表
+            <SettingsTip label="拼音词表的来源">
+              上游 commit
+              <span class="about-mono">{{ pinyinData.commit.slice(0, 12) }}</span>
+              · 取回于 {{ pinyinData.retrieved_on }}
+            </SettingsTip>
+          </div>
+          <div class="settings-row-sub">
+            名录拼音检索词表由
+            <AppAction
+              :href="pinyinData.upstream_url"
+              target="_blank"
+              rel="noreferrer"
+              variant="inline"
+            >
+              {{ pinyinData.name }}
+            </AppAction>
+            提供（{{ pinyinData.license }} License），随本应用内置运行。
+          </div>
+        </div>
+        <div class="settings-row-trail">
+          <span class="settings-muted">{{ pinyinData.name }} {{ pinyinData.version }}</span>
+        </div>
+      </div>
+      <details class="about-details">
+        <summary class="settings-row">
+          <span class="settings-row-main settings-row-title">
+            pinyin-data MIT License 全文
+          </span>
+          <span
+            class="settings-row-chevron"
+            aria-hidden="true"
+          >›</span>
+        </summary>
+        <div class="settings-row-extra">
+          <pre class="about-license-text">{{ pinyinDataLicense }}</pre>
         </div>
       </details>
       <details class="about-details">

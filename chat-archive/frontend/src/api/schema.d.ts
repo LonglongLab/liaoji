@@ -2512,7 +2512,7 @@ export interface paths {
         post?: never;
         /**
          * Delete one owned export and its system-managed derivatives
-         * @description Requires a terminal export task. Removes only validated export files, temporary snapshots, export history and precisely linked job events. Original messages and attachment objects are preserved. Downloaded copies, independent shares, backups and forensic media erasure are outside this operation. Cleanup failures remain retryable with download access revoked. Legacy jobs without export identity are retained and explicitly reported. Workers and PostgreSQL do not claim export capabilities.
+         * @description Requires a terminal export task. Removes only validated export files, temporary snapshots, export history and precisely linked job events. Original messages and attachment objects are preserved. Downloaded copies, independent shares, backups and forensic media erasure are outside this operation. Cleanup failures remain retryable with download access revoked. Legacy jobs without export identity are retained and explicitly reported. PostgreSQL does not claim export capabilities.
          */
         delete: operations["deleteExport"];
         options?: never;
@@ -3836,6 +3836,11 @@ export interface components {
         };
         /** @enum {string} */
         MessageType: "text" | "image" | "audio" | "video" | "file" | "link" | "quote" | "emoji" | "app" | "system" | "unknown";
+        /** @description Completed machine transcript attached to a voice search hit (PSU-2.289). Never merged into snippet so the UI can distinguish machine-written text from archived human messages. */
+        SearchHitTranscript: {
+            text: string;
+            low_confidence: boolean;
+        };
         SearchHit: {
             message_id: string;
             conversation_id: string;
@@ -3865,6 +3870,8 @@ export interface components {
             /** @description Stored media variant, such as thumbnail. */
             attachment_variant?: string | null;
             attachment_content_available?: boolean;
+            /** @description Completed machine transcript for a voice hit, or null when absent, empty, failed, or not applicable. */
+            transcript?: components["schemas"]["SearchHitTranscript"] | null;
         };
         MessageDaysPage: {
             items: string[];
@@ -4503,7 +4510,7 @@ export interface components {
         RemoteCursor: string;
         /** @description 只要这条上传流（账号）的行（记录模型 v3，PSU-2.35a）。缺省不过滤。 远端不到 v3 时答 QUERY_INVALID，绝不悄悄忽略过滤；界面按 `record_model_version` 决定要不要带。游标绑定过滤范围：换账号或摘掉 过滤后旧游标一律 CURSOR_INVALID。 */
         RemoteSourceAccountFilter: string;
-        /** @description 只保留匹配这段文字的会话（记录模型 v4，PSU-2.39）。缺省不过滤。匹配会话 名称，以及名字还没送到时列表实际显示的那个不透明标识。与本机 `/api/v1/conversations` 的 `q` 是同一个框里的同一次输入，但这一端能匹配的 **更少**：远程归档没有联系人备注与群成员名单。远端不到 v4 时答 QUERY_INVALID，绝不悄悄不过滤——那会让人以为「搜不到」而不是「这一端 搜不了」。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。 */
+        /** @description 只保留匹配这段文字的会话（记录模型 v4，PSU-2.39；PSU-2.290 接入统一名录拼音匹配）。 缺省不过滤。匹配会话名称、未送达名字时的不透明标识，以及已同步的联系人名/备注与群成员。 支持字面前缀/子串/子序列与连续拼音（全拼/首字母/混合/多音字），并维持最近活跃序键集分页。 远端不到 v4 时答 QUERY_INVALID，绝不悄悄忽略过滤。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。 */
         RemoteConversationFilter: string;
         Limit: number;
         /** @description 正文检索词；省略或全为空白时不做正文检索，只按其余筛选条件按时间倒序浏览 */
@@ -6235,7 +6242,7 @@ export interface operations {
             query?: {
                 /** @description 与远程 profile 和查询范围绑定的防篡改不透明游标 */
                 cursor?: components["parameters"]["RemoteCursor"];
-                /** @description 只保留匹配这段文字的会话（记录模型 v4，PSU-2.39）。缺省不过滤。匹配会话 名称，以及名字还没送到时列表实际显示的那个不透明标识。与本机 `/api/v1/conversations` 的 `q` 是同一个框里的同一次输入，但这一端能匹配的 **更少**：远程归档没有联系人备注与群成员名单。远端不到 v4 时答 QUERY_INVALID，绝不悄悄不过滤——那会让人以为「搜不到」而不是「这一端 搜不了」。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。 */
+                /** @description 只保留匹配这段文字的会话（记录模型 v4，PSU-2.39；PSU-2.290 接入统一名录拼音匹配）。 缺省不过滤。匹配会话名称、未送达名字时的不透明标识，以及已同步的联系人名/备注与群成员。 支持字面前缀/子串/子序列与连续拼音（全拼/首字母/混合/多音字），并维持最近活跃序键集分页。 远端不到 v4 时答 QUERY_INVALID，绝不悄悄忽略过滤。关键词绑进游标范围：换词后旧游标一律 CURSOR_INVALID。 */
                 q?: components["parameters"]["RemoteConversationFilter"];
                 /** @description 只要这条上传流（账号）的行（记录模型 v3，PSU-2.35a）。缺省不过滤。 远端不到 v3 时答 QUERY_INVALID，绝不悄悄忽略过滤；界面按 `record_model_version` 决定要不要带。游标绑定过滤范围：换账号或摘掉 过滤后旧游标一律 CURSOR_INVALID。 */
                 source_account_id?: components["parameters"]["RemoteSourceAccountFilter"];
@@ -7367,9 +7374,9 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
                 /**
-                 * @description 会话名称过滤；LIKE 通配符按字面处理。匹配会话名、联系人名与备注， 以及群成员的名字。
-                 *     名字这几列按**子序列**匹配（PSU-2.74）：查询里的每个字按顺序出现即可， 所以「示软」找得到「示例软件」。群成员那一支仍是子串——它是一条相关 子查询，放宽等于为每个会话多扫一遍成员表。输入超过 16 个字时整体退回 子串：名录里搜的是名字，而几百个通配符的回溯不是名录该付的钱。
-                 *     结果先按**匹配得有多准**分档（前缀 / 子串 / 只有子序列），再按最近 活跃倒序——不然输入一个准确的名字，它会被一堆勉强算命中的名字埋掉。
+                 * @description 会话名称过滤；通配符按字面处理。匹配会话名、联系人名与备注， 以及群成员的名字、群昵称与成员联系人名/备注。
+                 *     名字三列支持字面前缀/子串/子序列（PSU-2.74，上限 16 字）及连续拼音匹配 （PSU-2.290：全拼、首字母、`zh/ch/sh` 双声母、全简/中拼混合、多音字与 `ü→v/u`，上限 32 字符）；群成员支线支持字面子串与连续拼音匹配（不做子序列）。
+                 *     结果先按匹配准确度分档（字面前缀 / 字面子串 / 拼音前缀 / 拼音子串 / 字面子序列或群成员），再按最近活跃倒序。
                  */
                 q?: string;
             };
@@ -8314,7 +8321,7 @@ export interface operations {
             query: {
                 /** @description 所有业务查询必须显式携带账号 ID */
                 account_id: components["parameters"]["AccountId"];
-                /** @description 按名字过滤；LIKE 通配符按字面处理。与 `/api/v1/conversations` 的 `q` 同一套规矩（PSU-2.74）：子序列匹配，结果先按匹配得有多准分档， 再按名字排。 */
+                /** @description 按名字与备注过滤；通配符按字面处理。与 `/api/v1/conversations` 的 `q` 同一套规矩（PSU-2.74 / PSU-2.290）：支持字面前缀/子串/子序列与连续拼音匹配， 结果先按匹配准确度分档，再按名字排。 */
                 q?: string;
                 /** @description 不透明游标；非法或过期返回 CURSOR_INVALID */
                 cursor?: components["parameters"]["Cursor"];
@@ -8499,6 +8506,7 @@ export interface operations {
     listSourceConversations: {
         parameters: {
             query?: {
+                /** @description 微信源会话名称过滤，复用统一名录字面与拼音匹配并按准确度排序（PSU-2.290） */
                 q?: string;
                 offset?: number;
                 limit?: number;

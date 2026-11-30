@@ -3,9 +3,11 @@ import AppAction from "@/components/ui/AppAction.vue";
 import { computed, ref, toRef, watch } from "vue";
 
 import AvatarBadge from "@/components/AvatarBadge.vue";
+import HighlightText from "@/components/HighlightText.vue";
 import WechatCleanupSection from "@/components/WechatCleanupSection.vue";
 import { useModalFocus } from "@/composables/useModalFocus";
 import type { CapabilityState } from "@/api/archiveApi";
+import { matchesDirectoryFields } from "@/lib/pinyin";
 import type { RenderConversationDetail, RenderMember } from "@/lib/transcript";
 import { formatRelativeTime } from "@/utils/time";
 
@@ -58,13 +60,10 @@ const memberQuery = ref("");
 const membersExpanded = ref(false);
 const MEMBER_PREVIEW_COUNT = 10;
 const filteredMembers = computed(() => {
-  const query = memberQuery.value.trim().toLocaleLowerCase("zh-CN");
+  const query = memberQuery.value.trim();
   if (query === "") return props.members;
   return props.members.filter((member) =>
-    [member.display_name, member.group_alias ?? ""]
-      .join(" ")
-      .toLocaleLowerCase("zh-CN")
-      .includes(query),
+    matchesDirectoryFields([member.display_name, member.group_alias], query),
   );
 });
 const visibleMembers = computed(() =>
@@ -225,11 +224,17 @@ const emptyMemberNote = computed(() =>
                 :alt="`${member.display_name}的头像`"
                 size="sm"
               />
-              <span data-feedback-mask="contact-name">{{ member.display_name }}</span>
+              <span data-feedback-mask="contact-name"><HighlightText
+                :text="member.display_name"
+                :query="memberQuery"
+              /></span>
               <small
                 v-if="member.group_alias !== null"
                 data-feedback-mask="contact-name"
-              >{{ member.group_alias }}</small>
+              ><HighlightText
+                :text="member.group_alias"
+                :query="memberQuery"
+              /></small>
               <small v-else-if="member.is_self">我</small>
             </li>
           </ul>
