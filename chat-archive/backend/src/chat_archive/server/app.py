@@ -562,10 +562,19 @@ def create_server_app(
             ) from None
         return result.status
 
+    def _current_object_storage_summary() -> dict[str, object]:
+        summary = _require_config_store().summary()
+        payload = _summary_response(summary)
+        if summary.configured:
+            live_status = health_modes.read_status()
+            if live_status in {"healthy", "degraded"}:
+                payload["status"] = live_status
+        return payload
+
     @app.get("/api/v1/archives/{archive_id}/object-storage/config")
     def get_object_storage_config(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
-        return _summary_response(_require_config_store().summary())
+        return _current_object_storage_summary()
 
     async def _test_object_storage(body: ObjectStorageConfigRequest) -> dict[str, object]:
         candidate = _candidate_store(
@@ -794,7 +803,7 @@ def create_server_app(
         from chat_archive.server.management_routes import register_management_routes
         setup_session = register_management_routes(
             app, gate, auth_store, storage=object_storage_config_store,
-            storage_read=lambda: _summary_response(_require_config_store().summary()),
+            storage_read=_current_object_storage_summary,
             storage_save=_save_object_storage, storage_test=_test_object_storage,
             backup=backup_actions,
             management=management,

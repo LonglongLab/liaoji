@@ -141,7 +141,14 @@ class ObjectAttributes:
     version_id: str | None = None
 
 
-_INFORMATIONAL_CAPABILITIES = frozenset({"conditional_writes", "content_md5"})
+_INFORMATIONAL_CAPABILITIES = frozenset(
+    {
+        "conditional_writes",
+        "content_md5",
+        "versioning",
+        "lifecycle_incomplete_multipart",
+    }
+)
 
 _MD5_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 
@@ -207,12 +214,16 @@ class StoreCapabilities:
         ``is False`` rather than falsiness: ``None`` means unanswered, and an
         unanswered probe is not evidence of a gap.
 
-        Two are never gaps (PSU-2.131). ``conditional_writes`` gates nothing —
-        writes already check for the key first and every key is random — so on
-        a store that ignores ``If-None-Match`` it only ever put a permanent
-        "degraded" on the health page. ``content_md5`` is an alternative, not a
-        requirement. And a platform SHA-256 is not a gap on a store that attests
-        by MD5: they are two ways of vouching for the same bytes.
+        Four are never health-blocking gaps. ``conditional_writes`` gates
+        nothing — writes already check for the key first and every key is
+        random (PSU-2.131). ``content_md5`` is an alternative to
+        ``checksum_sha256``, not a requirement; and a platform SHA-256 is not a
+        gap on a store that attests by MD5. ``versioning`` and
+        ``lifecycle_incomplete_multipart`` are operational hardening features
+        not required by upload/download paths — lightweight S3 stores such as
+        Garage do not implement bucket versioning, and fresh buckets often lack
+        an abort-multipart lifecycle rule, so marking them missing only leaves
+        working deployments permanently stuck on ``OBJECT_STORAGE_UNHEALTHY``.
         """
         gaps: list[str] = []
         for item in fields(self):
