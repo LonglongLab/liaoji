@@ -65,7 +65,9 @@ def schema_version_of(metadata_store: object) -> str:
 # 读侧一个字段都没加：归并是把 `source_account_id` 这一列的值换掉，不是换口径。
 # v17（PSU-2.287）= 批量媒体发布回执核验端点（POST /sync/forward-media-publications/verify），
 # 纯读侧批量加法，上传字节仍维持 v14。
-RECORD_MODEL_VERSION = 17
+# v18（PSU-2.292）= 自托管 SQLite 远端语义检索与私有 /embeddings 服务，
+# 纯服务端与读/推理加法，上行同步字节仍维持 v14。
+RECORD_MODEL_VERSION = 18
 
 
 def record_model_version_of(metadata_store: object) -> int:

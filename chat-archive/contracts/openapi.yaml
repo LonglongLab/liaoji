@@ -1497,6 +1497,131 @@ paths:
               schema: { $ref: "#/components/schemas/RemoteSearchPage" }
         default:
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/semantic-search:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    get:
+      operationId: remoteSemanticSearch
+      summary: 远端异步对话片段语义搜索（PSU-2.292，仅自托管 SQLite）
+      description: >-
+        与 `/api/v1/remote/search` 完全异步解耦；仅在 `self_hosted_sqlite` 注册。
+        未开启或回填进行中时诚实返回 `semantic_status`、`indexed_ratio` 与 `covered_until`。
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - { $ref: "#/components/parameters/RemoteSourceAccountFilter" }
+        - name: conversation_id
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { type: string, minLength: 1, maxLength: 512 }
+            minItems: 1
+            maxItems: 5
+            uniqueItems: true
+        - { $ref: "#/components/parameters/DateFrom" }
+        - { $ref: "#/components/parameters/DateTo" }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: 语义检索命中页与当前语义引擎/回填状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticSearchPage" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/semantic/config:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    get:
+      operationId: getRemoteSemanticConfig
+      summary: 读取远端语义检索配置摘要（永不回显完整 API Key）
+      responses:
+        "200":
+          description: 当前语义配置摘要
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticConfig" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      operationId: updateRemoteSemanticConfig
+      summary: 更新远端语义检索配置（切换向量空间时须显式确认重建）
+      description: "写操作须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SemanticConfigUpdate" }
+      responses:
+        "200":
+          description: 已保存的语义配置摘要；响应不含完整 API Key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticConfig" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/semantic/config/test:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: testRemoteSemanticConfig
+      summary: 测试目标向量引擎连通性与探针握手兼容性（不保存配置）
+      description: "须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SemanticConfigUpdate" }
+      responses:
+        "200":
+          description: 连通性与探针余弦相似度核验结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticConfigVerification" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/semantic/status:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    get:
+      operationId: getRemoteSemanticStatus
+      summary: 读取语义模型下载进度与倒序回填水位
+      responses:
+        "200":
+          description: 语义索引运行与回填状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/semantic/rebuild:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: rebuildRemoteSemanticIndex
+      summary: 显式确认清空并重建语义索引，或暂停/恢复后台回填
+      description: "须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SemanticRebuildRequest" }
+      responses:
+        "202":
+          description: 操作已受理；返回最新语义索引状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/remote/shares:
     x-chat-archive-deployments: [local, remote]
     post:
@@ -3065,6 +3190,62 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SourcePage" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/keys:
+    get:
+      operationId: listStoredSourceKeys
+      responses:
+        "200":
+          description: 本机账号与受保护文件的保存状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StoredSourceKeyPage" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/{source_id}/keys/message:
+    put:
+      operationId: saveManualMessageKey
+      parameters: [{ $ref: "#/components/parameters/SourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ManualMessageKey" }
+      responses:
+        "204": { description: 消息密钥已验证并由系统保护保存 }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/{source_id}/keys/image:
+    put:
+      operationId: saveManualImageKey
+      parameters: [{ $ref: "#/components/parameters/SourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ManualImageKey" }
+      responses:
+        "204": { description: 图片密钥已验证并由系统保护保存 }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/{source_id}/keys/display:
+    post:
+      operationId: displaySourceKey
+      parameters:
+        - { $ref: "#/components/parameters/SourceId" }
+        - { in: header, name: X-Liaoji-Key-Window, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties: { kind: { type: string, enum: [message, image] } }
+      responses:
+        "200":
+          description: 经本次系统认证、仅当前桌面窗口可解密的密文
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeyDisplayEnvelope" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/sources/{source_id}/key-acquisition:
     post:
       operationId: acquireSourceKey
@@ -3841,6 +4022,44 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/SourceSummary" }
+    StoredSourceKeyPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/StoredSourceKeySummary" }
+    StoredSourceKeySummary:
+      type: object
+      additionalProperties: false
+      required: [id, display_name, client_version, has_key, has_image_key]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        client_version: { type: [string, "null"] }
+        has_key: { type: boolean, description: 本机已保存消息密钥 }
+        has_image_key: { type: boolean }
+    ManualMessageKey:
+      type: object
+      additionalProperties: false
+      required: [message_key]
+      properties:
+        message_key: { type: string, format: password, minLength: 1, maxLength: 128, writeOnly: true }
+    ManualImageKey:
+      type: object
+      additionalProperties: false
+      required: [aes, xor]
+      properties:
+        aes: { type: string, format: password, minLength: 1, maxLength: 64, writeOnly: true }
+        xor: { type: string, format: password, minLength: 1, maxLength: 8, writeOnly: true }
+    KeyDisplayEnvelope:
+      type: object
+      additionalProperties: false
+      required: [nonce, ciphertext]
+      properties:
+        nonce: { type: string, format: byte }
+        ciphertext: { type: string, format: byte }
     KeyAcquisitionRequest:
       type: object
       additionalProperties: false
@@ -4777,7 +4996,7 @@ components:
          password-login, totp, browser-session, device-revocation,
          presigned-url, object-storage-credentials, remote-backup,
          share, local-shares, remote-shares, wechat-cleanup, backup-management, pairing-code,
-         agent-access]
+         agent-access, remote-semantic-search, semantic-management]
       description: >-
         能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。
         归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里，
@@ -6856,3 +7075,196 @@ components:
       required: [error]
       properties:
         error: { $ref: "#/components/schemas/PublicError" }
+    SemanticProviderMode:
+      type: string
+      enum: [disabled, builtin_onnx, openai_compatible_api]
+    SemanticConfig:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - provider
+        - credentials_readable
+        - has_api_key
+        - api_base_url
+        - api_model
+        - api_key_hint
+        - api_timeout_seconds
+        - api_max_concurrency
+        - model_mirror_url
+        - min_score_threshold
+        - active_vector_space_id
+        - updated_at
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/SemanticProviderMode" }
+        credentials_readable: { type: boolean }
+        has_api_key: { type: boolean }
+        api_base_url: { type: [string, "null"] }
+        api_model: { type: [string, "null"] }
+        api_key_hint: { type: [string, "null"] }
+        api_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+        api_max_concurrency: { type: integer, minimum: 1, maximum: 16 }
+        model_mirror_url: { type: [string, "null"] }
+        min_score_threshold: { type: number, minimum: 0, maximum: 1 }
+        active_vector_space_id: { type: [string, "null"] }
+        updated_at: { type: [integer, "null"], minimum: 1 }
+    SemanticConfigUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, provider]
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/SemanticProviderMode" }
+        api_base_url: { type: [string, "null"], maxLength: 512 }
+        api_model: { type: [string, "null"], maxLength: 256 }
+        api_key: { type: [string, "null"], maxLength: 512, writeOnly: true }
+        api_timeout_seconds: { type: integer, minimum: 1, maximum: 120, default: 30 }
+        api_max_concurrency: { type: integer, minimum: 1, maximum: 16, default: 2 }
+        model_mirror_url: { type: [string, "null"], maxLength: 512 }
+        min_score_threshold: { type: number, minimum: 0, maximum: 1 }
+        confirm_rebuild_on_mismatch: { type: boolean, default: false }
+    SemanticConfigVerification:
+      type: object
+      additionalProperties: false
+      required:
+        - reachable
+        - space_compatible
+        - target_vector_space_id
+        - target_dim
+        - current_vector_space_id
+        - current_dim
+        - canary_cosine
+        - requires_rebuild
+        - failure_code
+      properties:
+        reachable: { type: boolean }
+        space_compatible: { type: boolean }
+        target_vector_space_id: { type: [string, "null"] }
+        target_dim: { type: [integer, "null"], minimum: 1 }
+        current_vector_space_id: { type: [string, "null"] }
+        current_dim: { type: [integer, "null"], minimum: 1 }
+        canary_cosine: { type: [number, "null"], minimum: -1, maximum: 1 }
+        requires_rebuild: { type: boolean }
+        failure_code: { type: [string, "null"] }
+    SemanticStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - provider
+        - state
+        - model_downloaded
+        - download_progress_bytes
+        - download_total_bytes
+        - indexed_chunks
+        - estimated_total_chunks
+        - indexed_ratio
+        - covered_until
+        - vector_space_id
+        - model_loaded
+        - paused
+        - last_error_code
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/SemanticProviderMode" }
+        state:
+          type: string
+          enum: [disabled, model_downloading, building, ready, space_mismatch, degraded]
+        model_downloaded: { type: boolean }
+        download_progress_bytes: { type: [integer, "null"], minimum: 0 }
+        download_total_bytes: { type: [integer, "null"], minimum: 0 }
+        indexed_chunks: { type: integer, minimum: 0 }
+        estimated_total_chunks: { type: [integer, "null"], minimum: 0 }
+        indexed_ratio: { type: number, minimum: 0, maximum: 1 }
+        covered_until: { type: [integer, "null"], minimum: 0 }
+        vector_space_id: { type: [string, "null"] }
+        model_loaded: { type: boolean }
+        paused: { type: boolean }
+        last_error_code: { type: [string, "null"] }
+    SemanticRebuildRequest:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: boolean, const: true }
+        action: { type: string, enum: [rebuild, pause, resume], default: rebuild }
+    SemanticMatchedSubstring:
+      type: object
+      additionalProperties: false
+      required: [start, end]
+      properties:
+        start: { type: integer, minimum: 0 }
+        end: { type: integer, minimum: 1 }
+    SemanticPreviewMessage:
+      type: object
+      additionalProperties: false
+      required: [record_key, sender_display_name, created_at, text, is_core, matched_substrings]
+      properties:
+        record_key: { type: string, minLength: 1 }
+        sender_display_name: { type: [string, "null"] }
+        created_at: { type: integer, minimum: 0 }
+        text: { type: string }
+        is_core: { type: boolean }
+        matched_substrings:
+          type: array
+          items: { $ref: "#/components/schemas/SemanticMatchedSubstring" }
+    SemanticAnchorMessageRange:
+      type: object
+      additionalProperties: false
+      required: [start_record_key, end_record_key, message_count]
+      properties:
+        start_record_key: { type: string, minLength: 1 }
+        end_record_key: { type: string, minLength: 1 }
+        message_count: { type: integer, minimum: 1 }
+    SemanticSearchHit:
+      type: object
+      additionalProperties: false
+      required:
+        - chunk_id
+        - conversation_id
+        - source_account_id
+        - start_created_at
+        - end_created_at
+        - anchor_record_key
+        - anchor_message_range
+        - snippet
+        - core_text
+        - preview_messages
+        - score
+        - relevance_tier
+        - matched_substrings
+      properties:
+        chunk_id: { type: string, minLength: 1 }
+        conversation_id: { type: string, minLength: 1 }
+        source_account_id: { type: [string, "null"] }
+        start_created_at: { type: integer, minimum: 0 }
+        end_created_at: { type: integer, minimum: 0 }
+        anchor_record_key: { type: string, minLength: 1 }
+        anchor_message_range: { $ref: "#/components/schemas/SemanticAnchorMessageRange" }
+        snippet: { type: string }
+        core_text: { type: string }
+        preview_messages:
+          type: array
+          items: { $ref: "#/components/schemas/SemanticPreviewMessage" }
+        score: { type: number, minimum: -1, maximum: 1 }
+        relevance_tier: { type: string, enum: [high, medium, low] }
+        matched_substrings:
+          type: array
+          items: { $ref: "#/components/schemas/SemanticMatchedSubstring" }
+    SemanticSearchPage:
+      type: object
+      additionalProperties: false
+      required: [items, semantic_status, indexed_ratio, covered_until, elapsed_ms]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SemanticSearchHit" }
+        semantic_status:
+          type: string
+          enum: [disabled, model_downloading, building, ready, degraded]
+        indexed_ratio: { type: number, minimum: 0, maximum: 1 }
+        covered_until: { type: [integer, "null"], minimum: 0 }
+        elapsed_ms: { type: integer, minimum: 0 }
+        vector_space_id: { type: [string, "null"] }
+        error_code: { type: [string, "null"] }

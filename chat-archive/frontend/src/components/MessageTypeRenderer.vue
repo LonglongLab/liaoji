@@ -50,6 +50,8 @@ const props = withDefaults(defineProps<{
   message: RenderMessage;
   replyPreview: ReplyPreview | null;
   highlighted: boolean;
+  /** 语义检索跳转后的瞬态区间软标注。 */
+  semanticRange?: boolean;
   /** 从搜索命中跳入该消息时的瞬态高亮关键词，仅应用于被定位的那一条消息。 */
   highlightQuery?: string | undefined;
   loadAttachment: MediaLoader | undefined;
@@ -127,6 +129,7 @@ const props = withDefaults(defineProps<{
   selected: false,
   selectable: true,
   eagerMedia: false,
+  semanticRange: false,
 });
 
 const emit = defineEmits<{
@@ -966,7 +969,11 @@ onBeforeUnmount(() => {
   <article
     v-if="isSystemMessage"
     class="msg-system-row"
-    :class="{ 'is-highlighted': highlighted, 'is-selecting': selectionActive }"
+    :class="{
+      'is-highlighted': highlighted,
+      'is-semantic-range': semanticRange,
+      'is-selecting': selectionActive,
+    }"
     :data-message-id="message.id"
   >
     <!-- 多选态下系统提示也占一个圆勾的位置，但它是**不可选**的：撤回、入群退群
@@ -998,6 +1005,7 @@ onBeforeUnmount(() => {
       'is-self': message.is_self === true,
       'is-unattributed': message.is_self === null,
       'is-highlighted': highlighted,
+      'is-semantic-range': semanticRange,
       'is-selecting': selectionActive,
       'is-picked': selected,
     }"

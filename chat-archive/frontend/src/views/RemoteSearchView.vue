@@ -4,7 +4,11 @@ import { Info } from "@lucide/vue";
 import { computed, provide, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
-import type { RemoteConversationSummary, SearchHit } from "@/api/archiveApi";
+import type {
+  RemoteConversationSummary,
+  SearchHit,
+  SemanticSearchHit,
+} from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import { workspaceKey } from "@/lib/workspaceContext";
 import { errorMessage } from "@/utils/errors";
@@ -15,6 +19,7 @@ import SearchFilterBar from "@/components/SearchFilterBar.vue";
 import SearchFilterSheet from "@/components/SearchFilterSheet.vue";
 import SearchResultPanel from "@/components/SearchResultPanel.vue";
 import SearchScopeRail from "@/components/SearchScopeRail.vue";
+import SemanticResultSection from "@/components/SemanticResultSection.vue";
 import {
   formatElapsed,
   useRemoteAccountScope,
@@ -32,6 +37,14 @@ import { useHistoryLayer } from "@/composables/useHistoryLayer";
 import { useRemoteAvatars } from "@/composables/useRemoteAvatars";
 import { useRemoteOriginalPresence } from "@/composables/useRemoteOriginalPresence";
 import { useSearchFilterControls } from "@/composables/useSearchFilterControls";
+import {
+  useSemanticAnchorJump,
+  useSemanticSearch,
+} from "@/composables/useSemanticSearch";
+import {
+  semanticAnchorMeta,
+  withSemanticHydrationHits,
+} from "@/lib/semanticSearchMerge";
 import { capabilityState } from "@/lib/capabilities";
 import { conversationDirectoryEntry } from "@/lib/conversationDirectory";
 import { sharedAvatarStoreVia } from "@/lib/remoteAvatarStore";
@@ -105,6 +118,16 @@ if (pendingReturn !== null) {
 }
 
 const capabilityStore = useCapabilityStore();
+const semanticEnabled = computed(
+  () =>
+    configured.value &&
+    capabilityStore.deployment === "remote" &&
+    capabilityState(
+      capabilityStore.deployment,
+      capabilityStore.states,
+      "remote-semantic-search",
+    ) === "available",
+);
 const attachmentsAvailable = computed(
   () =>
     capabilityState(capabilityStore.deployment, capabilityStore.states, "attachment-view") ===
@@ -278,6 +301,30 @@ const hits = computed<SearchHit[]>(() =>
 const totalCount = computed(() => pages.value[0]?.page.total_count ?? null);
 // 归档和账号发现尚未完成时，查询被就绪守卫禁用；禁用不等于查询返回了空页。
 const searchLoading = computed(() => !scopeEnabled.value || searchQuery.isLoading.value);
+const literalFetching = computed(
+  () => !scopeEnabled.value || searchQuery.isLoading.value || searchQuery.isFetching.value,
+);
+const semantic = useSemanticSearch({
+  api,
+  enabled: computed(() => semanticEnabled.value && accountScope.settled.value &&
+    filters.value.types.length === 0 && filters.value.senderIds.length === 0),
+  query: queryInput,
+  sourceAccountId: accountScope.selectedAccountId,
+  conversationIds: computed(() => filters.value.conversationIds),
+  dateFrom: computed(() => null),
+  dateTo: computed(() => null),
+  literalHits: hits,
+  literalLoading: literalFetching,
+});
+const anchorJump = useSemanticAnchorJump();
+watch([queryInput, filters], () => anchorJump.cancelJump(), { deep: true });
+const anchorMeta = computed(() =>
+  semanticAnchorMeta(
+    semantic.uiState.value,
+    semantic.dualHitKeys.value.size,
+    semantic.supplementHits.value.length,
+  ),
+);
 // 回填还没追平时如实说，而不是假装完整。
 const indexStatus = computed(() => pages.value[0]?.page.index_status ?? "ready");
 
@@ -301,9 +348,13 @@ const errorText = computed(() =>
  * 这一端的代价最刺眼：真机 614 个会话要翻满七页，每页都是一次跨境往返；
  * 而命中落在的会话通常不到十个。`namesQuery` 的第一页保留——筛选 chip 的文案要它。
  */
+const hydrationHits = computed<readonly SearchHit[]>(() =>
+  withSemanticHydrationHits(hits.value, semantic.supplementHits.value),
+);
+
 useConversationNameHydration({
   names: conversationNames,
-  hits,
+  hits: hydrationHits,
   scope: computed(() => {
     const archive = archiveId.value;
     if (archive === null || archive === "") return null;
@@ -336,6 +387,7 @@ watch(accountScope.selectedAccountId, () => {
 
 const openHit = (hit: SearchHit): void => {
   if (hit.conversation_id === "") return;
+  remoteUi.setSemanticAnchorRange(null);
   remoteUi.rememberSearchReturn({
     q: queryInput.value,
     filters: filters.value,
@@ -348,6 +400,33 @@ const openHit = (hit: SearchHit): void => {
     conversation: hit.conversation_id,
     layer: "context",
     message: hit.message_id,
+  };
+  const account = accountScope.selectedAccountId.value;
+  if (account !== null) query.account = account;
+  void router.push({ name: "remote-conversations", query });
+};
+
+const openSemanticHit = (hit: SemanticSearchHit): void => {
+  if (hit.conversation_id === "" || hit.anchor_record_key === "") return;
+  remoteUi.rememberSearchReturn({
+    q: queryInput.value,
+    filters: filters.value,
+    conversationId: hit.conversation_id,
+    messageId: hit.anchor_record_key,
+    semantic: true,
+  });
+  remoteUi.setSemanticAnchorRange({
+    conversationId: hit.conversation_id,
+    messageId: hit.anchor_record_key,
+    startKey: hit.anchor_message_range.start_record_key,
+    endKey: hit.anchor_message_range.end_record_key,
+    startCreatedAt: hit.start_created_at,
+    endCreatedAt: hit.end_created_at,
+  });
+  const query: Record<string, string> = {
+    conversation: hit.conversation_id,
+    layer: "context",
+    message: hit.anchor_record_key,
   };
   const account = accountScope.selectedAccountId.value;
   if (account !== null) query.account = account;
@@ -446,14 +525,43 @@ const openHit = (hit: SearchHit): void => {
         :load-attachment="loadAttachment"
         :load-thumbnail="loadThumbnail"
         :elapsed-text="elapsedText"
+        :dual-hit-ids="semantic.dualHitKeys.value"
+        :pause-auto-pagination="anchorJump.pauseAutoPagination.value"
+        :suppress-empty-hint="semantic.uiState.value === 'literal_zero'"
         :active-media-id="mediaLayer.value"
         @open-media-layer="mediaLayer.open"
         @close-media-layer="mediaLayer.close"
         @update:query="queryInput = $event"
+        @submit-query="semantic.triggerNow()"
         @open="openHit"
         @load-more="searchQuery.fetchNextPage()"
         @retry="searchQuery.refetch()"
       >
+        <template #semantic-anchor="{ scrollContainer }">
+          <div
+            v-if="anchorMeta.visible"
+            class="semantic-anchor-bar"
+          >
+            <button
+              v-if="anchorMeta.interactive"
+              type="button"
+              class="semantic-anchor-pill"
+              data-testid="semantic-anchor-pill"
+              aria-label="跳转到语义补充结果"
+              @click="anchorJump.jumpToSection(scrollContainer)"
+            >
+              <span>{{ anchorMeta.text }}</span>
+            </button>
+            <div
+              v-else
+              role="status"
+              class="semantic-anchor-pill is-static"
+              data-testid="semantic-anchor-pill"
+            >
+              <span>{{ anchorMeta.text }}</span>
+            </div>
+          </div>
+        </template>
         <template #filters>
           <SearchFilterBar
             :filters="filters"
@@ -540,6 +648,20 @@ const openHit = (hit: SearchHit): void => {
               搜索只在左上角当前选中账号的记录里进行。
             </p>
           </section>
+        </template>
+        <template #semantic-section>
+          <SemanticResultSection
+            :ui-state="semantic.uiState.value"
+            :query="queryInput.trim()"
+            :supplement-hits="semantic.supplementHits.value"
+            :conversation-names="conversationNameMap"
+            :indexed-ratio="semantic.indexedRatio.value"
+            :covered-until="semantic.coveredUntil.value"
+            :elapsed-ms="semantic.elapsedMs.value"
+            :error-message="semantic.errorMessage.value"
+            @open-hit="openSemanticHit"
+            @retry="semantic.retry()"
+          />
         </template>
       </SearchResultPanel>
 

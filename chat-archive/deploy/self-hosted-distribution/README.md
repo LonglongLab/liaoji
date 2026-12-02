@@ -51,3 +51,13 @@ curl --fail --proto '=https' --tlsv1.2 --location --max-redirs 0 https://dl.liao
 不覆盖现有 Docker daemon、防火墙、其他服务或共享标签；Docker context 必须为当前服务器 Unix socket。
 公网证书由官方 Caddy 在用户主机申请，不进镜像；自带证书/已有反代可显式 --compose-override，仍验证 HTTPS。
 合成 CA/S3 验收不能替代真实 DNS/ACME、云 provider 权限与灾备恢复。
+
+## 使用自己的 GPU 进行向量推理
+
+服务端源码包含独立的 `gpu_embedding_helper.py`。部署包中的安装入口也能输出同一版本的脚本。
+
+```sh
+sh ./install.sh --print-gpu-helper > gpu_embedding_helper.py
+```
+
+将脚本放到 GPU 主机，安装 PyTorch 和 Transformers 后运行 `python gpu_embedding_helper.py --help` 查看监听地址和访问令牌选项。在远程设置页填写该服务的基础地址和模型。开启后，文本片段和检索词会发送给这个服务。

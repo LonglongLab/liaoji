@@ -31,6 +31,7 @@ const props = defineProps<{
   query?: string;
   /** 给了就在副行印「发送人 ｜ 会话」；不给（会话内查找）只印发送人。 */
   conversationName?: string | undefined;
+  dualSemanticHit?: boolean | undefined;
   loadAttachment?: ((attachmentId: string) => Promise<Blob>) | undefined;
   loadThumbnail?: ((attachmentId: string) => Promise<Blob>) | undefined;
 }>();
@@ -173,6 +174,12 @@ const statusWord = computed(() =>
         <time>{{ formatSearchHitTime(hit.created_at) }}</time>
       </span>
       <small v-if="sizeText !== null">{{ sizeText }}</small>
+      <span
+        v-if="dualSemanticHit === true"
+        class="semantic-dual-badge"
+        data-testid="semantic-dual-hit-badge"
+        aria-label="字面与语义同时命中"
+      >字面+语义</span>
     </span>
   </button>
 </template>

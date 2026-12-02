@@ -276,6 +276,16 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
   "backup-management": headless("backup-management", "远程归档定期备份", REMOTE_ONLY),
   "pairing-code": headless("pairing-code", "设备列表与撤销", BOTH_ENDS),
   "remote-backup": headless("remote-backup", "远程归档定期备份", BOTH_ENDS),
+  "remote-semantic-search": headless(
+    "remote-semantic-search",
+    "远程语义检索与索引（self_hosted_sqlite，PSU-2.292）",
+    REMOTE_ONLY,
+  ),
+  "semantic-management": headless(
+    "semantic-management",
+    "远程语义检索配置管理（self_hosted_sqlite，PSU-2.292）",
+    REMOTE_ONLY,
+  ),
 
   // ——— 在线分享（PSU-2.182）———
   // 分享页挂在远端（本机只听回环，别人打不开），发起与管理两端都有。

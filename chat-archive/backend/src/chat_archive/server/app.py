@@ -66,6 +66,7 @@ from chat_archive.server.health_capabilities import HealthUploadModes
 from chat_archive.server.http import (
     RemoteServerError,
     apply_security_headers,
+    protect_access_logs,
     remote_error_response,
 )
 from chat_archive.server.object_storage_config import (
@@ -88,6 +89,7 @@ from chat_archive.server.routes import (
     record_model_version_of,
     schema_version_of,
 )
+from chat_archive.server.semantic_worker import SemanticService
 from chat_archive.server.share_service import ArchiveContentCopier, ShareService
 from chat_archive.server.shares import SqliteShareStore
 from chat_archive.server.webauthn_service import WebAuthnConfig, WebAuthnService
@@ -160,7 +162,9 @@ def create_server_app(
     trusted_proxies: tuple[IPNetwork, ...] | None = None,
     allowed_storage_hosts: tuple[StorageHostAllowEntry, ...] = (),
     verify_storage_destination: Callable[[str], None] | None = None,
+    semantic_service: SemanticService | None = None,
 ) -> FastAPI:
+    protect_access_logs()
     health_modes = HealthUploadModes(
         object_store, record_claim=isinstance(metadata_store, RecordRefsReadableStore)
     )
@@ -196,6 +200,9 @@ def create_server_app(
         resolved_backend_type = (
             "self_hosted_postgresql" if "postgres" in adapter_name else "self_hosted_sqlite"
         )
+    active_semantic = (
+        semantic_service if resolved_backend_type == "self_hosted_sqlite" else None
+    )
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -720,6 +727,11 @@ def create_server_app(
 
     register_sync_routes(app, auth_store, metadata_store)
 
+    if active_semantic is not None:
+        from chat_archive.server.semantic_routes import register_semantic_routes
+
+        register_semantic_routes(app, auth_store, active_semantic)
+
     from chat_archive.server.blob_routes import AttachmentPresigner, register_blob_routes
 
     presigner = AttachmentPresigner(
@@ -860,6 +872,8 @@ def create_server_app(
             pairing_management=isinstance(auth_store, BrowserPairingStore),
             agent_access=("available" if agent_access_ready else "not_configured")
             if agent_access is not None else None,
+            semantic_service=active_semantic,
+            management=management,
         )
 
         from chat_archive.spa import register_spa_routes

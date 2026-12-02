@@ -64,6 +64,9 @@ SNAPSHOT_DATABASES: tuple[str, ...] = (
     # MCP / Agent 访问策略库（PSU-2.288）：纳入统一备份，恢复时保留持久授权策略与
     # 服务配置，同时自动清除临时 OAuth 请求与活跃会话令牌，防止恢复复活已吊销令牌。
     "agent-access.sqlite",
+    # 语义检索配置库（PSU-2.292）：保留启用状态、外部 API 端点与模型参数（语义向量
+    # 库 semantic.sqlite 与主密钥 semantic-master.key 故意不进备份）。
+    "semantic-config.sqlite",
 )
 
 # 少了这几个的备份不值得存：没有 metadata 就没有消息，没有 blob-state 就

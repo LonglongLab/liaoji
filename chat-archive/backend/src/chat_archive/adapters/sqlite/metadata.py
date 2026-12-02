@@ -607,6 +607,10 @@ class SQLiteMetadataStore:
         # 账号归并把索引写留给了 worker（PSU-2.101）；运行时把 worker 的 `poke`
         # 挂在这里，归并一结束就叫它起来，而不是等它睡完一个空闲周期。
         self.on_search_rehome_pending: Callable[[], None] | None = None
+        self.on_semantic_dirty: Callable[
+            [str, Sequence[tuple[str | None, str, int]]], None
+        ] | None = None
+        self.on_semantic_merge_pending: Callable[[str], None] | None = None
         # Per-archive marker for an import in progress: it both suppresses the
         # empty-target check between chunks and carries the row counts the
         # finalize self-check compares against what actually landed.
@@ -768,6 +772,7 @@ class SQLiteMetadataStore:
             and {"avatar_blob_id", "account_key"}.issubset(_cols("archive_accounts"))
             and "last_message_type" in _cols("archive_conversation_state")
             and bool(_cols("forward_media_publications"))
+            and "semantic_change_sequence" in _cols("archive_transcripts")
         )
 
     def _initialize(self) -> int:
@@ -778,6 +783,7 @@ class SQLiteMetadataStore:
             connect=lambda: self._connect(wal=True),
             baseline_fn=self._apply_baseline_schema,
             schema_intact=self._schema_intact,
+            migrations=((2, self._install_transcript_change_sequence),),
         )
 
     def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
@@ -1114,6 +1120,35 @@ class SQLiteMetadataStore:
         if self._migrate_account_dimension(connection):
             connection.execute("DROP TABLE IF EXISTS archive_conversation_state")
         self._migrate_conversation_state(connection)
+        self._install_transcript_change_sequence(connection)
+
+    @staticmethod
+    def _install_transcript_change_sequence(connection: sqlite3.Connection) -> None:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(archive_transcripts)")}
+        if "semantic_change_sequence" not in columns:
+            connection.execute(
+                "ALTER TABLE archive_transcripts ADD COLUMN semantic_change_sequence INTEGER NOT NULL DEFAULT 0"
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS ix_transcript_change_sequence "
+            "ON archive_transcripts(archive_id, semantic_change_sequence)"
+        )
+        # Existing rows are covered by the initial scan. Assign subsequent changes a
+        # server-local order in the same transaction as the accepted transcript.
+        bump = """
+            UPDATE archive_transcripts SET semantic_change_sequence = (
+                SELECT MAX(semantic_change_sequence) + 1 FROM archive_transcripts
+                WHERE archive_id = NEW.archive_id
+            ) WHERE archive_id = NEW.archive_id AND record_key = NEW.record_key;
+        """
+        connection.execute(
+            "CREATE TRIGGER IF NOT EXISTS transcript_sequence_insert AFTER INSERT "
+            "ON archive_transcripts BEGIN " + bump + " END"
+        )
+        connection.execute(
+            "CREATE TRIGGER IF NOT EXISTS transcript_sequence_update AFTER UPDATE OF text "
+            "ON archive_transcripts WHEN OLD.text IS NOT NEW.text BEGIN " + bump + " END"
+        )
 
     @staticmethod
     def _migrate_conversation_state(connection: sqlite3.Connection) -> None:
@@ -2031,6 +2066,23 @@ class SQLiteMetadataStore:
             _logger.exception(
                 "search index write failed after commit; the backfill will catch up"
             )
+        if plan.changed and self.on_semantic_dirty is not None:
+            try:
+                self.on_semantic_dirty(
+                    batch.archive_id,
+                    tuple(
+                        (
+                            placement[item.record.record_key].source_account_id,
+                            placement[item.record.record_key].conversation_id,
+                            item.record.created_at,
+                        )
+                        for item in plan.changed
+                    ),
+                )
+            except Exception:
+                _logger.exception(
+                    "semantic dirty hook failed after commit; the backfill will catch up"
+                )
         return BatchReceipt(
             client_batch_id=batch.client_batch_id,
             server_sequence_start=sequence_start,
@@ -4187,6 +4239,12 @@ class SQLiteMetadataStore:
         listener = self.on_search_rehome_pending
         if listener is not None:
             listener()
+        semantic_merge_listener = self.on_semantic_merge_pending
+        if semantic_merge_listener is not None:
+            try:
+                semantic_merge_listener(archive_id)
+            except Exception:
+                _logger.exception("semantic merge notification failed after account merge")
         return primary
 
     # ------------------------------------------------- 会话归并（PSU-2.86 B）
@@ -4501,6 +4559,30 @@ class SQLiteMetadataStore:
         # 写锁已经放了。索引写的是另一个 sqlite 文件（PSU-2.101）；写不成就留着
         # 账本、报 contended，下一趟 `_replay_rehome_ledger` 按记录表现状重写。
         indexed = self._index_moved_rows(archive_id, rows)
+        if rows and self.on_semantic_dirty is not None:
+            try:
+                self.on_semantic_dirty(
+                    archive_id,
+                    tuple(
+                        (
+                            None
+                            if row["source_account_id"] is None
+                            else str(row["source_account_id"]),
+                            str(row["conversation_id"]),
+                            int(row["created_at"]),
+                        )
+                        for row in rows
+                    ),
+                )
+            except Exception:
+                _logger.exception("semantic dirty hook failed after conversation merge step")
+        if rows and self.on_semantic_merge_pending is not None:
+            try:
+                self.on_semantic_merge_pending(archive_id)
+            except Exception:
+                _logger.exception(
+                    "semantic merge notification failed after conversation merge step"
+                )
         return ConversationMergeStep(
             moved_rows=len(rows),
             settled_pairs=0 if stuck else (1 if settled else 0),
@@ -4692,6 +4774,7 @@ class SQLiteMetadataStore:
         把存量扫描拨回开头，后台回填会把它补上。
         """
         try:
+            semantic_scopes: list[tuple[str | None, str, int]] = []
             with closing(self._connect()) as connection:
                 current: list[tuple[str, str]] = []
                 keys = sorted(set(record_keys))
@@ -4708,7 +4791,32 @@ class SQLiteMetadataStore:
                             (archive_id, *batch),
                         )
                     )
+                    if self.on_semantic_dirty is not None:
+                        semantic_scopes.extend(
+                            (
+                                None
+                                if row["source_account_id"] is None
+                                else str(row["source_account_id"]),
+                                str(row["conversation_id"]),
+                                int(row["created_at"]),
+                            )
+                            for row in connection.execute(
+                                f"""
+                                SELECT source_account_id, conversation_id, created_at
+                                FROM archive_records
+                                WHERE archive_id = ? AND record_key IN ({placeholders})
+                                """,
+                                (archive_id, *batch),
+                            )
+                        )
             self._search.refresh_transcripts(archive_id, current)
+            if semantic_scopes and self.on_semantic_dirty is not None:
+                try:
+                    self.on_semantic_dirty(archive_id, semantic_scopes)
+                except Exception:
+                    _logger.exception(
+                        "semantic dirty hook failed after transcript publish"
+                    )
         except sqlite3.OperationalError as error:
             text = str(error)
             if "locked" not in text and "busy" not in text:

@@ -2,10 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 
 from fastapi import Response
 from fastapi.responses import JSONResponse
+
+
+class _AccessPathFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        # Uvicorn HTTP/1.1 and httptools both use (client, method, target, version, status).
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].partition("?")[0], *args[3:])
+        return True
+
+
+_ACCESS_PATH_FILTER = _AccessPathFilter()
+
+
+def protect_access_logs() -> None:
+    logging.getLogger("uvicorn.access").addFilter(_ACCESS_PATH_FILTER)
+
 
 REMOTE_ERROR_STATUS: dict[str, int] = {
     "UNAUTHORIZED": 401,
@@ -44,6 +62,12 @@ REMOTE_ERROR_STATUS: dict[str, int] = {
     "SHARE_UPLOAD_MISMATCH": 400,
     "SHARE_STORAGE_FAILED": 503,
     "SHARE_DELETE_FAILED": 503,
+    # 远程语义检索与私有 /embeddings 服务（PSU-2.292，仅自托管 SQLite）。
+    "SEMANTIC_DISABLED": 409,
+    "SEMANTIC_UNAVAILABLE": 503,
+    "SEMANTIC_BUSY": 429,
+    "SEMANTIC_SPACE_MISMATCH": 409,
+    "SEMANTIC_CONFIG_INVALID": 400,
 }
 
 SECURITY_HEADERS: dict[str, str] = {

@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from chat_archive.agent_access.policy import Grant
-from chat_archive.agent_access.tools import Document, QueryTools, ToolError
+from chat_archive.agent_access.tools import Document, QueryTools, ToolError, server_info
 
 _OBJECT = TypeAdapter(dict[str, object])
 _VERSIONS = ("2025-11-25", "2025-06-18")
@@ -131,15 +131,30 @@ def register_transport(
                 return _error(-32602, "Invalid protocol version", request_id)
             result = {
                 "protocolVersion": proposed if proposed in _VERSIONS else _VERSIONS[0],
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "liaoji", "version": "1.0.0"},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
+                "serverInfo": server_info(),
+                "instructions": tools.instructions(),
             }
         elif method == "ping":
             result = {}
+        elif method == "prompts/list":
+            result = {"prompts": tools.available_prompts()}
+        elif method == "prompts/get":
+            name = parameters.get("name")
+            if not isinstance(name, str):
+                return _error(-32602, "Invalid prompt name", request_id)
+            raw_arguments: object = parameters["arguments"] if "arguments" in parameters else {}
+            try:
+                result = tools.render_prompt(name, raw_arguments)
+            except ValueError as exc:
+                return _error(-32602, str(exc), request_id)
         elif method == "tools/list":
             result = {"tools": [
                 {
-                    "name": name, "description": tool.description,
+                    "name": name, "title": tool.title, "description": tool.description,
                     "inputSchema": tool.arguments.model_json_schema(),
                     "outputSchema": {
                         "type": "object", "required": ["source"],

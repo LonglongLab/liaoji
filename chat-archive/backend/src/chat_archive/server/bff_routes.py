@@ -41,12 +41,15 @@ from chat_archive.server.backup_config import (
     backup_status_document,
 )
 from chat_archive.server.backup_routes import RECENT_RUN_LIMIT
+from chat_archive.server.browser_management import BrowserManagement
 from chat_archive.server.browser_routes import BrowserGate
 from chat_archive.server.inprocess_archive import (
     InProcessRemoteArchiveTransport,
     PresignAttachment,
     SessionCredentialStore,
 )
+from chat_archive.server.semantic_routes import register_bff_semantic_routes
+from chat_archive.server.semantic_worker import SemanticService
 from chat_archive.server.share_service import ShareService
 from chat_archive.server.workspace import RemoteWorkspace
 from chat_archive.share_draft import MAX_OBJECT_BYTES, ShareDraftError
@@ -107,6 +110,8 @@ def register_bff_routes(
     storage_management: bool = False,
     pairing_management: bool = False,
     agent_access: Literal["available", "not_configured"] | None = None,
+    semantic_service: SemanticService | None = None,
+    management: BrowserManagement | None = None,
 ) -> None:
     def _archive_id() -> str:
         archives = auth_store.list_archives()
@@ -188,11 +193,33 @@ def register_bff_routes(
         if workspace is not None:
             claimed.extend({"id": item, "state": "available" if has_archive else "not_configured"}
                            for item in ("remote-stats", "remote-export"))
+        if semantic_service is not None:
+            claimed.append({"id": "semantic-management", "state": "available"})
+            claimed.append(
+                {
+                    "id": "remote-semantic-search",
+                    "state": (
+                        "available"
+                        if has_archive and semantic_service.is_enabled()
+                        else "not_configured"
+                    ),
+                }
+            )
         return {
             "deployment": "remote",
             "auth_state": "authenticated",
             "capabilities": claimed,
         }
+
+    if semantic_service is not None:
+        active_management = BrowserManagement(gate) if management is None else management
+        register_bff_semantic_routes(
+            app,
+            gate,
+            active_management,
+            auth_store,
+            semantic_service,
+        )
 
     if workspace is not None:
         from chat_archive.server.workspace_routes import register_workspace_routes

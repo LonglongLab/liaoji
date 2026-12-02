@@ -65,7 +65,11 @@ import {
   type RenderMessage,
 } from "@/lib/transcript";
 import { useCapabilityStore } from "@/stores/capabilities";
-import { useRemoteArchiveUiStore } from "@/stores/remoteArchiveUi";
+import {
+  useRemoteArchiveUiStore,
+  type SemanticAnchorRangeState,
+} from "@/stores/remoteArchiveUi";
+import { formatTimeOfDay } from "@/utils/time";
 
 // 这一棵树画的是远端的档案（PSU-2.99 批 C）。共用组件里少数几个词要按这个
 // 分叉——「仅缩略图」在这一端读作「未上传」，因为原图只是还没同步上来。
@@ -102,6 +106,8 @@ const archiveId = computed(() => statusQuery.data.value?.archive_id ?? null);
  * 以及镜像进哪个 store（裁定 D1）。跨页回程那一条这一端不传——远程搜索页走它
  * 自己的表单还原（`RemoteSearchFormState`）。
  */
+const activeSemanticRange = ref<SemanticAnchorRangeState | null>(null);
+const semanticOrigin = ref<{ conversationId: string; messageId: string } | null>(null);
 const workspace = useWorkspaceRoute({
   routeName: "remote-conversations",
   conversationExtras: () => {
@@ -124,13 +130,30 @@ const workspace = useWorkspaceRoute({
       sidebarFilter.write(value);
     },
   },
-  externalHighlightQuery: (conversationId, messageId) =>
-    remoteUi.searchReturn !== null &&
-    (remoteUi.searchReturn.conversationId === undefined ||
-      (remoteUi.searchReturn.conversationId === conversationId &&
-        remoteUi.searchReturn.messageId === messageId))
+  externalHighlightQuery: (conversationId, messageId) => {
+    if (
+      (semanticOrigin.value !== null &&
+        semanticOrigin.value.conversationId === conversationId &&
+        semanticOrigin.value.messageId === messageId) ||
+      (activeSemanticRange.value !== null &&
+        activeSemanticRange.value.conversationId === conversationId &&
+        activeSemanticRange.value.messageId === messageId) ||
+      (remoteUi.semanticAnchorRange !== null &&
+        remoteUi.semanticAnchorRange.conversationId === conversationId &&
+        remoteUi.semanticAnchorRange.messageId === messageId) ||
+      (remoteUi.searchReturn?.semantic === true &&
+        remoteUi.searchReturn.conversationId === conversationId &&
+        remoteUi.searchReturn.messageId === messageId)
+    ) {
+      return null;
+    }
+    return remoteUi.searchReturn !== null &&
+      (remoteUi.searchReturn.conversationId === undefined ||
+        (remoteUi.searchReturn.conversationId === conversationId &&
+          remoteUi.searchReturn.messageId === messageId))
       ? remoteUi.searchReturn.q
-      : null,
+      : null;
+  },
 });
 const {
   selectedId,
@@ -154,6 +177,51 @@ const {
   zoomLayer,
   overlayFor,
 } = workspace;
+
+watch(
+  [selectedId, routeLayer, routeMessageId],
+  ([conversationId, layer, messageId]) => {
+    if (layer !== "context" || conversationId === null || messageId === null) {
+      activeSemanticRange.value = null;
+      semanticOrigin.value = null;
+      return;
+    }
+    if (
+      semanticOrigin.value !== null &&
+      semanticOrigin.value.conversationId === conversationId &&
+      semanticOrigin.value.messageId === messageId
+    ) {
+      return;
+    }
+    const consumed = remoteUi.consumeSemanticAnchorRange(
+      conversationId,
+      messageId,
+    );
+    activeSemanticRange.value = consumed;
+    const fromSemanticReturn =
+      remoteUi.searchReturn?.semantic === true &&
+      remoteUi.searchReturn.conversationId === conversationId &&
+      remoteUi.searchReturn.messageId === messageId;
+    semanticOrigin.value =
+      consumed !== null || fromSemanticReturn
+        ? { conversationId, messageId }
+        : null;
+  },
+  { immediate: true },
+);
+const dismissSemanticRange = (): void => {
+  activeSemanticRange.value = null;
+};
+const exitContextWindow = (): void => {
+  activeSemanticRange.value = null;
+  semanticOrigin.value = null;
+  closeConversationLayer();
+};
+const semanticRangeTimeLabel = computed(() => {
+  const current = activeSemanticRange.value;
+  if (current === null) return "";
+  return `${formatTimeOfDay(current.startCreatedAt)}–${formatTimeOfDay(current.endCreatedAt)}`;
+});
 
 /**
  * 三块版式各自认领的那几格浮层（PSU-2.120）。
@@ -1034,6 +1102,21 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
           </AppAction>
         </div>
         <div
+          v-if="activeSemanticRange !== null"
+          class="semantic-anchor-banner"
+          role="status"
+          data-testid="semantic-anchor-banner"
+        >
+          <span>已定位到语义相关片段（{{ semanticRangeTimeLabel }}）· 瞬态区间标注</span>
+          <AppAction
+            type="button"
+            variant="secondary"
+            @click="dismissSemanticRange"
+          >
+            收起提示
+          </AppAction>
+        </div>
+        <div
           v-if="transcriptErrorText !== null && rows.length === 0"
           class="transcript-error remote-transcript-error"
           role="alert"
@@ -1065,7 +1148,12 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
           :window-has-newer="anchor.windowHasNewer.value"
           :window-fetching-newer="anchor.windowFetchingNewer.value"
           :highlighted-id="transcriptHighlightId"
-          :highlight-query="anchorHighlightQuery"
+          :anchor-range="
+            activeSemanticRange !== null
+              ? { startKey: activeSemanticRange.startKey, endKey: activeSemanticRange.endKey }
+              : null
+          "
+          :highlight-query="activeSemanticRange !== null || semanticOrigin !== null ? null : anchorHighlightQuery"
           :highlight-query-message-id="routeLayer === 'context' ? routeMessageId : null"
           :error-text="jumpError"
           :search-return-available="searchReturnAvailable"
@@ -1090,7 +1178,7 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
           @jump-latest="latestJump.jump"
           @load-more-window="loadOlderWindow"
           @load-more-window-newer="loadNewerWindow"
-          @exit-window="closeConversationLayer"
+          @exit-window="exitContextWindow"
           @return-to-search="returnToSearch"
           @jump-to-reply="openReplyContext"
           @open-record="openMergedForward"

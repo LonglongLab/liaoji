@@ -114,6 +114,11 @@ RESTORE_NOTES: tuple[str, ...] = (
     "AI authorization policies and grants are included in this backup; in-flight"
     " OAuth requests and live connection tokens are scrubbed on restore so"
     " revoked tokens cannot be resurrected (re-connect AI clients after restoring)",
+    "semantic.sqlite is not in this backup; semantic search stays degraded/building"
+    " after restore until SemanticBackfillWorker or an external /v1/embeddings relay"
+    " rebuilds the index",
+    "semantic-master.key is not in this backup; if an external embedding API key was"
+    " configured, re-enter it in semantic settings after restoring",
 )
 
 

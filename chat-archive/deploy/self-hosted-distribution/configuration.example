@@ -19,3 +19,5 @@ CHAT_ARCHIVE_ALLOWED_STORAGE_HOSTS=
 # Optional v2 encrypted backup key directory (ro-mounted to /etc/chat-archive/backup-keys) and container file path.
 CHAT_ARCHIVE_BACKUP_KEY_DIR=./backup-keys
 CHAT_ARCHIVE_BACKUP_ENCRYPTION_KEY_FILE=
+# Optional memory limit override for the API container (defaults to 1536m to accommodate optional built-in semantic ONNX inference).
+# CHAT_ARCHIVE_API_MEM_LIMIT=1536m

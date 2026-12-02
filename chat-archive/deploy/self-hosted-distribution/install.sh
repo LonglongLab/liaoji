@@ -3,6 +3,14 @@
 set -eu
 umask 077
 bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ "${1:-}" = "--print-gpu-helper" ]; then
+    gpu_helper='__LIAOJI_GPU_HELPER_BASE64__'
+    if [ "$gpu_helper" = '__LIAOJI_GPU_HELPER_BASE64__' ]; then
+        exec cat "$bundle_dir/gpu_embedding_helper.py"
+    fi
+    printf '%s' "$gpu_helper" | base64 -d
+    exit
+fi
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:amd64) ;;
     *) printf '%s\n' '此部署入口仅支持 Linux amd64；Windows 请使用桌面安装包。' >&2; exit 2 ;;

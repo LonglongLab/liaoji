@@ -118,6 +118,8 @@ const props = withDefaults(defineProps<{
   windowHasNewer?: boolean;
   windowFetchingNewer?: boolean;
   highlightedId: string | null;
+  /** 语义命中跳转后瞬态高亮的消息区间端点。 */
+  anchorRange?: { startKey: string; endKey: string } | null;
   /** 从搜索命中跳入上下文时高亮的关键词，仅用于目标锚点消息。 */
   highlightQuery?: string | null;
   /** 接收关键词高亮的消息 id；缺省时跟随 `highlightedId`。 */
@@ -176,6 +178,7 @@ const props = withDefaults(defineProps<{
   showSenderNames: null,
   windowHasNewer: false,
   windowFetchingNewer: false,
+  anchorRange: null,
   highlightQuery: null,
   highlightQueryMessageId: undefined,
   activeMediaId: null,
@@ -233,6 +236,45 @@ const windowScrollRef = ref<HTMLElement | null>(null);
 const readWindowScroll = (): HTMLElement | null => windowScrollRef.value;
 const windowRows = computed(() => buildTranscriptRows(props.windowItems ?? []));
 const renderedRows = computed(() => props.windowItems === null ? props.rows : windowRows.value);
+const anchorRangeIds = computed<ReadonlySet<string>>(() => {
+  const range = props.anchorRange;
+  if (range === null) return new Set<string>();
+  const list = renderedRows.value;
+  if (list.length === 0) return new Set<string>();
+  const startIdx = list.findIndex((row) => row.message.id === range.startKey);
+  const endIdx = list.findIndex((row) => row.message.id === range.endKey);
+  const ids = new Set<string>();
+  if (startIdx >= 0 && endIdx >= 0) {
+    const from = Math.min(startIdx, endIdx);
+    const to = Math.max(startIdx, endIdx);
+    for (let i = from; i <= to; i += 1) {
+      const id = list[i]?.message.id;
+      if (id !== undefined) ids.add(id);
+    }
+    return ids;
+  }
+  if (startIdx >= 0) {
+    for (let i = startIdx; i < list.length; i += 1) {
+      const id = list[i]?.message.id;
+      if (id !== undefined) ids.add(id);
+    }
+    return ids;
+  }
+  if (endIdx >= 0) {
+    for (let i = 0; i <= endIdx; i += 1) {
+      const id = list[i]?.message.id;
+      if (id !== undefined) ids.add(id);
+    }
+    return ids;
+  }
+  if (
+    props.highlightedId !== null &&
+    list.some((row) => row.message.id === props.highlightedId)
+  ) {
+    ids.add(props.highlightedId);
+  }
+  return ids;
+});
 
 const virtualizer = useVirtualizer(
   computed(() => ({
@@ -1899,6 +1941,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                 :message="row.message"
                 :reply-preview="replyPreviewFor(row.message.reply_to_id, messagesById)"
                 :highlighted="row.message.id === highlightedId"
+                :semantic-range="anchorRangeIds.has(row.message.id)"
                 :highlight-query="
                   row.message.id === (highlightQueryMessageId !== undefined ? highlightQueryMessageId : highlightedId)
                     ? (highlightQuery ?? undefined)
@@ -2046,6 +2089,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                 :message="row.message"
                 :reply-preview="replyPreviewFor(row.message.reply_to_id, messagesById)"
                 :highlighted="row.message.id === highlightedId"
+                :semantic-range="anchorRangeIds.has(row.message.id)"
                 :highlight-query="
                   row.message.id === (highlightQueryMessageId !== undefined ? highlightQueryMessageId : highlightedId)
                     ? (highlightQuery ?? undefined)

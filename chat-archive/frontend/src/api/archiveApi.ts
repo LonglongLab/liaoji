@@ -23,6 +23,8 @@ export type CapabilityState = Capability["state"];
 export type SourceProbe = components["schemas"]["SourceProbe"];
 export type SourcePage = components["schemas"]["SourcePage"];
 export type SourceSummary = components["schemas"]["SourceSummary"];
+export type StoredSourceKeySummary = components["schemas"]["StoredSourceKeySummary"];
+export type SourceKeyKind = "message" | "image";
 export type SourceConversationPage = components["schemas"]["SourceConversationPage"];
 export type SourceConversation = SourceConversationPage["items"][number];
 export type Job = components["schemas"]["Job"];
@@ -55,6 +57,18 @@ export type RemoteMessage = components["schemas"]["RemoteMessage"];
 export type RemoteMessagePage = components["schemas"]["RemoteMessagePage"];
 export type RemoteMessageWindow = components["schemas"]["RemoteMessageWindow"];
 export type RemoteSearchPage = components["schemas"]["RemoteSearchPage"];
+export type SemanticProviderMode = components["schemas"]["SemanticProviderMode"];
+export type SemanticConfig = components["schemas"]["SemanticConfig"];
+export type SemanticConfigUpdate = components["schemas"]["SemanticConfigUpdate"];
+export type SemanticConfigVerification = components["schemas"]["SemanticConfigVerification"];
+export type SemanticStatus = components["schemas"]["SemanticStatus"];
+export type SemanticRebuildRequest = components["schemas"]["SemanticRebuildRequest"];
+export type SemanticMatchedSubstring = components["schemas"]["SemanticMatchedSubstring"];
+export type SemanticPreviewMessage = components["schemas"]["SemanticPreviewMessage"];
+export type SemanticAnchorMessageRange = components["schemas"]["SemanticAnchorMessageRange"];
+export type SemanticSearchHit = components["schemas"]["SemanticSearchHit"];
+export type SemanticSearchPage = components["schemas"]["SemanticSearchPage"];
+export type SemanticRuntimeStatus = SemanticSearchPage["semantic_status"];
 export type RemoteAttachmentUrl = components["schemas"]["RemoteAttachmentUrl"];
 export type RemoteThumbnailUrl = components["schemas"]["RemoteThumbnailUrl"];
 export type ObjectStorageConfig = components["schemas"]["ObjectStorageConfig"];
@@ -147,6 +161,15 @@ export interface RemoteSearchOptions {
   dateFrom?: number;
   dateTo?: number;
   cursor?: string;
+}
+
+export interface RemoteSemanticSearchOptions {
+  signal?: AbortSignal;
+  limit?: number;
+  sourceAccountId?: string;
+  conversationIds?: string[];
+  dateFrom?: number;
+  dateTo?: number;
 }
 
 export interface MessageWindowOptions {
@@ -356,6 +379,15 @@ export interface ArchiveApi {
     q: string | null,
     options?: RemoteSearchOptions,
   ): Promise<RemoteSearchPage>;
+  remoteSemanticSearch(
+    q: string,
+    options?: RemoteSemanticSearchOptions,
+  ): Promise<SemanticSearchPage>;
+  getRemoteSemanticConfig(): Promise<SemanticConfig>;
+  updateRemoteSemanticConfig(input: SemanticConfigUpdate): Promise<SemanticConfig>;
+  testRemoteSemanticConfig(input: SemanticConfigUpdate): Promise<SemanticConfigVerification>;
+  getRemoteSemanticStatus(): Promise<SemanticStatus>;
+  rebuildRemoteSemanticIndex(input?: SemanticRebuildRequest): Promise<SemanticStatus>;
   getRemoteAttachmentUrl(blobId: string, options?: MediaRequestOptions): Promise<RemoteAttachmentUrl>;
   /**
    * 入参是**主工件**的标识（`attachment_refs` 里那一个）。缩略图自己的标识由
@@ -426,6 +458,11 @@ export interface ArchiveApi {
     action: "settings" | "reveal_app",
   ): Promise<{ status: "opened" | "unavailable" }>;
   listSources(): Promise<SourcePage>;
+  listSourceKeys(): Promise<components["schemas"]["StoredSourceKeyPage"]>;
+  saveManualMessageKey(sourceId: string, key: string): Promise<void>;
+  saveManualImageKey(sourceId: string, aes: string, xor: string): Promise<void>;
+  displaySourceKey(sourceId: string, kind: SourceKeyKind, token: string, signal: AbortSignal):
+    Promise<components["schemas"]["KeyDisplayEnvelope"]>;
   listSourceConversations(
     sourceId: string,
     query: { q?: string; offset?: number; limit?: number },
@@ -1238,6 +1275,32 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         })),
       );
     },
+    async remoteSemanticSearch(q, options = {}) {
+      const query: {
+        q: string;
+        limit?: number;
+        source_account_id?: string;
+        conversation_id?: string[];
+        date_from?: number;
+        date_to?: number;
+      } = { q };
+      if (options.limit !== undefined) query.limit = options.limit;
+      if (options.sourceAccountId !== undefined) {
+        query.source_account_id = options.sourceAccountId;
+      }
+      if (options.conversationIds?.length) query.conversation_id = options.conversationIds;
+      if (options.dateFrom !== undefined) query.date_from = options.dateFrom;
+      if (options.dateTo !== undefined) query.date_to = options.dateTo;
+      return unwrap(
+        await observeSearchRequest("remote", () =>
+          client.GET("/api/v1/remote/semantic-search", {
+            params: { query },
+            headers: requestHeaders(),
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+          }),
+        ),
+      );
+    },
     async completeBrowserSetup(bootstrapToken, password) {
       return unwrap(
         await client.POST("/api/v1/auth/bootstrap", {
@@ -1479,6 +1542,40 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         await client.GET("/api/v1/remote/backup/runs", { headers: requestHeaders() }),
       );
     },
+    async getRemoteSemanticConfig() {
+      return unwrap(
+        await client.GET("/api/v1/remote/semantic/config", { headers: requestHeaders() }),
+      );
+    },
+    async updateRemoteSemanticConfig(input) {
+      return unwrap(
+        await client.PUT("/api/v1/remote/semantic/config", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async testRemoteSemanticConfig(input) {
+      return unwrap(
+        await client.POST("/api/v1/remote/semantic/config/test", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getRemoteSemanticStatus() {
+      return unwrap(
+        await client.GET("/api/v1/remote/semantic/status", { headers: requestHeaders() }),
+      );
+    },
+    async rebuildRemoteSemanticIndex(input = { confirm: true, action: "rebuild" }) {
+      return unwrap(
+        await client.POST("/api/v1/remote/semantic/rebuild", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
     async createShare(input) {
       return unwrap(
         await client.POST("/api/v1/remote/shares", { body: input, headers: requestHeaders() }),
@@ -1571,6 +1668,27 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       return unwrap(await client.GET("/api/v1/sources/{source_id}/conversations", {
         params: { path: { source_id: sourceId }, query },
         headers: requestHeaders(),
+      }));
+    },
+    async listSourceKeys() {
+      return unwrap(await client.GET("/api/v1/sources/keys", { headers: requestHeaders() }));
+    },
+    async saveManualMessageKey(sourceId, key) {
+      const result = await client.PUT("/api/v1/sources/{source_id}/keys/message", {
+        params: { path: { source_id: sourceId } }, headers: requestHeaders(), body: { message_key: key },
+      });
+      if (!result.response.ok) unwrap(result);
+    },
+    async saveManualImageKey(sourceId, aes, xor) {
+      const result = await client.PUT("/api/v1/sources/{source_id}/keys/image", {
+        params: { path: { source_id: sourceId } }, headers: requestHeaders(), body: { aes, xor },
+      });
+      if (!result.response.ok) unwrap(result);
+    },
+    async displaySourceKey(sourceId, kind, token, signal) {
+      return unwrap(await client.POST("/api/v1/sources/{source_id}/keys/display", {
+        params: { path: { source_id: sourceId }, header: { "X-Liaoji-Key-Window": token } },
+        headers: requestHeaders(), body: { kind }, signal, cache: "no-store",
       }));
     },
     async acquireKey(sourceId, method, userConsent) {

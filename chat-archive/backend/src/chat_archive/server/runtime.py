@@ -43,6 +43,11 @@ from chat_archive.server.reconciliation import last_reconciled_at_reader
 from chat_archive.server.recovery_verification import (
     last_recovery_verified_at_reader,
 )
+from chat_archive.server.semantic_config import (
+    SEMANTIC_CONFIG_DATABASE,
+    SqliteSemanticConfigStore,
+)
+from chat_archive.server.semantic_worker import SemanticService
 from chat_archive.server.share_service import (
     SHARE_UPLOAD_STAGING_DIRNAME,
     cleanup_share_upload_staging,
@@ -471,6 +476,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
     backups: BackupWorker | None = None
     # 过期分享的清理（PSU-2.180）。同一条起停的壳，一小时一醒。
     share_sweeper: ShareSweeper | None = None
+    semantic_service: SemanticService | None = None
 
     workspace: RemoteWorkspace | None = None
 
@@ -484,9 +490,13 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             backups.start()
         if share_sweeper is not None:
             share_sweeper.start()
+        if semantic_service is not None:
+            semantic_service.start()
         try:
             yield
         finally:
+            if semantic_service is not None:
+                semantic_service.close()
             if workspace is not None:
                 workspace.close()
             if share_sweeper is not None:
@@ -574,6 +584,18 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
         share_sweeper = ShareSweeper(store=share_store, objects=object_store)
         workspace = RemoteWorkspace(settings.data_dir / "metadata.sqlite",
                                     settings.data_dir / "workspace", blob_state_store, object_store)
+        semantic_config_store = SqliteSemanticConfigStore(
+            settings.data_dir / SEMANTIC_CONFIG_DATABASE,
+            settings.data_dir,
+        )
+        semantic_service = SemanticService(
+            data_dir=settings.data_dir,
+            metadata_db_path=settings.data_dir / "metadata.sqlite",
+            config_store=semantic_config_store,
+            archives=lambda: [item.id for item in auth_store.list_archives()],
+        )
+        metadata_store.on_semantic_dirty = semantic_service.notify_dirty
+        metadata_store.on_semantic_merge_pending = semantic_service.notify_merge_pending
         app = create_server_app(
             auth_store,
             metadata_store,
@@ -605,6 +627,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
                           settings.mcp_origin, settings.mcp_clients),
             trusted_proxies=settings.trusted_proxies,
             allowed_storage_hosts=settings.allowed_storage_hosts,
+            semantic_service=semantic_service,
         )
     except BaseException:
         lease.close()

@@ -1103,6 +1103,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/remote/semantic-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 远端异步对话片段语义搜索（PSU-2.292，仅自托管 SQLite）
+         * @description 与 `/api/v1/remote/search` 完全异步解耦；仅在 `self_hosted_sqlite` 注册。 未开启或回填进行中时诚实返回 `semantic_status`、`indexed_ratio` 与 `covered_until`。
+         */
+        get: operations["remoteSemanticSearch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/semantic/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取远端语义检索配置摘要（永不回显完整 API Key） */
+        get: operations["getRemoteSemanticConfig"];
+        /**
+         * 更新远端语义检索配置（切换向量空间时须显式确认重建）
+         * @description 写操作须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。
+         */
+        put: operations["updateRemoteSemanticConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/semantic/config/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 测试目标向量引擎连通性与探针握手兼容性（不保存配置）
+         * @description 须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。
+         */
+        post: operations["testRemoteSemanticConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/semantic/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取语义模型下载进度与倒序回填水位 */
+        get: operations["getRemoteSemanticStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/semantic/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 显式确认清空并重建语义索引，或暂停/恢复后台回填
+         * @description 须先通过管理身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验。
+         */
+        post: operations["rebuildRemoteSemanticIndex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/shares": {
         parameters: {
             query?: never;
@@ -2292,6 +2390,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listStoredSourceKeys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sources/{source_id}/keys/message": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["saveManualMessageKey"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sources/{source_id}/keys/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["saveManualImageKey"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sources/{source_id}/keys/display": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["displaySourceKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources/{source_id}/key-acquisition": {
         parameters: {
             query?: never;
@@ -2780,6 +2942,33 @@ export interface components {
         };
         SourcePage: {
             items: components["schemas"]["SourceSummary"][];
+        };
+        StoredSourceKeyPage: {
+            items: components["schemas"]["StoredSourceKeySummary"][];
+        };
+        StoredSourceKeySummary: {
+            id: string;
+            display_name: string;
+            client_version: string | null;
+            /** @description 本机已保存消息密钥 */
+            has_key: boolean;
+            has_image_key: boolean;
+        };
+        ManualMessageKey: {
+            /** Format: password */
+            message_key: string;
+        };
+        ManualImageKey: {
+            /** Format: password */
+            aes: string;
+            /** Format: password */
+            xor: string;
+        };
+        KeyDisplayEnvelope: {
+            /** Format: byte */
+            nonce: string;
+            /** Format: byte */
+            ciphertext: string;
         };
         KeyAcquisitionRequest: {
             method: string;
@@ -3372,7 +3561,7 @@ export interface components {
          * @description 能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。 归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里， 本枚举只固定名字，好让两端说的是同一件事。
          * @enum {string}
          */
-        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access";
+        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management";
         Capability: {
             id: components["schemas"]["CapabilityId"];
             /**
@@ -4430,6 +4619,118 @@ export interface components {
         };
         Error: {
             error: components["schemas"]["PublicError"];
+        };
+        /** @enum {string} */
+        SemanticProviderMode: "disabled" | "builtin_onnx" | "openai_compatible_api";
+        SemanticConfig: {
+            enabled: boolean;
+            provider: components["schemas"]["SemanticProviderMode"];
+            credentials_readable: boolean;
+            has_api_key: boolean;
+            api_base_url: string | null;
+            api_model: string | null;
+            api_key_hint: string | null;
+            api_timeout_seconds: number;
+            api_max_concurrency: number;
+            model_mirror_url: string | null;
+            min_score_threshold: number;
+            active_vector_space_id: string | null;
+            updated_at: number | null;
+        };
+        SemanticConfigUpdate: {
+            enabled: boolean;
+            provider: components["schemas"]["SemanticProviderMode"];
+            api_base_url?: string | null;
+            api_model?: string | null;
+            api_key?: string | null;
+            /** @default 30 */
+            api_timeout_seconds: number;
+            /** @default 2 */
+            api_max_concurrency: number;
+            model_mirror_url?: string | null;
+            min_score_threshold?: number;
+            /** @default false */
+            confirm_rebuild_on_mismatch: boolean;
+        };
+        SemanticConfigVerification: {
+            reachable: boolean;
+            space_compatible: boolean;
+            target_vector_space_id: string | null;
+            target_dim: number | null;
+            current_vector_space_id: string | null;
+            current_dim: number | null;
+            canary_cosine: number | null;
+            requires_rebuild: boolean;
+            failure_code: string | null;
+        };
+        SemanticStatus: {
+            enabled: boolean;
+            provider: components["schemas"]["SemanticProviderMode"];
+            /** @enum {string} */
+            state: "disabled" | "model_downloading" | "building" | "ready" | "space_mismatch" | "degraded";
+            model_downloaded: boolean;
+            download_progress_bytes: number | null;
+            download_total_bytes: number | null;
+            indexed_chunks: number;
+            estimated_total_chunks: number | null;
+            indexed_ratio: number;
+            covered_until: number | null;
+            vector_space_id: string | null;
+            model_loaded: boolean;
+            paused: boolean;
+            last_error_code: string | null;
+        };
+        SemanticRebuildRequest: {
+            /** @constant */
+            confirm: true;
+            /**
+             * @default rebuild
+             * @enum {string}
+             */
+            action: "rebuild" | "pause" | "resume";
+        };
+        SemanticMatchedSubstring: {
+            start: number;
+            end: number;
+        };
+        SemanticPreviewMessage: {
+            record_key: string;
+            sender_display_name: string | null;
+            created_at: number;
+            text: string;
+            is_core: boolean;
+            matched_substrings: components["schemas"]["SemanticMatchedSubstring"][];
+        };
+        SemanticAnchorMessageRange: {
+            start_record_key: string;
+            end_record_key: string;
+            message_count: number;
+        };
+        SemanticSearchHit: {
+            chunk_id: string;
+            conversation_id: string;
+            source_account_id: string | null;
+            start_created_at: number;
+            end_created_at: number;
+            anchor_record_key: string;
+            anchor_message_range: components["schemas"]["SemanticAnchorMessageRange"];
+            snippet: string;
+            core_text: string;
+            preview_messages: components["schemas"]["SemanticPreviewMessage"][];
+            score: number;
+            /** @enum {string} */
+            relevance_tier: "high" | "medium" | "low";
+            matched_substrings: components["schemas"]["SemanticMatchedSubstring"][];
+        };
+        SemanticSearchPage: {
+            items: components["schemas"]["SemanticSearchHit"][];
+            /** @enum {string} */
+            semantic_status: "disabled" | "model_downloading" | "building" | "ready" | "degraded";
+            indexed_ratio: number;
+            covered_until: number | null;
+            elapsed_ms: number;
+            vector_space_id?: string | null;
+            error_code?: string | null;
         };
     };
     responses: {
@@ -6474,6 +6775,154 @@ export interface operations {
             default: components["responses"]["ErrorResponse"];
         };
     };
+    remoteSemanticSearch: {
+        parameters: {
+            query: {
+                q: string;
+                /** @description 只要这条上传流（账号）的行（记录模型 v3，PSU-2.35a）。缺省不过滤。 远端不到 v3 时答 QUERY_INVALID，绝不悄悄忽略过滤；界面按 `record_model_version` 决定要不要带。游标绑定过滤范围：换账号或摘掉 过滤后旧游标一律 CURSOR_INVALID。 */
+                source_account_id?: components["parameters"]["RemoteSourceAccountFilter"];
+                conversation_id?: string[];
+                /** @description Unix 秒，含端点 */
+                date_from?: components["parameters"]["DateFrom"];
+                /** @description Unix 秒，含端点 */
+                date_to?: components["parameters"]["DateTo"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 语义检索命中页与当前语义引擎/回填状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticSearchPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRemoteSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前语义配置摘要 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticConfig"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateRemoteSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已保存的语义配置摘要；响应不含完整 API Key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticConfig"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    testRemoteSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description 连通性与探针余弦相似度核验结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticConfigVerification"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRemoteSemanticStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 语义索引运行与回填状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    rebuildRemoteSemanticIndex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticRebuildRequest"];
+            };
+        };
+        responses: {
+            /** @description 操作已受理；返回最新语义索引状态 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
     listRemoteShares: {
         parameters: {
             query?: never;
@@ -8471,6 +8920,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourcePage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    listStoredSourceKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机账号与受保护文件的保存状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredSourceKeyPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    saveManualMessageKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: components["parameters"]["SourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualMessageKey"];
+            };
+        };
+        responses: {
+            /** @description 消息密钥已验证并由系统保护保存 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    saveManualImageKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: components["parameters"]["SourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualImageKey"];
+            };
+        };
+        responses: {
+            /** @description 图片密钥已验证并由系统保护保存 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    displaySourceKey: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Liaoji-Key-Window": string;
+            };
+            path: {
+                source_id: components["parameters"]["SourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "message" | "image";
+                };
+            };
+        };
+        responses: {
+            /** @description 经本次系统认证、仅当前桌面窗口可解密的密文 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyDisplayEnvelope"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

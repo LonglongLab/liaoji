@@ -16,6 +16,7 @@ import DeviceInfoIcon from "@/components/DeviceInfoIcon.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
 import ObjectStorageSettingsPanel from "@/components/ObjectStorageSettingsPanel.vue";
 import RemoteSettingsSummary from "@/components/RemoteSettingsSummary.vue";
+import SemanticSettingsPanel from "@/components/SemanticSettingsPanel.vue";
 import ServerPairingCard from "@/components/ServerPairingCard.vue";
 import { capabilityState } from "@/lib/capabilities";
 import { recordBrowserClientInfo } from "@/lib/browserClientInfo";
@@ -39,12 +40,13 @@ const mobile = ref(media.matches);
 const onMediaChange = (event: MediaQueryListEvent): void => { mobile.value = event.matches; };
 media.addEventListener("change", onMediaChange);
 onBeforeUnmount(() => media.removeEventListener("change", onMediaChange));
-const stateOf = (id: "totp" | "browser-session" | "device-revocation" | "remote-backup" | "object-storage-config" | "backup-management" | "pairing-code" | "agent-access") =>
+const stateOf = (id: "totp" | "browser-session" | "device-revocation" | "remote-backup" | "object-storage-config" | "backup-management" | "pairing-code" | "agent-access" | "semantic-management") =>
   capabilityState(capabilities.deployment, capabilities.states, id);
 const groups = [
   { id: "security", label: "登录与安全", capability: "browser-session" },
   { id: "devices", label: "同步设备", capability: "device-revocation" },
   { id: "remote", label: "远程与备份", capability: null },
+  { id: "semantic", label: "语义检索", capability: "semantic-management" },
   { id: "agent-access", label: "授权管理", capability: "agent-access" },
   { id: "about", label: "关于", capability: null },
 ] as const;
@@ -353,6 +355,7 @@ const disableTotp = async (): Promise<void> => {
                   <small v-if="group.id === 'security'">{{ loading ? '正在读取登录设备…' : `${sessions.length} 个登录设备` }}</small>
                   <small v-else-if="group.id === 'devices'">{{ stateOf('device-revocation') === 'not_configured' ? '归档尚未配置' : loading ? '正在读取设备…' : `${devices.length} 台电脑已配对` }}</small>
                   <small v-else-if="group.id === 'remote'">附件存储与定期备份</small>
+                  <small v-else-if="group.id === 'semantic'">模型、外部 API 与索引状态</small>
                   <small v-else-if="group.id === 'agent-access'">{{ stateOf('agent-access') === 'not_configured' ? '归档尚未配置' : 'AI 助手连接与授权范围' }}</small>
                   <small v-else-if="group.id === 'about'">版本、许可证与答谢</small>
                 </span><span
@@ -720,6 +723,13 @@ const disableTotp = async (): Promise<void> => {
             class="settings-group remote-backup-panel"
           >
             <BackupSettingsPanel :mode="stateOf('backup-management') === 'available' ? 'browser' : 'status'" />
+          </section>
+          <section
+            v-if="selectedGroup === 'semantic' && stateOf('semantic-management') !== 'unsupported'"
+            class="settings-group"
+            data-testid="remote-settings-semantic"
+          >
+            <SemanticSettingsPanel />
           </section>
           <AgentAccessSection
             v-if="selectedGroup === 'agent-access'"

@@ -62,6 +62,12 @@ const props = defineProps<{
   /** 远端特有的两样，本机不传就不出现。 */
   elapsedText?: string | null;
   scopeNotice?: string | null;
+  /** Option C1 语义双命中标识集合（仅远端传入）。 */
+  dualHitIds?: ReadonlySet<string> | undefined;
+  /** 锚点平滑滚动期间暂停自动续页观察，防止列表拉长推走「语义补充」。 */
+  pauseAutoPagination?: boolean;
+  /** 字面 0 命中但有语义补充时隐藏空结果提示。 */
+  suppressEmptyHint?: boolean;
   /**
    * 灯箱归路由管（PSU-2.120）：开一层压一条历史，手机上的系统「返回」才只关灯箱。
    * 不接的话那一下返回弹掉的是整个搜索页——读者点了一张图，回来发现搜索条件、
@@ -72,6 +78,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:query": [query: string];
+  "submit-query": [query: string];
   "update:sort": [sort: SearchSort];
   open: [hit: SearchHit];
   "load-more": [];
@@ -114,8 +121,9 @@ let pageObserver: IntersectionObserver | null = null;
 let pageRequested = false;
 
 const requestNextPage = (retry = false): void => {
-  if (pageRequested || !props.hasMore || props.loading || props.fetchingMore ||
-      props.fetching || (props.errorText !== null && !retry) ||
+  if (props.pauseAutoPagination || pageRequested || !props.hasMore ||
+      props.loading || props.fetchingMore || props.fetching ||
+      (props.errorText !== null && !retry) ||
       !["ready", "building"].includes(props.indexStatus)) return;
   // 先锁定，再通知父级：同一帧的多个观察回调不能重复请求游标。
   pageRequested = true;
@@ -125,16 +133,16 @@ const requestNextPage = (retry = false): void => {
 watch(
   [resultsBody, pageEnd, () => props.hits, () => props.hasMore,
     () => props.loading, () => props.fetching, () => props.fetchingMore,
-    () => props.errorText, () => props.indexStatus],
+    () => props.errorText, () => props.indexStatus, () => props.pauseAutoPagination],
   () => {
     pageObserver?.disconnect();
     pageObserver = null;
     if (!props.fetchingMore && !props.fetching) pageRequested = false;
     const root = resultsBody.value;
     const end = pageEnd.value;
-    if (root === null || end === null || !props.hasMore || props.loading ||
-        props.fetching || props.fetchingMore || props.errorText !== null ||
-        typeof IntersectionObserver === "undefined") return;
+    if (props.pauseAutoPagination || root === null || end === null ||
+        !props.hasMore || props.loading || props.fetching || props.fetchingMore ||
+        props.errorText !== null || typeof IntersectionObserver === "undefined") return;
     // 每页落地后重新观察：底部仍在视口内的短页也会继续补齐。
     pageObserver = new IntersectionObserver((entries) => {
       if (entries.some(entry => entry.isIntersecting)) requestNextPage();
@@ -241,6 +249,7 @@ const mediaScopeNotice = computed(() =>
           type="search"
           aria-label="搜索消息正文"
           placeholder="搜索消息正文"
+          @keydown.enter="emit('submit-query', draft)"
         >
       </label>
       <AppAction
@@ -302,6 +311,12 @@ const mediaScopeNotice = computed(() =>
         @update:sort="emit('update:sort', $event)"
       />
     </div>
+
+    <slot
+      v-if="indexStatus !== 'not_initialized' || errorText !== null"
+      name="semantic-anchor"
+      :scroll-container="resultsBody"
+    />
 
     <div
       v-if="indexStatus !== 'not_initialized' || errorText !== null"
@@ -365,14 +380,14 @@ const mediaScopeNotice = computed(() =>
           {{ scopeNotice }}
         </p>
         <p
-          v-if="isEmpty"
+          v-if="isEmpty && suppressEmptyHint !== true"
           data-feedback-mask="search-query"
           class="search-hint"
           role="status"
         >
           {{ query === "" ? "这个范围里没有记录。" : `没有找到与「${query}」相关的记录。` }}
         </p>
-        <template v-else>
+        <template v-else-if="!isEmpty">
           <!-- 空结果时一个字也不说总数：现有 e2e 钉着「不拿假总数占位」。 -->
           <p
             v-if="countLine !== null"
@@ -395,6 +410,7 @@ const mediaScopeNotice = computed(() =>
               :hit="hit"
               :query="query"
               :conversation-name="conversationName(hit)"
+              :dual-semantic-hit="dualHitIds?.has(hit.message_id) === true"
               :load-attachment="loadAttachment"
               :load-thumbnail="loadThumbnail"
               @open="emit('open', $event)"
@@ -425,6 +441,7 @@ const mediaScopeNotice = computed(() =>
           </div>
         </template>
       </template>
+      <slot name="semantic-section" />
     </div>
 
     <MediaViewer

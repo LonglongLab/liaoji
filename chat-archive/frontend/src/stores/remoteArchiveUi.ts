@@ -37,6 +37,18 @@ export interface RemoteSearchFormState {
   /** 本次跳转定位到的会话与消息，仅用于上下文内瞬态关键词高亮，不污染 URL。 */
   conversationId?: string;
   messageId?: string;
+  /** 来自语义补充跳转：上下文视图全程抑制字面关键词高亮，即使横幅已收起。 */
+  semantic?: boolean;
+}
+
+/** 语义搜索跳转后的瞬态区间锚点（仅单次进入生效，不写进 URL）。 */
+export interface SemanticAnchorRangeState {
+  conversationId: string;
+  messageId: string;
+  startKey: string;
+  endKey: string;
+  startCreatedAt: number;
+  endCreatedAt: number;
 }
 
 interface RemoteArchiveUiState {
@@ -69,6 +81,8 @@ interface RemoteArchiveUiState {
   choicesArchiveId: string | null;
   /** 见 {@link RemoteSearchFormState}。取走一次就清掉，不跨两次返回复用。 */
   searchReturn: RemoteSearchFormState | null;
+  /** 见 {@link SemanticAnchorRangeState}。进入目标上下文后取走一次即清。 */
+  semanticAnchorRange: SemanticAnchorRangeState | null;
 }
 
 export const useRemoteArchiveUiStore = defineStore("remoteArchiveUi", {
@@ -80,6 +94,7 @@ export const useRemoteArchiveUiStore = defineStore("remoteArchiveUi", {
     lastAccountId: null,
     choicesArchiveId: null,
     searchReturn: null,
+    semanticAnchorRange: null,
   }),
   actions: {
     /**
@@ -123,6 +138,7 @@ export const useRemoteArchiveUiStore = defineStore("remoteArchiveUi", {
       // 换了账号，上一个账号下那张表单里的会话过滤在这里筛不出东西——
       // 还原它会让人看到一个空结果，读起来像「这个账号没有记录」。
       this.searchReturn = null;
+      this.semanticAnchorRange = null;
       // 旧账号下选中的会话不属于新作用域，留着会打开一条对方账号里根本不存在
       // （或同名不同人）的会话。真正的清除由视图 replace 掉那几个查询参数完成，
       // 这里只把镜像收回来。
@@ -150,6 +166,24 @@ export const useRemoteArchiveUiStore = defineStore("remoteArchiveUi", {
       this.searchReturn = null;
       return form;
     },
+    setSemanticAnchorRange(range: SemanticAnchorRangeState | null): void {
+      this.semanticAnchorRange = range;
+    },
+    consumeSemanticAnchorRange(
+      conversationId: string,
+      messageId: string,
+    ): SemanticAnchorRangeState | null {
+      const current = this.semanticAnchorRange;
+      this.semanticAnchorRange = null;
+      if (
+        current === null ||
+        current.conversationId !== conversationId ||
+        current.messageId !== messageId
+      ) {
+        return null;
+      }
+      return current;
+    },
     reset(): void {
       this.selectedConversationId = null;
       this.mobilePane = "list";
@@ -160,6 +194,7 @@ export const useRemoteArchiveUiStore = defineStore("remoteArchiveUi", {
       this.lastAccountId = null;
       this.choicesArchiveId = null;
       this.searchReturn = null;
+      this.semanticAnchorRange = null;
     },
   },
 });

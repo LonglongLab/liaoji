@@ -310,28 +310,29 @@ export const useOnboardingStore = defineStore("onboarding", {
       }
       this.busy = true;
       this.clearError();
-      let retryJob: Job | null = null;
       try {
         await api.acquireKey(selectedAccountId, method, userConsent);
-        const selectedSource = this.selectedSource;
-        if (selectedSource !== null) selectedSource.has_key = true;
-        this.riskConfirmationOpen = false;
-        const failed = this.currentJob;
-        retryJob = this.pendingRetryJobId !== null
-          && failed?.id === this.pendingRetryJobId
-          && failed.source_account_id === selectedAccountId
-          && failed.import_scope !== undefined
-          && (failed.status === "failed" || failed.status === "interrupted")
-          ? failed
-          : null;
-        this.pendingRetryJobId = null;
-        this.step = retryJob === null ? "import" : "progress";
       } catch (error: unknown) {
         this.flowError = flowErrorFrom(error);
         this.step = "key";
+        return;
       } finally {
         this.busy = false;
       }
+      await this.completeKeySetup(api, selectedAccountId);
+    },
+    async completeKeySetup(api: ArchiveApi, accountId: string): Promise<void> {
+      const source = this.selectedSource;
+      if (source === null || source.id !== accountId) return;
+      source.has_key = true;
+      this.clearError();
+      this.riskConfirmationOpen = false;
+      const failed = this.currentJob;
+      const retryJob = this.pendingRetryJobId !== null && failed?.id === this.pendingRetryJobId
+        && failed.source_account_id === accountId && failed.import_scope !== undefined
+        && (failed.status === "failed" || failed.status === "interrupted") ? failed : null;
+      this.pendingRetryJobId = null;
+      this.step = retryJob === null ? "import" : "progress";
       if (retryJob !== null) await this.retryImport(api, retryJob);
     },
     async startImport(api: ArchiveApi, options: ImportOptions = {}): Promise<void> {
