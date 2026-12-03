@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { useQuery } from "@tanstack/vue-query";
 import { computed, ref, watch, toRef, onBeforeUnmount } from "vue";
 import { ArchiveApiError, type AnalysisOptions } from "@/api/archiveApi";
@@ -245,35 +246,42 @@ watch(workspace.identity, () => {
           @update:model-value="preset = null"
         /></label>
       </div>
-      <p
+      <AppNotice
         v-if="directory.error.value && directoryOpen"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="inline"
+        class="analysis-notice"
       >
         会话检索暂时不可用，请重新打开后重试。
-      </p>
-      <p
+      </AppNotice>
+      <AppNotice
         v-if="validation"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="inline"
+        class="analysis-notice"
       >
         {{ validation }}
-      </p>
-      <div
+      </AppNotice>
+      <AppNotice
         v-else-if="error"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="bar"
+        class="analysis-notice"
       >
-        <p>{{ error }}</p><AppAction
-          class="text-action"
-          type="button"
-          @click="query.refetch()"
-        >
-          重新加载
-        </AppAction>
-      </div>
+        <p>{{ error }}</p>
+        <template #actions>
+          <AppAction
+            variant="secondary"
+            type="button"
+            @click="query.refetch()"
+          >
+            重新加载
+          </AppAction>
+        </template>
+      </AppNotice>
       <WorkspaceAccountNotice
         v-else-if="accountId === null"
+        class="analysis-notice"
         :hint="workspace.accountHint.value"
         :guide="workspace.accountGuide.value"
         :can-retry="workspace.canRetry.value"
@@ -298,13 +306,14 @@ watch(workspace.identity, () => {
             <span aria-hidden="true">←</span> 返回全部会话
           </AppAction><span>北京时间 · 最后更新：{{ formatRelativeTime(data.updated_at) }}</span>
         </div>
-        <p
+        <AppNotice
           v-if="(data.summary.unknown_direction_count ?? 0) > 0"
-          class="notice-info"
-          role="status"
+          tone="info"
+          layout="bar"
+          class="analysis-notice"
         >
           {{ format(data.summary.unknown_direction_count ?? 0) }} 条消息方向未知，未计入发送或接收。
-        </p>
+        </AppNotice>
         <div class="analysis-metrics">
           <div><p>消息总量</p><strong>{{ format(summary?.message_count) }} <small>条</small></strong><p>发出 {{ format(summary?.sent_count) }} · 收到 {{ format(summary?.received_count) }}</p></div>
           <div><p>我发出的占比</p><strong>{{ (summary?.unknown_direction_count ?? 0) > 0 ? "—" : percentage(summary?.sent_count ?? 0, summary?.message_count ?? 0) }}</strong><p>{{ (summary?.unknown_direction_count ?? 0) > 0 ? "发送方向不全，暂不计算占比" : "按当前账号的发送方向统计" }}</p></div>
@@ -519,6 +528,7 @@ table { border-collapse: collapse; width: 100%; }
 .analysis-number { text-align: right; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; border-bottom: 1px solid var(--rule); padding: 8px; }
 .analysis-loading { padding: 20px 0; color: var(--ink-faint); }
+.analysis-notice { margin-top: 14px; margin-bottom: 14px; }
 @media (max-width: 1100px) { .analysis-grid { grid-template-columns: 1fr; } .analysis-metrics > div { padding: 15px; } }
 @media (max-width: 700px) { .analysis-page .page-title { font-size: 27px; } .analysis-header { gap: 8px; } .analysis-header .button { white-space: nowrap; padding: 8px 10px; } .analysis-metrics { grid-template-columns: 1fr 1fr; } .analysis-metrics > div:nth-child(2) { border-right: 0; } .analysis-metrics > div:nth-child(-n+2) { border-bottom: 1px solid var(--rule); } .analysis-panel { padding: 18px; } }
 </style>

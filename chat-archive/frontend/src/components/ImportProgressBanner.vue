@@ -214,7 +214,7 @@ const dismissCompleted = (): void => {
   >
     <span class="import-banner-copy">
       <strong>{{ autoPrefix(pausedJob) }}导入已暂停</strong>
-      <span>历史消息尚未导完,已归档内容可正常浏览。</span>
+      <span>历史消息尚未导完，已归档内容可正常浏览。</span>
     </span>
     <AppAction
       class="text-action"
@@ -234,7 +234,7 @@ const dismissCompleted = (): void => {
     <span class="import-banner-copy">
       <!-- 错误码是后端定义的枚举，不含归档内容。 -->
       <strong data-feedback-unmask="error-code">{{ autoPrefix(failedJob) }}导入未完成（{{ failedJob.error_code ?? "未知错误" }}）</strong>
-      <span>已归档内容保留,可重新设置归档继续。</span>
+      <span>已归档内容保留，可重新设置归档继续。</span>
     </span>
     <AppAction
       class="text-action"

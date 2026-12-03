@@ -2,7 +2,7 @@
 export interface ServerManagementHandle {
   readonly ready: boolean;
   authorize(): Promise<boolean>;
-  requireProof(error: unknown): void;
+  requireProof(error: unknown): boolean;
   clear(): void;
 }
 

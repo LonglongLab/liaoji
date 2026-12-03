@@ -296,9 +296,10 @@ const runTest = async (): Promise<void> => {
     if (browser.value && !(await proof.value?.authorize())) return;
     verification.value = await api.testBackupConfig(body());
   } catch (error) {
-    proof.value?.requireProof(error);
     verification.value = null;
-    formError.value = describe(error);
+    if (!proof.value?.requireProof(error)) {
+      formError.value = describe(error);
+    }
   } finally {
     busy.value = false;
   }
@@ -319,8 +320,9 @@ const save = async (): Promise<void> => {
     if (browser.value) void capabilities.refresh(api);
     await Promise.all([configQuery.refetch(), runsQuery.refetch()]);
   } catch (error) {
-    proof.value?.requireProof(error);
-    formError.value = describe(error);
+    if (!proof.value?.requireProof(error)) {
+      formError.value = describe(error);
+    }
   } finally {
     busy.value = false;
   }
@@ -340,8 +342,9 @@ const disableBackup = async (): Promise<void> => {
     manager.clear();
     await Promise.all([configQuery.refetch(), runsQuery.refetch()]);
   } catch (error: unknown) {
-    manager.requireProof(error);
-    formError.value = describe(error);
+    if (!manager.requireProof(error)) {
+      formError.value = describe(error);
+    }
   } finally { busy.value = false; }
 };
 
@@ -902,6 +905,8 @@ const lifecycleCheck = computed<{ tone: "ok" | "warn" | "unknown"; text: string;
           <ServerManagementFields
             ref="runProof"
             :disabled="busy"
+            :autofocus="true"
+            @submit="confirmBackupNow"
           />
           <div class="backup-actions">
             <AppAction
@@ -1183,7 +1188,7 @@ const lifecycleCheck = computed<{ tone: "ok" | "warn" | "unknown"; text: string;
             class="button secondary"
             variant="secondary"
             type="button"
-            :disabled="busy"
+            :disabled="busy || (browser && !proof?.ready)"
             data-testid="backup-test"
             @click="runTest"
           >

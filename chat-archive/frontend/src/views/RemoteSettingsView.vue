@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import type { BrowserSessionSummary, RemoteDeviceSummary } from "@/api/archiveApi";
+import { ArchiveApiError, type BrowserSessionSummary, type RemoteDeviceSummary } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import { workspaceKey } from "@/lib/workspaceContext";
 import AppShell from "@/components/AppShell.vue";
@@ -23,6 +24,7 @@ import { recordBrowserClientInfo } from "@/lib/browserClientInfo";
 import { errorMessage } from "@/utils/errors";
 import { formatDateTimeSeparator } from "@/utils/time";
 import { useCapabilityStore } from "@/stores/capabilities";
+import { useReauthStore } from "@/stores/reauth";
 import { useRemoteAuthStore } from "@/stores/remoteAuth";
 
 // 这一页今天不画附件，但每一条远程路由都要说得出自己是哪一端：漏一个是
@@ -31,6 +33,7 @@ provide(workspaceKey, "remote");
 
 const api = useArchiveApi();
 const auth = useRemoteAuthStore();
+const reauth = useReauthStore();
 const capabilities = useCapabilityStore();
 const router = useRouter();
 const route = useRoute();
@@ -157,6 +160,7 @@ const refresh = async (): Promise<void> => {
 };
 
 onMounted(() => {
+  if (auth.quickUnlockIntro) auth.dismissQuickUnlockIntro();
   void refresh();
   void recordBrowserClientInfo(api).then(recorded => { if (recorded) return refresh(); });
 });
@@ -223,26 +227,61 @@ const signOut = async (): Promise<void> => {
 
 const startEnrollment = async (): Promise<void> => {
   if (enrollPassword.value === "") return;
-  const ok = await auth.beginTotpEnrollment(api, enrollPassword.value);
+  let ok = await auth.beginTotpEnrollment(api, enrollPassword.value);
+  if (!ok && auth.failure?.code === "REMOTE_REAUTH_FRESH_REQUIRED" && reauth.enabled) {
+    auth.clearFailure();
+    const verified = await reauth.confirmFreshManage(api);
+    if (verified) {
+      ok = await auth.beginTotpEnrollment(api, enrollPassword.value);
+    } else if (reauth.failure !== null) {
+      loadError.value = reauth.failure.message;
+    }
+  }
   if (ok) enrollPassword.value = "";
 };
 
 const enableTotp = async (): Promise<void> => {
   if (totpCode.value.trim() === "") return;
-  const ok = await auth.enableTotp(api, totpCode.value);
+  let ok = await auth.enableTotp(api, totpCode.value);
+  if (!ok && auth.failure?.code === "REMOTE_REAUTH_FRESH_REQUIRED" && reauth.enabled) {
+    auth.clearFailure();
+    const verified = await reauth.confirmFreshManage(api);
+    if (verified) {
+      ok = await auth.enableTotp(api, totpCode.value);
+    } else if (reauth.failure !== null) {
+      loadError.value = reauth.failure.message;
+    }
+  }
   if (ok) totpCode.value = "";
 };
 
 const disableTotp = async (): Promise<void> => {
   if (disablePassword.value === "" || disableSecondFactor.value.trim() === "") return;
-  try {
+  const runDisable = async (): Promise<void> => {
     await api.disableTotp(disablePassword.value, disableSecondFactor.value.trim());
     disablePassword.value = "";
     disableSecondFactor.value = "";
     auth.reset();
     capabilities.loaded = false;
     await capabilities.load(api);
+  };
+  try {
+    await runDisable();
   } catch (error: unknown) {
+    if (error instanceof ArchiveApiError && error.code === "REMOTE_REAUTH_FRESH_REQUIRED" && reauth.enabled) {
+      const verified = await reauth.confirmFreshManage(api);
+      if (verified) {
+        try {
+          await runDisable();
+          return;
+        } catch (retryError: unknown) {
+          loadError.value = errorMessage(retryError, "解绑失败。");
+          return;
+        }
+      }
+      loadError.value = reauth.failure?.message ?? errorMessage(error, "解绑失败。");
+      return;
+    }
     loadError.value = errorMessage(error, "解绑失败。");
   }
 };
@@ -294,27 +333,31 @@ const disableTotp = async (): Promise<void> => {
           </component>
         </header>
         <div class="settings-workspace-scroll remote-settings-content">
-          <p
+          <AppNotice
             v-if="loadError !== null"
-            class="notice-warn"
-            role="alert"
+            tone="danger"
+            layout="bar"
+            class="remote-settings-notice"
           >
             {{ loadError }}
-            <AppAction
-              class="text-action"
-              type="button"
-              @click="refresh"
-            >
-              重新加载
-            </AppAction>
-          </p>
-          <p
+            <template #actions>
+              <AppAction
+                variant="secondary"
+                type="button"
+                @click="refresh"
+              >
+                重新加载
+              </AppAction>
+            </template>
+          </AppNotice>
+          <AppNotice
             v-if="failureText !== null"
-            class="notice-warn"
-            role="alert"
+            tone="danger"
+            layout="inline"
+            class="remote-settings-notice"
           >
             {{ failureText }}
-          </p>
+          </AppNotice>
           <section
             v-if="auth.recoveryCodes.length > 0"
             class="settings-list remote-recovery-codes"
@@ -798,13 +841,13 @@ const disableTotp = async (): Promise<void> => {
       @close="confirmation = null"
     >
       <p>{{ confirmation.kind === 'device' ? '需要重新配对才能继续上传，已上传记录会保留。' : '该浏览器需要重新登录。' }}</p>
-      <p
+      <AppNotice
         v-if="loadError !== null"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="inline"
       >
         {{ loadError }}
-      </p>
+      </AppNotice>
       <template #actions>
         <AppAction
           class="button secondary"
@@ -834,13 +877,13 @@ const disableTotp = async (): Promise<void> => {
       @close="confirmAll = false"
     >
       <p>包括当前登录，所有浏览器都需要重新登录。同步电脑的配对不受影响。</p>
-      <p
+      <AppNotice
         v-if="loadError !== null"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="inline"
       >
         {{ loadError }}
-      </p>
+      </AppNotice>
       <template #actions>
         <AppAction
           class="button secondary"

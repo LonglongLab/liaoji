@@ -66,7 +66,7 @@ class BrowserManagement:
         @app.post("/api/v1/auth/management/verify", response_model=None)
         async def verify(request: Request, body: ManagementProof) -> dict[str, object] | Response:
             self.gate.guard_origin(request)
-            context = self.gate.require_fresh(request)
+            context = self.gate.require(request)
             factor = self.gate.store.state().totp_enabled
             try:
                 source = request_source(request, self.gate.trusted_proxies)
@@ -80,4 +80,6 @@ class BrowserManagement:
                 return browser_throttled_response(error)
             except BrowserAuthRejected:
                 raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
+            if self.gate.reauth is not None:
+                await run_in_threadpool(self.gate.reauth.mark_password_fresh, context.session_id)
             return {"verified": True, "expires_at": self.grant(context.session_id, verified_totp=factor)}

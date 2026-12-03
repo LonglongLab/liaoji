@@ -188,6 +188,13 @@ export const useReauthStore = defineStore("reauth", {
       return freshUntil !== null && freshUntil * 1000 - FRESH_MARGIN_MS > Date.now();
     },
 
+    /** 供安全设置（如开启/解绑两步验证）在收到 REMOTE_REAUTH_FRESH_REQUIRED 时按需唤起本机系统验证。 */
+    async confirmFreshManage(api: ArchiveApi): Promise<boolean> {
+      return this._run(async () => {
+        await this._ensureFresh(api, true);
+      });
+    },
+
     /**
      * 在本机登记一枚通行密钥，然后刷新状态与列表。口令总要；登记本身是一次系统验证，
      * 服务端记作新鲜验证，所以「登记 + 开启」只弹一次系统框。

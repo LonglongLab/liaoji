@@ -1375,6 +1375,10 @@ onBeforeUnmount(() => {
         <ServerManagementFields
           ref="managementProof"
           :disabled="busy"
+          :hide-heading="true"
+          :autofocus="true"
+          description=""
+          @submit="confirmManagedAction"
         />
         <template #actions>
           <AppAction

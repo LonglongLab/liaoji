@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, nextTick, ref, toRef, watch } from "vue";
 
 import type { AttachmentSummary, SearchHit, SearchIndexStatus } from "@/api/archiveApi";
@@ -345,62 +346,70 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
       </div>
 
       <div class="panel-results">
-        <div
+        <AppNotice
           v-if="errorText !== null"
-          class="notice-warn"
-          role="alert"
+          tone="danger"
+          layout="callout"
+          title="查找失败"
         >
-          <strong>查找失败</strong>
           <p>{{ errorText }}</p>
-          <AppAction
-            class="text-action"
-            type="button"
-            @click="emit('retry')"
-          >
-            重试
-          </AppAction>
-        </div>
+          <template #actions>
+            <AppAction
+              variant="secondary"
+              type="button"
+              @click="emit('retry')"
+            >
+              重试
+            </AppAction>
+          </template>
+        </AppNotice>
         <p
           v-if="loading"
           class="panel-hint"
         >
           正在查找……
         </p>
-        <div
+        <AppNotice
           v-else-if="indexStatus === 'not_initialized'"
-          class="notice-warn"
-          role="status"
+          tone="info"
+          layout="callout"
+          title="还没有建立全文检索"
         >
-          <strong>还没有建立全文检索</strong>
           <p v-if="canInitializeIndex">这个归档默认不建索引。开启后这里和搜索页都能直接查找。</p>
           <p v-else>这个归档默认不建索引。到搜索页可以开启，开启后这里也能搜。</p>
-          <p
+          <AppNotice
             v-if="initializeErrorText !== null"
-            class="panel-hint"
-            role="alert"
+            tone="danger"
+            layout="inline"
+            class="search-index-error"
           >
             {{ initializeErrorText }}
-          </p>
-          <AppAction
+          </AppNotice>
+          <template
             v-if="canInitializeIndex"
-            data-testid="conversation-enable-search"
-            class="button primary"
-            variant="primary"
-            type="button"
-            :disabled="initializingIndex"
-            @click="emit('initialize-index')"
+            #actions
           >
-            {{ initializingIndex ? "正在开启…" : "开启正文搜索" }}
-          </AppAction>
-        </div>
-        <div
+            <AppAction
+              data-testid="conversation-enable-search"
+              class="button primary"
+              variant="primary"
+              type="button"
+              :loading="initializingIndex"
+              :disabled="initializingIndex"
+              @click="emit('initialize-index')"
+            >
+              {{ initializingIndex ? "正在开启…" : "开启正文搜索" }}
+            </AppAction>
+          </template>
+        </AppNotice>
+        <AppNotice
           v-else-if="indexStatus === 'unavailable'"
-          class="notice-warn"
-          role="status"
+          tone="amber"
+          layout="callout"
+          title="搜索索引结构不完整"
         >
-          <strong>搜索索引结构不完整</strong>
           <p>索引表缺列，无法用它作答。重建一次索引即可恢复。</p>
-        </div>
+        </AppNotice>
         <div
           v-else-if="isEmpty"
           class="panel-empty"

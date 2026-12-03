@@ -5,6 +5,7 @@ import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
 import type { ServerManagementHandle } from "@/components/serverManagement";
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { formatCanaryCosine } from "@/lib/semanticSettings";
 
 const props = defineProps<{
@@ -96,14 +97,15 @@ defineExpose({
     <ServerManagementFields
       ref="proof"
       :disabled="effectiveBusy"
+      @submit="onConfirm"
     />
-    <p
+    <AppNotice
       v-if="errorText !== null"
-      class="notice-warn"
-      role="alert"
+      tone="danger"
+      layout="inline"
     >
       {{ errorText }}
-    </p>
+    </AppNotice>
     <template #actions>
       <AppAction
         type="button"

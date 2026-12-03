@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import AvatarBadge from "@/components/AvatarBadge.vue";
@@ -206,12 +207,12 @@ const rest = computed(() => props.selectionLayout === "inline" ? props.entries
       :aria-busy="loading || refreshing || undefined"
     >
       <template v-if="errorText != null">
-        <p
-          class="notice-warn"
-          role="alert"
+        <AppNotice
+          tone="danger"
+          layout="inline"
         >
           {{ errorText }}
-        </p>
+        </AppNotice>
         <slot name="error-actions" />
       </template>
       <template v-else>

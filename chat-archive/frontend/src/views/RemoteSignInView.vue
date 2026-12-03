@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useArchiveApi } from "@/api/injection";
 import AppShell from "@/components/AppShell.vue";
+import PasswordInput from "@/components/PasswordInput.vue";
 import { isWebAuthnAvailable } from "@/lib/webauthn";
 import { unlockNextPath } from "@/lib/workspaceRouting";
 import { useRemoteAuthStore } from "@/stores/remoteAuth";
@@ -75,15 +77,13 @@ const submit = async (): Promise<void> => {
             class="auth-label"
             for="remote-password"
           >登录口令</label>
-          <input
+          <PasswordInput
             id="remote-password"
             v-model="password"
-            type="password"
-            name="password"
             autocomplete="current-password"
             :disabled="auth.busy"
             @input="auth.clearFailure()"
-          >
+          />
 
           <label
             class="auth-label"
@@ -117,15 +117,18 @@ const submit = async (): Promise<void> => {
           </AppAction>
         </form>
 
-        <p
+        <AppNotice
           v-if="errorText !== null"
-          class="notice-warn auth-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="无法登录"
+          class="auth-error"
         >
-          <strong>无法登录</strong>
-          {{ errorText }}
-          <span v-if="throttledSeconds !== null">请等待约 {{ throttledSeconds }} 秒后重试。</span>
-        </p>
+          <p>
+            {{ errorText }}
+            <span v-if="throttledSeconds !== null">请等待约 {{ throttledSeconds }} 秒后重试。</span>
+          </p>
+        </AppNotice>
 
         <div class="action-note auth-reset">
           <strong>忘记口令</strong>

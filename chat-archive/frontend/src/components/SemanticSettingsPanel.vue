@@ -73,11 +73,11 @@ const pendingMismatchPayload = ref<SemanticConfigUpdate | null>(null);
 const pendingAction = ref<SemanticQuickAction | null>(null);
 const configFormRef = ref<{
   authorize: () => Promise<boolean>;
-  requireProof: (err: unknown) => void;
+  requireProof: (err: unknown) => boolean;
   clear: () => void;
 } | null>(null);
 const actionProof = ref<ServerManagementHandle | null>(null);
-const mismatchDialogRef = ref<{ requireProof: (err: unknown) => void } | null>(null);
+const mismatchDialogRef = ref<{ requireProof: (err: unknown) => boolean } | null>(null);
 
 const form = reactive(createSemanticFormState(null));
 
@@ -228,8 +228,9 @@ const runProbeTest = async (): Promise<void> => {
       noticeText.value = "探针握手通过，可无缝复用当前向量空间。";
     }
   } catch (error: unknown) {
-    configFormRef.value?.requireProof(error);
-    errorText.value = semanticErrorMessage(error);
+    if (!configFormRef.value?.requireProof(error)) {
+      errorText.value = semanticErrorMessage(error);
+    }
   } finally {
     busy.value = false;
   }
@@ -268,12 +269,12 @@ const saveConfig = async (confirmRebuildOnMismatch: boolean): Promise<void> => {
     await refreshAll();
   } catch (error: unknown) {
     if (confirmRebuildOnMismatch) {
-      mismatchDialogRef.value?.requireProof(error);
-      mismatchError.value = semanticErrorMessage(error);
+      if (!mismatchDialogRef.value?.requireProof(error)) {
+        mismatchError.value = semanticErrorMessage(error);
+      }
     } else if (error instanceof ArchiveApiError && error.code === "SEMANTIC_SPACE_MISMATCH") {
       openMismatchFromVerification(verification.value, payload);
-    } else {
-      configFormRef.value?.requireProof(error);
+    } else if (!configFormRef.value?.requireProof(error)) {
       errorText.value = semanticErrorMessage(error);
     }
   } finally {
@@ -407,12 +408,12 @@ const mismatchTargetSpace = computed(() => {
           class="semantic-inline-proof"
           data-testid="semantic-inline-proof"
         >
-          <p class="settings-muted">
-            此操作需要重新确认管理员身份。
-          </p>
           <ServerManagementFields
             ref="actionProof"
             :disabled="busy"
+            :autofocus="true"
+            description="此操作需要重新确认远程档案登录口令。"
+            @submit="confirmPendingAction"
           />
           <div class="settings-banner-actions">
             <AppAction

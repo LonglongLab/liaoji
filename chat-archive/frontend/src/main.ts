@@ -16,6 +16,33 @@ import { useCapabilityStore } from "./stores/capabilities";
 import "../../backend/src/chat_archive/transcript.css";
 import "./styles/main.css";
 import "./styles/actionControls.css";
+import "./styles/appNotice.css";
+
+// 服务端发版后，已打开页面的懒加载路由 chunk 可能失效；一次性重载到目标路径避免静默无反应。
+const CHUNK_RELOAD_KEY = "liaoji:chunk-reload-target";
+const recoverStaleChunkNavigation = (targetPath?: string): void => {
+  if (typeof window === "undefined") return;
+  const nextUrl = targetPath && targetPath.startsWith("/") ? targetPath : window.location.href;
+  try {
+    if (window.sessionStorage.getItem(CHUNK_RELOAD_KEY) === nextUrl) return;
+    window.sessionStorage.setItem(CHUNK_RELOAD_KEY, nextUrl);
+  } catch {
+    // 隐私模式或存储受限时仍尝试一次整页跳转
+  }
+  window.location.assign(nextUrl);
+};
+
+window.addEventListener("vite:preloadError", (event) => {
+  event.preventDefault();
+  recoverStaleChunkNavigation();
+});
+
+const isDynamicImportError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  return /dynamically imported module|Importing a module script failed|Failed to fetch|Loading chunk/i.test(
+    error.message,
+  );
+};
 
 const app = createApp(App);
 app.use(createPinia());
@@ -49,6 +76,18 @@ const reauthSync = installReauthSync({
 app.use(router);
 app.provide(archiveApiKey, api);
 installWorkspaceGuard(router, api);
+router.onError((error, to) => {
+  if (isDynamicImportError(error)) {
+    recoverStaleChunkNavigation(to.fullPath);
+  }
+});
+router.afterEach(() => {
+  try {
+    window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+  } catch {
+    // ignore storage errors
+  }
+});
 // 从往返缓存（bfcache）恢复的页面不经过路由守卫：锁定后按「返回」可能把旧页面原样
 // 带回来。恢复时重新问一次端状态；公开分享页不受影响。
 window.addEventListener("pageshow", (event) => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import { Fingerprint, Lock } from "@lucide/vue";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { useArchiveApi } from "@/api/injection";
@@ -9,6 +9,7 @@ import { type AppLockMode, localUnlockMethod } from "@/lib/appLock";
 import { isWebAuthnAvailable } from "@/lib/webauthn";
 import { unlockLocation } from "@/lib/workspaceRouting";
 import { useReauthStore } from "@/stores/reauth";
+import { useRemoteAuthStore } from "@/stores/remoteAuth";
 import { formatDateTimeSeparator } from "@/utils/time";
 
 import RemoteAppLockDialog from "./RemoteAppLockDialog.vue";
@@ -22,6 +23,7 @@ import RemoteAppLockDialog from "./RemoteAppLockDialog.vue";
  */
 const api = useArchiveApi();
 const reauth = useReauthStore();
+const browserAuth = useRemoteAuthStore();
 const router = useRouter();
 
 const browserReady = isWebAuthnAvailable();
@@ -30,17 +32,47 @@ const loaded = ref(false);
 const helpOpen = ref(false);
 const dialog = ref<AppLockMode | null>(null);
 const notice = ref<{ text: string; ok: boolean } | null>(null);
+const quickUnlockRow = ref<HTMLElement | null>(null);
+const quickUnlockSwitch = ref<HTMLButtonElement | null>(null);
+const quickUnlockHighlighted = ref(false);
 let noticeTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+let highlightTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+const focusQuickUnlockRow = async (): Promise<void> => {
+  await nextTick();
+  const row = quickUnlockRow.value;
+  if (row !== null) {
+    const reducedMotion =
+      typeof globalThis.matchMedia === "function" &&
+      globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    }
+    quickUnlockHighlighted.value = true;
+    globalThis.clearTimeout(highlightTimer);
+    highlightTimer = globalThis.setTimeout(() => {
+      quickUnlockHighlighted.value = false;
+    }, 2400);
+  }
+  if (usable.value) {
+    quickUnlockSwitch.value?.focus({ preventScroll: true });
+  }
+};
 
 onMounted(async () => {
+  const shouldFocus = browserAuth.consumeQuickUnlockFocus();
   await reauth.refresh(api);
   if (reauth.state?.supported === true && !reauth.state.locked) {
     await reauth.loadPasskeys(api);
   }
   loaded.value = true;
+  if (shouldFocus) {
+    await focusQuickUnlockRow();
+  }
 });
 onBeforeUnmount(() => {
   globalThis.clearTimeout(noticeTimer);
+  globalThis.clearTimeout(highlightTimer);
 });
 
 const supported = computed(() => reauth.state?.supported === true);
@@ -121,7 +153,12 @@ const lockNow = async (): Promise<void> => {
           aria-hidden="true"
         >›</span>
       </button>
-      <div class="app-lock-row">
+      <div
+        ref="quickUnlockRow"
+        class="app-lock-row"
+        :class="{ 'is-focus-highlight': quickUnlockHighlighted }"
+        data-testid="quick-unlock-row"
+      >
         <span
           class="app-lock-icon"
           :class="{ 'is-on': enabled }"
@@ -154,6 +191,7 @@ const lockNow = async (): Promise<void> => {
           </span>
         </div>
         <button
+          ref="quickUnlockSwitch"
           class="app-lock-switch"
           type="button"
           role="switch"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { toRef } from "vue";
 import type { ExportReport } from "@/api/archiveApi";
 import { useModalFocus } from "@/composables/useModalFocus";
@@ -73,12 +74,14 @@ void container; void initial;
             </div>
             <div><dt>没有选择</dt><dd>{{ report.excluded.toLocaleString('zh-CN') }}</dd></div>
           </dl>
-          <div
+          <AppNotice
             v-if="report.missing > 0"
-            class="notice-warn"
+            tone="amber"
+            layout="inline"
+            title="有附件没能带上"
           >
-            <strong>有附件没能带上</strong><p>有附件未能取得或保存，相关消息仍保留。</p>
-          </div>
+            <p>有附件未能取得或保存，相关消息仍保留。</p>
+          </AppNotice>
           <p
             v-else
             class="export-note"

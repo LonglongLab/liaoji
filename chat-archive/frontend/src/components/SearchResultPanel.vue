@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { Search } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
@@ -264,47 +265,53 @@ const mediaScopeNotice = computed(() =>
       </AppAction>
     </div>
 
-    <div
+    <AppNotice
       v-if="indexStatus === 'not_initialized' && errorText === null"
-      class="notice-warn"
-      role="status"
+      tone="info"
+      layout="callout"
+      title="先开启，才能搜消息正文"
+      class="search-index-notice"
     >
-      <strong>先开启，才能搜消息正文</strong>
-      <p>
-        开启需要一些磁盘空间，之后新导入的消息会自动加入搜索。
-      </p>
+      <p>开启需要一些磁盘空间，之后新导入的消息会自动加入搜索。</p>
       <p
         v-if="indexState != null"
-        class="search-index-estimate"
+        class="app-notice__meta search-index-estimate"
       >
         待索引 {{ indexState.pending_message_count.toLocaleString("zh-CN") }} 条消息，
         建完约占 {{ formatBytes(indexState.estimated_index_bytes) }}。
       </p>
-      <AppAction
-        data-feedback-action="建立索引"
-        type="button"
-        variant="primary"
-        class="search-index-action"
-        :disabled="initializingIndex === true"
-        @click="emit('initialize-index')"
-      >
-        {{ initializingIndex === true ? "正在开始…" : "开启正文搜索" }}
-      </AppAction>
-      <p
+      <AppNotice
         v-if="initializeIndexError != null"
+        tone="danger"
+        layout="inline"
         class="search-index-error"
-        role="alert"
       >
         {{ initializeIndexError }}
-      </p>
-    </div>
+      </AppNotice>
+      <template #actions>
+        <AppAction
+          data-feedback-action="建立索引"
+          type="button"
+          variant="primary"
+          class="search-index-action"
+          :loading="initializingIndex === true"
+          :disabled="initializingIndex === true"
+          @click="emit('initialize-index')"
+        >
+          {{ initializingIndex === true ? "正在开始…" : "开启正文搜索" }}
+        </AppAction>
+      </template>
+    </AppNotice>
 
     <!-- 整段说明另起一块，落在标题行下面——它原本就是这么排的。 -->
     <slot name="note" />
 
     <slot name="filters" />
 
-    <div class="search-results-toolbar">
+    <div
+      v-if="indexStatus !== 'not_initialized' || errorText !== null"
+      class="search-results-toolbar"
+    >
       <SearchSortMenu
         :sort="sort"
         :modes="sortModes"
@@ -325,22 +332,24 @@ const mediaScopeNotice = computed(() =>
     >
       <!-- Existing results stay readable during background validation. Initial
            search and pagination have their own loading states below. -->
-      <div
+      <AppNotice
         v-if="errorText !== null && !nextPageError"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="callout"
+        title="搜索失败"
       >
-        <strong>搜索失败</strong>
         <p>{{ errorText }}</p>
-        <AppAction
-          data-feedback-action="重新搜索"
-          class="text-action"
-          type="button"
-          @click="emit('retry')"
-        >
-          重新搜索
-        </AppAction>
-      </div>
+        <template #actions>
+          <AppAction
+            data-feedback-action="重新搜索"
+            variant="secondary"
+            type="button"
+            @click="emit('retry')"
+          >
+            重新搜索
+          </AppAction>
+        </template>
+      </AppNotice>
       <div
         v-else-if="loading"
         class="search-results-skeleton"
@@ -357,14 +366,14 @@ const mediaScopeNotice = computed(() =>
           aria-hidden="true"
         />
       </div>
-      <div
+      <AppNotice
         v-else-if="indexStatus === 'unavailable'"
-        class="notice-warn"
-        role="status"
+        tone="amber"
+        layout="callout"
+        title="搜索索引结构不完整"
       >
-        <strong>搜索索引结构不完整</strong>
         <p>索引表缺列，无法用它作答。重建一次索引即可恢复。</p>
-      </div>
+      </AppNotice>
       <template v-else>
         <p
           v-if="indexStatus === 'building'"

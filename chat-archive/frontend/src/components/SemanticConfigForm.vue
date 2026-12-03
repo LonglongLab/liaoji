@@ -41,9 +41,7 @@ defineExpose({
     if (proof.value === null) return true;
     return proof.value.authorize();
   },
-  requireProof: (error: unknown): void => {
-    proof.value?.requireProof(error);
-  },
+  requireProof: (error: unknown): boolean => proof.value?.requireProof(error) ?? false,
   clear: (): void => {
     proof.value?.clear();
   },

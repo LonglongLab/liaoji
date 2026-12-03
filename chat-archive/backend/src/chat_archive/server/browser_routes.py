@@ -469,7 +469,10 @@ def register_browser_routes(
     @app.post("/api/v1/auth/totp/enrollment")
     async def begin_totp(request: Request, body: TotpEnrollmentRequest) -> Response:
         gate.guard_origin(request)
-        context = gate.require_fresh(request)
+        context = gate.require(request)
+        lock_enabled = gate.lock_enabled(context)
+        if lock_enabled and gate.reauth is not None and not gate.reauth.has_fresh(context.session_id):
+            raise ArchiveError(ErrorCode.REMOTE_REAUTH_FRESH_REQUIRED)
         try:
             enrollment = await run_in_threadpool(
                 store.begin_totp_enrollment,
@@ -481,6 +484,8 @@ def register_browser_routes(
             return _throttled_response(error)
         except BrowserAuthRejected:
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
+        if not lock_enabled and gate.reauth is not None:
+            await run_in_threadpool(gate.reauth.mark_password_fresh, context.session_id)
         return JSONResponse(
             content={"secret": enrollment.secret, "otpauth_uri": enrollment.otpauth_uri}
         )
@@ -505,7 +510,10 @@ def register_browser_routes(
     @app.post("/api/v1/auth/totp/disable")
     async def disable_totp(request: Request, body: TotpDisableRequest) -> Response:
         gate.guard_origin(request)
-        context = gate.require_fresh(request)
+        context = gate.require(request)
+        lock_enabled = gate.lock_enabled(context)
+        if lock_enabled and gate.reauth is not None and not gate.reauth.has_fresh(context.session_id):
+            raise ArchiveError(ErrorCode.REMOTE_REAUTH_FRESH_REQUIRED)
         source = request_source(request, gate.trusted_proxies)
         try:
             await run_in_threadpool(
@@ -519,6 +527,8 @@ def register_browser_routes(
             return _throttled_response(error)
         except BrowserAuthRejected:
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
+        if not lock_enabled and gate.reauth is not None:
+            await run_in_threadpool(gate.reauth.mark_password_fresh, context.session_id)
         return JSONResponse(content={"totp_enabled": False})
 
 

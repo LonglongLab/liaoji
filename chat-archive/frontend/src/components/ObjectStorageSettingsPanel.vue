@@ -223,7 +223,7 @@ const submit = async (): Promise<void> => {
     actionMessage.value = "已验证并保存，附件存储现在可用。";
     await configQuery.refetch();
   } catch (error: unknown) {
-    proof.value?.requireProof(error);
+    if (proof.value?.requireProof(error)) return;
     // Only the stable, already-sanitised message reaches the screen; the
     // provider's own error text never leaves the server.
     actionError.value = describeFailure(

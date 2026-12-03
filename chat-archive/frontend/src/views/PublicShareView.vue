@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 
@@ -167,13 +168,14 @@ onBeforeUnmount(() => {
         </AppAction>
       </header>
 
-      <p
+      <AppNotice
         v-if="downloadError !== null"
+        tone="danger"
+        layout="inline"
         class="public-share-error"
-        role="alert"
       >
         {{ downloadError }}
-      </p>
+      </AppNotice>
 
       <div class="public-share-stream transcript-window-channel">
         <div
@@ -289,11 +291,5 @@ onBeforeUnmount(() => {
 
 .public-share-error {
   margin: 0 0 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--warn-border);
-  border-radius: var(--radius-btn);
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 13px;
 }
 </style>

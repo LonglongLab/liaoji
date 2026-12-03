@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { useRouter } from "vue-router";
 
@@ -169,15 +170,25 @@ const finish = async (): Promise<void> => {
           >
             安装令牌已带入
           </p>
-          <div v-else-if="prefilledRejected" class="notice-warn auth-error">
-            <div role="alert">
-              <strong>没能完成设置</strong>
-              <p>请重新取得安装助手显示的设置链接，或手工输入新的引导令牌。</p>
-            </div>
-            <AppAction type="button" variant="quiet" :disabled="auth.busy" @click="useManualToken">
-              手工输入引导令牌
-            </AppAction>
-          </div>
+          <AppNotice
+            v-else-if="prefilledRejected"
+            tone="danger"
+            layout="callout"
+            title="没能完成设置"
+            class="auth-error"
+          >
+            <p>请重新取得安装助手显示的设置链接，或手工输入新的引导令牌。</p>
+            <template #actions>
+              <AppAction
+                type="button"
+                variant="secondary"
+                :disabled="auth.busy"
+                @click="useManualToken"
+              >
+                手工输入引导令牌
+              </AppAction>
+            </template>
+          </AppNotice>
           <details
             v-else
             class="server-help"
@@ -449,15 +460,18 @@ const finish = async (): Promise<void> => {
           </AppAction>
         </template>
 
-        <p
+        <AppNotice
           v-if="errorText !== null && !prefilledRejected"
-          class="notice-warn auth-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="没能完成这一步"
+          class="auth-error"
         >
-          <strong>没能完成这一步</strong>
-          {{ errorText }}
-          <span v-if="throttledSeconds !== null">请等待约 {{ throttledSeconds }} 秒后重试。</span>
-        </p>
+          <p>
+            {{ errorText }}
+            <span v-if="throttledSeconds !== null">请等待约 {{ throttledSeconds }} 秒后重试。</span>
+          </p>
+        </AppNotice>
       </div>
     </section>
   </AppShell>

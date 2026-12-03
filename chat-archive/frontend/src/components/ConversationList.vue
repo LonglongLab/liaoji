@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, watch } from "vue";
 
 import type { SearchHit, SearchIndexStatus } from "@/api/archiveApi";
@@ -240,37 +241,43 @@ const onScroll = (event: Event): void => {
       @scroll="onScroll"
     >
       <template v-if="searchActive">
-        <div
+        <AppNotice
           v-if="sharedErrorText !== null"
-          class="notice-warn conv-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="搜索暂时不可用"
+          class="conv-error"
         >
-          <strong>搜索暂时不可用</strong>
           <p>{{ sharedErrorText }}</p>
-          <AppAction
-            class="text-action"
-            type="button"
-            @click="retryAll"
-          >
-            重试
-          </AppAction>
-        </div>
+          <template #actions>
+            <AppAction
+              variant="secondary"
+              type="button"
+              @click="retryAll"
+            >
+              重试
+            </AppAction>
+          </template>
+        </AppNotice>
 
-        <div
+        <AppNotice
           v-else-if="errorText !== null"
-          class="notice-warn conv-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="会话名称检索失败"
+          class="conv-error"
         >
-          <strong>会话名称检索失败</strong>
           <p>{{ errorText }}</p>
-          <AppAction
-            class="text-action"
-            type="button"
-            @click="emit('retry')"
-          >
-            重试
-          </AppAction>
-        </div>
+          <template #actions>
+            <AppAction
+              variant="secondary"
+              type="button"
+              @click="emit('retry')"
+            >
+              重试
+            </AppAction>
+          </template>
+        </AppNotice>
 
         <section
           v-if="conversationMatches.length > 0"
@@ -317,30 +324,34 @@ const onScroll = (event: Event): void => {
           </p>
         </section>
 
-        <div
+        <AppNotice
           v-if="serverSearchEnabled && searchErrorText !== null && sharedErrorText === null"
-          class="notice-warn conv-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="聊天记录检索失败"
+          class="conv-error"
         >
-          <strong>聊天记录检索失败</strong>
           <p>{{ searchErrorText }}</p>
-          <AppAction
-            class="text-action"
-            type="button"
-            @click="emit('retry-search')"
-          >
-            重试
-          </AppAction>
-        </div>
+          <template #actions>
+            <AppAction
+              variant="secondary"
+              type="button"
+              @click="emit('retry-search')"
+            >
+              重试
+            </AppAction>
+          </template>
+        </AppNotice>
 
-        <div
+        <AppNotice
           v-else-if="serverSearchEnabled && searchErrorText === null && searchIndexStatus === 'unavailable'"
-          class="notice-warn conv-error"
-          role="status"
+          tone="info"
+          layout="inline"
+          title="搜索索引尚未建立"
+          class="conv-error"
         >
-          <strong>搜索索引尚未建立</strong>
-          <p>当前只能匹配会话名称；请在下一次增量导入中启用搜索索引。</p>
-        </div>
+          <p>当前只能匹配会话名称；请先在搜索页开启正文搜索。</p>
+        </AppNotice>
 
         <section
           v-if="serverSearchEnabled && messageGroups.length > 0"
@@ -424,21 +435,24 @@ const onScroll = (event: Event): void => {
       </template>
 
       <template v-else>
-        <div
+        <AppNotice
           v-if="errorText !== null"
-          class="notice-warn conv-error"
-          role="alert"
+          tone="danger"
+          layout="inline"
+          title="会话列表加载失败"
+          class="conv-error"
         >
-          <strong>会话列表加载失败</strong>
           <p>{{ errorText }}</p>
-          <AppAction
-            class="text-action"
-            type="button"
-            @click="emit('retry')"
-          >
-            重新加载
-          </AppAction>
-        </div>
+          <template #actions>
+            <AppAction
+              variant="secondary"
+              type="button"
+              @click="emit('retry')"
+            >
+              重新加载
+            </AppAction>
+          </template>
+        </AppNotice>
         <p
           v-else-if="loading"
           class="conv-hint"

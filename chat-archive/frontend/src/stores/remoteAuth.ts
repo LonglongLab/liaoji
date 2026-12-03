@@ -33,6 +33,7 @@ interface RemoteAuthState {
   enrollment: TotpEnrollment | null;
   recoveryCodes: string[];
   quickUnlockIntro: boolean;
+  quickUnlockFocusPending: boolean;
 }
 
 const failureFrom = (error: unknown): AuthFailure => {
@@ -58,6 +59,7 @@ export const useRemoteAuthStore = defineStore("remoteAuth", {
     enrollment: null,
     recoveryCodes: [],
     quickUnlockIntro: false,
+    quickUnlockFocusPending: false,
   }),
   actions: {
     reset(): void {
@@ -67,6 +69,7 @@ export const useRemoteAuthStore = defineStore("remoteAuth", {
       this.enrollment = null;
       this.recoveryCodes = [];
       this.quickUnlockIntro = false;
+      this.quickUnlockFocusPending = false;
     },
 
     presentQuickUnlockIntro(): void {
@@ -80,6 +83,14 @@ export const useRemoteAuthStore = defineStore("remoteAuth", {
     },
     dismissQuickUnlockIntro(): void {
       this.quickUnlockIntro = false;
+    },
+    requestQuickUnlockFocus(): void {
+      this.quickUnlockFocusPending = true;
+    },
+    consumeQuickUnlockFocus(): boolean {
+      if (!this.quickUnlockFocusPending) return false;
+      this.quickUnlockFocusPending = false;
+      return true;
     },
 
     clearFailure(): void {

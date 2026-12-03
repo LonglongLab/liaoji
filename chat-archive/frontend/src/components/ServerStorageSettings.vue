@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { ArchiveApiError, type BackupConfig, type BackupRunList, type ObjectStorageConfig } from "@/api/archiveApi";
 import { formatBinaryMiB } from "@/utils/format";
@@ -139,8 +140,9 @@ const save = async (): Promise<void> => {
     if (isBackup.value && !props.setup) void loadRuns();
     emit("saved");
   } catch (error: unknown) {
-    proof.value?.requireProof(error);
-    actionError.value = error instanceof ArchiveApiError ? error.message : "连接测试失败，原配置继续生效。";
+    if (!proof.value?.requireProof(error)) {
+      actionError.value = error instanceof ArchiveApiError ? error.message : "连接测试失败，原配置继续生效。";
+    }
   } finally { busy.value = false; }
 };
 const run = async (): Promise<void> => {
@@ -182,7 +184,11 @@ const disable = async (): Promise<void> => {
   if (busy.value || manager === null || !manager.ready) return;
   busy.value = true;
   try { if (!(await manager.authorize())) return; backup.value = await api.disableBrowserBackup(); editing.value = false; message.value = "已停用，已有备份仍保留。"; }
-  catch (error: unknown) { manager.requireProof(error); actionError.value = error instanceof ArchiveApiError ? error.message : "未能停用备份。"; }
+  catch (error: unknown) {
+    if (!manager.requireProof(error)) {
+      actionError.value = error instanceof ArchiveApiError ? error.message : "未能停用备份。";
+    }
+  }
   finally { busy.value = false; clearSecrets(); }
 };
 </script>
@@ -276,6 +282,8 @@ const disable = async (): Promise<void> => {
           <ServerManagementFields
             ref="runProof"
             :disabled="busy"
+            :autofocus="true"
+            @submit="confirmRun"
           />
           <div class="button-row">
             <AppAction
@@ -345,12 +353,13 @@ const disable = async (): Promise<void> => {
             >
               {{ storage?.bucket }} / {{ form.prefix }} · 共用目标与访问权限
             </p>
-            <p
+            <AppNotice
               v-if="same && storage?.provider === 'minio'"
-              class="notice-warn"
+              tone="amber"
+              layout="inline"
             >
               如与记录库同机，无法防护整机或磁盘损坏。
-            </p>
+            </AppNotice>
           </template>
           <div
             v-if="!same"
@@ -472,20 +481,20 @@ const disable = async (): Promise<void> => {
           </AppAction>
         </details>
       </form>
-      <p
+      <AppNotice
         v-if="actionError"
-        class="notice-warn"
-        role="alert"
+        tone="danger"
+        layout="inline"
       >
         {{ actionError }}
-      </p>
-      <p
+      </AppNotice>
+      <AppNotice
         v-if="message"
-        class="info-note"
-        role="status"
+        tone="safe"
+        layout="inline"
       >
         {{ message }}
-      </p>
+      </AppNotice>
     </template>
     <AppAction
       v-if="setup && (loading || loadError || !editing)"
@@ -500,18 +509,17 @@ const disable = async (): Promise<void> => {
   </section>
 </template>
 
-<!-- Intentionally unscoped: .server-help is shared with RemoteSetupView, .server-field with ServerManagementFields, and .server-field input styles child PasswordInput. -->
+<!-- Intentionally unscoped: .server-help is shared with RemoteSetupView, .server-field with setup forms. -->
 <style>
 .server-storage-panel { min-width: 0; }
 .server-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
 .server-panel-heading :is(h1, h2) { font-size: 1.25rem; margin: 0; }
 .server-panel-heading.is-embedded { justify-content: flex-end; margin-bottom: 12px; }
-.server-form-fields,
-.server-management-proof { border: 0; padding: 0; margin: 0; min-width: 0; }
+.server-form-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .server-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 18px 0; }
 .server-field { display: flex; flex-direction: column; gap: 7px; font-size: 0.875rem; min-width: 0; }
 .server-field > span { font-weight: 700; }
-.server-field input {
+.server-field input:not(.password-input-control) {
   width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px;
   border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit;
 }
@@ -522,11 +530,7 @@ const disable = async (): Promise<void> => {
 .server-help summary:before { content: "›"; font-size: 1.125rem; }
 .server-help[open] summary:before { transform: rotate(90deg); }
 .server-help p { line-height: 1.7; }
-.server-management-proof {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
-  border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 20px;
-}
-.server-management-proof legend { font-size: 0.8125rem; color: var(--ink-faint); padding: 0 10px 0 0; }
+.server-run-proof { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
 .server-backup-latest { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 4px 0 16px; }
 .server-backup-latest strong { font-size: 1.0625rem; color: var(--ink-strong); }
 .server-backup-latest span { font-size: 0.8125rem; color: var(--ink-soft); }
@@ -535,8 +539,7 @@ const disable = async (): Promise<void> => {
 .server-target-choice button { flex: 1; }
 .server-target-choice button[aria-pressed="true"] { border-color: var(--accent); background: var(--safe-bg); }
 @media (max-width: 47.99rem) {
-  .server-form-grid,
-  .server-management-proof {
+  .server-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .server-storage-panel .button-row {

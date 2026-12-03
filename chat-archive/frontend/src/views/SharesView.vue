@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { ArrowRight, Check, ChevronDown, CircleHelp, EllipsisVertical, Eye, Link2, Trash2 } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
@@ -239,28 +240,32 @@ const confirmDelete = async (): Promise<void> => {
       />
 
       <template v-else>
-        <div
+        <AppNotice
           v-if="loadError !== null"
+          tone="danger"
+          layout="bar"
           class="shares-error"
-          role="alert"
         >
           <span>{{ loadError }}</span>
-          <AppAction
-            type="button"
-            variant="secondary"
-            class="button secondary shares-link-button"
-            @click="load"
-          >
-            重试
-          </AppAction>
-        </div>
-        <p
+          <template #actions>
+            <AppAction
+              type="button"
+              variant="secondary"
+              class="button secondary shares-link-button"
+              @click="load"
+            >
+              重试
+            </AppAction>
+          </template>
+        </AppNotice>
+        <AppNotice
           v-if="actionError !== null"
+          tone="danger"
+          layout="inline"
           class="shares-error"
-          role="alert"
         >
           {{ actionError }}
-        </p>
+        </AppNotice>
         <div
           v-if="notice !== null"
           class="shares-notice"
@@ -441,13 +446,14 @@ const confirmDelete = async (): Promise<void> => {
               <Check aria-hidden="true" />归档中的原消息保留
             </li>
           </ul>
-          <p
+          <AppNotice
             v-if="deleteError !== null"
+            tone="danger"
+            layout="inline"
             class="shares-error"
-            role="alert"
           >
             {{ deleteError }}
-          </p>
+          </AppNotice>
           <div class="shares-confirm-actions">
             <AppAction
               ref="cancelButton"
@@ -529,7 +535,7 @@ const confirmDelete = async (): Promise<void> => {
 .shares-start { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px 21px; text-decoration: none; }
 .shares-start svg { width: 17px; height: 17px; }
 .shares-loading { color: var(--ink-soft); margin-top: 24px; }
-.shares-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 12px 0 0; padding: 10px 14px; border-radius: var(--radius-btn); font-size: 13px; border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn); }
+.shares-error { margin: 12px 0 0; }
 .shares-notice { position: fixed; z-index: 160; left: 50%; bottom: max(32px, calc(env(safe-area-inset-bottom) + 20px)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 40px); margin: 0; padding: 12px 19px; border-radius: 11px; background: var(--ink); color: var(--surface-pop); box-shadow: var(--shadow-pop); font-size: 14px; pointer-events: none; }
 .shares-notice svg { width: 18px; height: 18px; color: var(--accent); }
 .shares-confirm-scrim { position: fixed; inset: 0; z-index: 150; display: flex; align-items: center; justify-content: center; background: var(--scrim); padding: 20px; }

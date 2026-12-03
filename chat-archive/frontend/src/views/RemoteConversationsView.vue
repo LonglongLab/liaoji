@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
-import { Info } from "@lucide/vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
+import { Info, ShieldCheck } from "@lucide/vue";
 import { useQueryClient } from "@tanstack/vue-query";
 import { computed, provide, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -945,6 +946,25 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
   scrolledToKey = key;
   transcriptRef.value?.scrollToIndex(index, "center");
 });
+const navigatingToQuickUnlock = ref(false);
+const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+    return;
+  }
+  browserAuth.requestQuickUnlockFocus();
+  if (navigatingToQuickUnlock.value) return;
+  navigatingToQuickUnlock.value = true;
+  try {
+    await router.push("/remote/settings#security");
+  } catch {
+    // 懒加载 chunk 失效交由全局 router.onError / vite:preloadError 兜底；保留横幅避免静默消失。
+  } finally {
+    navigatingToQuickUnlock.value = false;
+    if (router.currentRoute.value.path === "/remote/settings") {
+      browserAuth.dismissQuickUnlockIntro();
+    }
+  }
+};
 </script>
 
 <template>
@@ -953,15 +973,36 @@ watch([highlightedRecordKey, renderMessages], ([key, messages]) => {
     mode="remote"
     :account-name="archiveId ?? undefined"
   >
-    <div v-if="browserAuth.quickUnlockIntro" class="notice-amber" role="note">
-      快捷解锁可用指纹或系统验证。
-      <AppAction to="/remote/settings#security" @click="browserAuth.dismissQuickUnlockIntro()">
-        设置快捷解锁
-      </AppAction>
-      <AppAction type="button" variant="quiet" @click="browserAuth.dismissQuickUnlockIntro()">
-        稍后再说
-      </AppAction>
-    </div>
+    <AppNotice
+      v-if="browserAuth.quickUnlockIntro"
+      tone="amber"
+      layout="bar"
+      role="note"
+      class="remote-quick-unlock-banner"
+    >
+      <template #icon>
+        <ShieldCheck :size="18" :stroke-width="1.9" />
+      </template>
+      <span>开启本机快捷解锁，下次可用指纹或系统验证直接进入。</span>
+      <template #actions>
+        <AppAction
+          to="/remote/settings#security"
+          variant="secondary"
+          :loading="navigatingToQuickUnlock"
+          @click="openQuickUnlockSetup"
+        >
+          设置快捷解锁
+        </AppAction>
+        <AppAction
+          type="button"
+          variant="quiet"
+          :disabled="navigatingToQuickUnlock"
+          @click="browserAuth.dismissQuickUnlockIntro()"
+        >
+          稍后再说
+        </AppAction>
+      </template>
+    </AppNotice>
     <section
       v-if="statusLoading"
       class="remote-unconfigured"

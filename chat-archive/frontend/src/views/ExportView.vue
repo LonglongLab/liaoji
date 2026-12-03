@@ -7,6 +7,7 @@ import { downloadBlob } from "@/utils/download";
 import { apiErrorMessage } from "@/utils/errors";
 import { useArchiveApi } from "@/api/injection";
 import WorkspaceAccountNotice from "@/components/WorkspaceAccountNotice.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import AppShell from "@/components/AppShell.vue";
 import ExportBuilderForm from "@/components/ExportBuilderForm.vue";
 import ExportHistoryList from "@/components/ExportHistoryList.vue";
@@ -474,13 +475,14 @@ const jobFocused = computed(() => {
           >
             {{ deletionNotice }}
           </p>
-          <div
+          <AppNotice
             v-if="actionError !== null"
-            role="alert"
-            class="notice-warn"
+            tone="danger"
+            layout="inline"
+            class="export-action-error"
           >
             {{ actionError }}
-          </div>
+          </AppNotice>
           <ExportHistoryList
             :items="historyQuery.data.value ?? []"
             :allow-folder="workspace.canOpenFolder.value"

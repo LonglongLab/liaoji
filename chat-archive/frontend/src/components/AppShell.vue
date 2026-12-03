@@ -228,11 +228,14 @@ onBeforeUnmount(() => {
     >
       <div
         class="onboarding-topbar"
-        :class="{ 'has-native-controls': nativeWindowReady }"
+        :class="{
+          'has-native-controls': nativeWindowReady,
+          'has-topbar-extra': Boolean($slots['topbar-extra']),
+        }"
       >
         <div
           class="brand-row"
-          aria-label="聊记，本地聊天档案"
+          :aria-label="shellMeta.brandAriaLabel"
         >
           <img
             class="brand-mark"
@@ -243,6 +246,16 @@ onBeforeUnmount(() => {
           <div class="brand-name">
             聊记
           </div>
+        </div>
+        <div
+          v-if="$slots['topbar-extra']"
+          class="onboarding-topbar-extra"
+        >
+          <span
+            class="topbar-divider"
+            aria-hidden="true"
+          />
+          <slot name="topbar-extra" />
         </div>
         <div
           v-if="nativeWindowReady"

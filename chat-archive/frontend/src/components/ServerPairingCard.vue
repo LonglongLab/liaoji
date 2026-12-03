@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice from "@/components/ui/AppNotice.vue";
 import { ArchiveApiError, type IssuedPairingCode } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
@@ -87,8 +88,9 @@ const issue = async (): Promise<void> => {
     });
   } catch (error: unknown) {
     if (!isLive() || version !== generation) return;
-    manager.requireProof(error);
-    errorText.value = error instanceof ArchiveApiError ? error.message : "生成失败，请重试。";
+    if (!manager.requireProof(error)) {
+      errorText.value = error instanceof ArchiveApiError ? error.message : "生成失败，请重试。";
+    }
   } finally { if (isLive() && version === generation) busy.value = false; }
 };
 const restart = async (): Promise<void> => {
@@ -162,6 +164,9 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
           ref="proof"
           :setup="setup"
           :disabled="busy"
+          :hide-heading="!setup"
+          :autofocus="!setup"
+          @submit="issue"
         />
       </div>
       <div
@@ -218,13 +223,13 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
           >
             到要连接的电脑上粘贴
           </p>
-          <p
+          <AppNotice
             v-if="copyFailed"
-            role="alert"
-            class="notice-warn"
+            tone="danger"
+            layout="inline"
           >
             复制失败，请手动复制
-          </p>
+          </AppNotice>
           <details
             :open="copyFailed"
             class="pair-manual"
@@ -241,13 +246,14 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
         </template>
       </template>
       <template v-else-if="opened">
-        <p
+        <AppNotice
           v-if="errorText"
-          role="alert"
+          tone="danger"
+          layout="inline"
           class="pair-failed"
         >
           生成失败：{{ errorText }}
-        </p>
+        </AppNotice>
         <AppAction
           class="button primary pair-continue"
           variant="primary"
