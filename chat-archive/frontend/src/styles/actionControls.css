@@ -42,13 +42,13 @@
 
 .app-action.app-action--primary {
   background: var(--accent-solid);
-  color: var(--surface-pop);
+  color: var(--on-accent);
   font-weight: 700;
 }
 
 .app-action.app-action--primary:not(:disabled, [aria-disabled="true"]):hover {
-  background: var(--accent-ink);
-  color: var(--surface-pop);
+  background: var(--accent-hover);
+  color: var(--on-accent);
 }
 
 .app-action.app-action--inline {

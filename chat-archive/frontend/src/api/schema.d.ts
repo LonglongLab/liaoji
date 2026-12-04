@@ -1103,6 +1103,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/semantic-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 桌面端异步对话片段语义搜索（PSU-2.295 / BASE-001）
+         * @description 与 `/api/v1/search` 异步解耦；仅在桌面本地端注册。向量库为本地 `semantic.sqlite` （int8 量化 + `sqlite-vec`），向量由已配对自托管 SQLite 远端 `/embeddings` 或自定义 OpenAI 兼容 Embedding API 生成。未开启、回填进行中或离线时诚实返回 `semantic_status`、 `indexed_ratio` 与 `covered_until`。
+         */
+        get: operations["localSemanticSearch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取桌面端语义检索配置摘要（永不回显完整 API Key） */
+        get: operations["getLocalSemanticConfig"];
+        /** 更新桌面端语义检索配置（切换向量空间时须显式确认重建，关闭时可选清空索引） */
+        put: operations["updateLocalSemanticConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic/config/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 测试桌面端目标向量来源连通性与探针握手兼容性（不保存配置） */
+        post: operations["testLocalSemanticConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取桌面端本地语义索引状态、磁盘占用与可选的远端可用性探测 */
+        get: operations["getLocalSemanticStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 显式确认清空并重建桌面端语义索引，或暂停/恢复后台回填 */
+        post: operations["rebuildLocalSemanticIndex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/semantic-search": {
         parameters: {
             query?: never;
@@ -2920,8 +3009,13 @@ export interface components {
             snapshot_mode_available: boolean;
             snapshot_required: boolean;
             accounts_detected: number;
-            /** @description 本地取钥适配是否支持所探测微信版本；未知或不适用时为 null，false 不影响已有密钥。 */
+            /** @description 本地取钥适配是否支持所探测微信版本（verified 与 compatible 均为 true）；未知或不适用时为 null，false 不影响已有密钥。 */
             key_version_supported?: boolean | null;
+            /**
+             * @description 本地取钥适配对当前微信版本的支持分级：verified（已实机验证）、compatible（主线浮动兼容，可尝试获取）、unsupported（暂不支持或预检未通过）；未知或不适用时为 null。
+             * @enum {string|null}
+             */
+            key_version_support_tier?: "verified" | "compatible" | "unsupported" | null;
             /** @description 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。 */
             available_key_methods: ("passive" | "debugger")[];
             /**
@@ -3561,7 +3655,7 @@ export interface components {
          * @description 能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。 归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里， 本枚举只固定名字，好让两端说的是同一件事。
          * @enum {string}
          */
-        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management";
+        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search";
         Capability: {
             id: components["schemas"]["CapabilityId"];
             /**
@@ -4336,6 +4430,18 @@ export interface components {
                 [key: string]: string;
             } | null;
             rollback_blocked_reason?: string | null;
+            /** @description 当前应用更新下载的实时进度（PSU-2.297）；未在下载时为空。 */
+            download_progress?: components["schemas"]["UpdateDownloadProgress"] | null;
+        };
+        UpdateDownloadProgress: {
+            version: string;
+            /** @enum {string} */
+            phase: "connecting" | "downloading" | "verifying";
+            downloaded_bytes: number;
+            total_bytes?: number | null;
+            speed_bytes_per_sec?: number | null;
+            eta_seconds?: number | null;
+            stalled?: boolean;
         };
         UpdatePostponeRequest: {
             version: string;
@@ -4731,6 +4837,59 @@ export interface components {
             elapsed_ms: number;
             vector_space_id?: string | null;
             error_code?: string | null;
+        };
+        /** @enum {string} */
+        LocalSemanticProviderMode: "disabled" | "remote_archive" | "openai_compatible_api";
+        LocalSemanticConfig: {
+            enabled: boolean;
+            provider: components["schemas"]["LocalSemanticProviderMode"];
+            credentials_readable: boolean;
+            has_api_key: boolean;
+            api_base_url: string | null;
+            api_model: string | null;
+            api_key_hint: string | null;
+            api_timeout_seconds: number;
+            api_max_concurrency: number;
+            min_score_threshold: number;
+            active_vector_space_id: string | null;
+            updated_at: number | null;
+            remote_configured: boolean;
+        };
+        LocalSemanticConfigUpdate: {
+            enabled: boolean;
+            provider: components["schemas"]["LocalSemanticProviderMode"];
+            api_base_url?: string | null;
+            api_model?: string | null;
+            api_key?: string | null;
+            /** @default 30 */
+            api_timeout_seconds: number;
+            /** @default 2 */
+            api_max_concurrency: number;
+            min_score_threshold?: number;
+            /** @default false */
+            confirm_rebuild_on_mismatch: boolean;
+            /** @default false */
+            clear_index: boolean;
+        };
+        LocalSemanticStatus: {
+            enabled: boolean;
+            provider: components["schemas"]["LocalSemanticProviderMode"];
+            /** @enum {string} */
+            state: "disabled" | "model_downloading" | "building" | "ready" | "space_mismatch" | "degraded";
+            indexed_chunks: number;
+            estimated_total_chunks: number | null;
+            indexed_ratio: number;
+            covered_until: number | null;
+            vector_space_id: string | null;
+            paused: boolean;
+            last_error_code: string | null;
+            storage_bytes: number;
+            has_vec_extension: boolean;
+            remote_configured: boolean;
+            remote_backend_type: string | null;
+            remote_semantic_enabled: boolean | null;
+            remote_semantic_state: string | null;
+            remote_vector_space_id: string | null;
         };
     };
     responses: {
@@ -6770,6 +6929,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoteSearchPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    localSemanticSearch: {
+        parameters: {
+            query: {
+                q: string;
+                source_account_id?: string;
+                conversation_id?: string[];
+                /** @description Unix 秒，含端点 */
+                date_from?: components["parameters"]["DateFrom"];
+                /** @description Unix 秒，含端点 */
+                date_to?: components["parameters"]["DateTo"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 语义检索命中页与当前语义索引/回填状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticSearchPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getLocalSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前桌面端语义配置摘要 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSemanticConfig"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateLocalSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalSemanticConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已保存的桌面端语义配置摘要；响应不含完整 API Key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSemanticConfig"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    testLocalSemanticConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalSemanticConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description 连通性与探针余弦相似度核验结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SemanticConfigVerification"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getLocalSemanticStatus: {
+        parameters: {
+            query?: {
+                probe_remote?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 桌面端语义索引运行与回填状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSemanticStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    rebuildLocalSemanticIndex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticRebuildRequest"];
+            };
+        };
+        responses: {
+            /** @description 操作已受理；返回最新桌面端语义索引状态 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSemanticStatus"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

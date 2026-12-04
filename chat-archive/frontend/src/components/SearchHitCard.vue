@@ -16,6 +16,8 @@ import { excerptAroundQuery, highlightParts, type HighlightPart } from "@/lib/hi
 import { isSearchHitPreviewable } from "@/lib/searchHitMedia";
 import { formatRelativeTime, formatSearchHitTime } from "@/utils/time";
 
+defineOptions({ inheritAttrs: false });
+
 const props = defineProps<{
   hit: SearchHit;
   conversationName?: string;
@@ -53,58 +55,69 @@ const highlightedSummary = computed<HighlightPart[]>(() =>
 </script>
 
 <template>
-  <button
-    class="search-hit-card"
-    type="button"
-    aria-label="定位到聊天位置"
-    :aria-describedby="showsThumbnailOnly ? undefined : summaryId"
+  <div
+    class="search-hit-card-wrap"
     :class="{ 'is-compact': compact, 'has-media': isSearchHitPreviewable(props.hit) }"
-    @click="emit('open', hit)"
   >
-    <div class="search-hit-card-main">
-      <AvatarBadge
-        :name="hitSenderName(hit)"
-        :src="hit.sender_avatar_ref"
-        :alt="`${hitSenderName(hit)}的头像`"
-        size="sm"
-      />
-      <div class="search-hit-copy">
-        <div class="search-hit-head panel-hit-head">
-          <span class="search-hit-head-lead">
-            <strong data-feedback-mask="conversation-name">{{ compact ? hitSenderName(hit) : (conversationName ?? hitSenderName(hit)) }}</strong>
-            <span
-              v-if="compact && voiceTranscript !== null && voiceDurationLabel !== null"
-              class="search-hit-voice-duration"
-            >· {{ voiceDurationLabel }}</span>
-          </span>
-          <time>{{ timeText }}</time>
+    <button
+      v-bind="$attrs"
+      class="search-hit-card"
+      type="button"
+      aria-label="定位到聊天位置"
+      :aria-describedby="showsThumbnailOnly ? undefined : summaryId"
+      :class="{ 'is-compact': compact, 'has-media': isSearchHitPreviewable(props.hit) }"
+      @click="emit('open', hit)"
+    >
+      <div class="search-hit-card-main">
+        <AvatarBadge
+          :name="hitSenderName(hit)"
+          :src="hit.sender_avatar_ref"
+          :alt="`${hitSenderName(hit)}的头像`"
+          size="sm"
+        />
+        <div class="search-hit-copy">
+          <div class="search-hit-head panel-hit-head">
+            <span class="search-hit-head-lead">
+              <strong data-feedback-mask="conversation-name">{{ compact ? hitSenderName(hit) : (conversationName ?? hitSenderName(hit)) }}</strong>
+              <span
+                v-if="compact && voiceTranscript !== null && voiceDurationLabel !== null"
+                class="search-hit-voice-duration"
+              >· {{ voiceDurationLabel }}</span>
+            </span>
+            <time>{{ timeText }}</time>
+          </div>
+          <div
+            v-if="!compact"
+            class="search-hit-meta"
+          >
+            <span data-feedback-mask="sender-name">{{ hitSenderName(hit) }}</span>
+            <span>· {{ voiceTranscript !== null && voiceDurationLabel !== null ? voiceDurationLabel : hitTypeLabel(hit) }}</span>
+            <span v-if="hit.has_attachment">· 含附件</span>
+          </div>
+          <span
+            v-if="!showsThumbnailOnly"
+            :id="summaryId"
+            data-feedback-mask="message-preview"
+            class="search-hit-snippet panel-hit-body"
+            :class="{ 'is-transcript': voiceTranscript !== null }"
+          ><span
+            v-if="voiceTranscript !== null"
+            class="search-stt-tag"
+            data-testid="search-hit-stt-badge"
+          >机器转写</span><span
+            v-if="voiceTranscript?.low_confidence"
+            class="search-stt-tag search-stt-tag-low"
+            data-testid="search-hit-stt-low-confidence"
+          >可能有误</span><EmoticonText :parts="highlightedSummary" /></span>
         </div>
-        <div
-          v-if="!compact"
-          class="search-hit-meta"
-        >
-          <span data-feedback-mask="sender-name">{{ hitSenderName(hit) }}</span>
-          <span>· {{ voiceTranscript !== null && voiceDurationLabel !== null ? voiceDurationLabel : hitTypeLabel(hit) }}</span>
-          <span v-if="hit.has_attachment">· 含附件</span>
-        </div>
-        <span
-          v-if="!showsThumbnailOnly"
-          :id="summaryId"
-          data-feedback-mask="message-preview"
-          class="search-hit-snippet panel-hit-body"
-          :class="{ 'is-transcript': voiceTranscript !== null }"
-        ><span
-          v-if="voiceTranscript !== null"
-          class="search-stt-tag"
-          data-testid="search-hit-stt-badge"
-        >机器转写</span><span
-          v-if="voiceTranscript?.low_confidence"
-          class="search-stt-tag search-stt-tag-low"
-          data-testid="search-hit-stt-low-confidence"
-        >可能有误</span><EmoticonText :parts="highlightedSummary" /></span>
       </div>
-    </div>
-    <!-- 只给真的能预览的附件留位置：文件消息没有缩略图，不该占一块「媒体暂不可用」。 -->
+      <span
+        class="search-hit-locate"
+      >
+        定位到聊天位置
+      </span>
+    </button>
+    <!-- 只给真的能预览的附件留位置：与定位按钮同级排布，避免交互控件嵌套。 -->
     <SearchHitMediaPreview
       v-if="isSearchHitPreviewable(hit)"
       :hit="hit"
@@ -112,10 +125,5 @@ const highlightedSummary = computed<HighlightPart[]>(() =>
       :load-thumbnail="loadThumbnail"
       @open-media="emit('open-media', hit)"
     />
-    <span
-      class="search-hit-locate"
-    >
-      定位到聊天位置
-    </span>
-  </button>
+  </div>
 </template>

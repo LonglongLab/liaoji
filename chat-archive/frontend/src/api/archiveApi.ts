@@ -62,6 +62,10 @@ export type SemanticConfig = components["schemas"]["SemanticConfig"];
 export type SemanticConfigUpdate = components["schemas"]["SemanticConfigUpdate"];
 export type SemanticConfigVerification = components["schemas"]["SemanticConfigVerification"];
 export type SemanticStatus = components["schemas"]["SemanticStatus"];
+export type LocalSemanticProviderMode = components["schemas"]["LocalSemanticProviderMode"];
+export type LocalSemanticConfig = components["schemas"]["LocalSemanticConfig"];
+export type LocalSemanticConfigUpdate = components["schemas"]["LocalSemanticConfigUpdate"];
+export type LocalSemanticStatus = components["schemas"]["LocalSemanticStatus"];
 export type SemanticRebuildRequest = components["schemas"]["SemanticRebuildRequest"];
 export type SemanticMatchedSubstring = components["schemas"]["SemanticMatchedSubstring"];
 export type SemanticPreviewMessage = components["schemas"]["SemanticPreviewMessage"];
@@ -217,6 +221,7 @@ export type StorageReclaimPreview = components["schemas"]["StorageReclaimPreview
  */
 export type SearchIndexStatus = components["schemas"]["SearchPage"]["index_status"];
 export type UpdateStatus = components["schemas"]["UpdateStatus"];
+export type UpdateDownloadProgress = components["schemas"]["UpdateDownloadProgress"];
 // 界面向后端「投递」一次检查的理由（PSU-2.222）。manual 以外都立即返回、不等网络。
 export type UpdateCheckTrigger = NonNullable<components["schemas"]["UpdateCheckRequest"]["trigger"]>;
 export type SyncHealth = components["schemas"]["SyncHealth"];
@@ -388,6 +393,15 @@ export interface ArchiveApi {
   testRemoteSemanticConfig(input: SemanticConfigUpdate): Promise<SemanticConfigVerification>;
   getRemoteSemanticStatus(): Promise<SemanticStatus>;
   rebuildRemoteSemanticIndex(input?: SemanticRebuildRequest): Promise<SemanticStatus>;
+  localSemanticSearch(
+    q: string,
+    options?: RemoteSemanticSearchOptions,
+  ): Promise<SemanticSearchPage>;
+  getLocalSemanticConfig(): Promise<LocalSemanticConfig>;
+  updateLocalSemanticConfig(input: LocalSemanticConfigUpdate): Promise<LocalSemanticConfig>;
+  testLocalSemanticConfig(input: LocalSemanticConfigUpdate): Promise<SemanticConfigVerification>;
+  getLocalSemanticStatus(options?: { probeRemote?: boolean }): Promise<LocalSemanticStatus>;
+  rebuildLocalSemanticIndex(input?: SemanticRebuildRequest): Promise<LocalSemanticStatus>;
   getRemoteAttachmentUrl(blobId: string, options?: MediaRequestOptions): Promise<RemoteAttachmentUrl>;
   /**
    * 入参是**主工件**的标识（`attachment_refs` 里那一个）。缩略图自己的标识由
@@ -1301,6 +1315,32 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         ),
       );
     },
+    async localSemanticSearch(q, options = {}) {
+      const query: {
+        q: string;
+        limit?: number;
+        source_account_id?: string;
+        conversation_id?: string[];
+        date_from?: number;
+        date_to?: number;
+      } = { q };
+      if (options.limit !== undefined) query.limit = options.limit;
+      if (options.sourceAccountId !== undefined) {
+        query.source_account_id = options.sourceAccountId;
+      }
+      if (options.conversationIds?.length) query.conversation_id = options.conversationIds;
+      if (options.dateFrom !== undefined) query.date_from = options.dateFrom;
+      if (options.dateTo !== undefined) query.date_to = options.dateTo;
+      return unwrap(
+        await observeSearchRequest("local", () =>
+          client.GET("/api/v1/semantic-search", {
+            params: { query },
+            headers: requestHeaders(),
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+          }),
+        ),
+      );
+    },
     async completeBrowserSetup(bootstrapToken, password) {
       return unwrap(
         await client.POST("/api/v1/auth/bootstrap", {
@@ -1571,6 +1611,45 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     async rebuildRemoteSemanticIndex(input = { confirm: true, action: "rebuild" }) {
       return unwrap(
         await client.POST("/api/v1/remote/semantic/rebuild", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getLocalSemanticConfig() {
+      return unwrap(
+        await client.GET("/api/v1/semantic/config", { headers: requestHeaders() }),
+      );
+    },
+    async updateLocalSemanticConfig(input) {
+      return unwrap(
+        await client.PUT("/api/v1/semantic/config", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async testLocalSemanticConfig(input) {
+      return unwrap(
+        await client.POST("/api/v1/semantic/config/test", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getLocalSemanticStatus(options = {}) {
+      return unwrap(
+        await client.GET("/api/v1/semantic/status", {
+          params: {
+            query: options.probeRemote ? { probe_remote: true } : {},
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async rebuildLocalSemanticIndex(input = { confirm: true, action: "rebuild" }) {
+      return unwrap(
+        await client.POST("/api/v1/semantic/rebuild", {
           body: input,
           headers: requestHeaders(),
         }),

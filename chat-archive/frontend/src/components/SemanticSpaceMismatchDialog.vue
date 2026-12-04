@@ -8,16 +8,22 @@ import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
 import { formatCanaryCosine } from "@/lib/semanticSettings";
 
-const props = defineProps<{
-  open: boolean;
-  busy: boolean;
-  currentSpaceId: string | null;
-  currentDim: number | null;
-  targetSpaceId: string | null;
-  targetDim: number | null;
-  canaryCosine: number | null;
-  errorText: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    busy: boolean;
+    currentSpaceId: string | null;
+    currentDim: number | null;
+    targetSpaceId: string | null;
+    targetDim: number | null;
+    canaryCosine: number | null;
+    errorText: string | null;
+    requireServerProof?: boolean;
+  }>(),
+  {
+    requireServerProof: true,
+  },
+);
 
 const emit = defineEmits<{
   close: [];
@@ -42,7 +48,7 @@ watch(
 
 const onConfirm = async (): Promise<void> => {
   if (!ack.value || effectiveBusy.value) return;
-  const manager = proof.value;
+  const manager = props.requireServerProof ? proof.value : null;
   if (manager !== null) {
     authorizing.value = true;
     let verified: boolean;
@@ -57,7 +63,7 @@ const onConfirm = async (): Promise<void> => {
 };
 
 defineExpose({
-  requireProof: (error: unknown) => proof.value?.requireProof(error),
+  requireProof: (error: unknown): boolean => proof.value?.requireProof(error) ?? false,
 });
 </script>
 
@@ -95,6 +101,7 @@ defineExpose({
       <span>我已知晓：切换空间将清空存量向量并重建。原消息与字面检索不受影响。</span>
     </label>
     <ServerManagementFields
+      v-if="requireServerProof"
       ref="proof"
       :disabled="effectiveBusy"
       @submit="onConfirm"
@@ -119,7 +126,7 @@ defineExpose({
         type="button"
         variant="primary"
         data-testid="semantic-confirm-rebuild"
-        :disabled="effectiveBusy || !ack || proof?.ready !== true"
+        :disabled="effectiveBusy || !ack || (requireServerProof && proof?.ready !== true)"
         @click="onConfirm"
       >
         清空并重建语义索引

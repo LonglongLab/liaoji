@@ -10,6 +10,7 @@ import { workspaceKey } from "@/lib/workspaceContext";
 import AppShell from "@/components/AppShell.vue";
 import AboutSection from "@/components/AboutSection.vue";
 import AgentAccessSection from "@/components/AgentAccessSection.vue";
+import AppearanceSettingsPanel from "@/components/AppearanceSettingsPanel.vue";
 import BackupSettingsPanel from "@/components/BackupSettingsPanel.vue";
 import QrCode from "@/components/QrCode.vue";
 import RemoteReauthSection from "@/components/RemoteReauthSection.vue";
@@ -51,6 +52,7 @@ const groups = [
   { id: "remote", label: "远程与备份", capability: null },
   { id: "semantic", label: "语义检索", capability: "semantic-management" },
   { id: "agent-access", label: "授权管理", capability: "agent-access" },
+  { id: "appearance", label: "外观", capability: null },
   { id: "about", label: "关于", capability: null },
 ] as const;
 type GroupId = (typeof groups)[number]["id"];
@@ -400,6 +402,7 @@ const disableTotp = async (): Promise<void> => {
                   <small v-else-if="group.id === 'remote'">附件存储与定期备份</small>
                   <small v-else-if="group.id === 'semantic'">模型、外部 API 与索引状态</small>
                   <small v-else-if="group.id === 'agent-access'">{{ stateOf('agent-access') === 'not_configured' ? '归档尚未配置' : 'AI 助手连接与授权范围' }}</small>
+                  <small v-else-if="group.id === 'appearance'">页面风格与深浅模式</small>
                   <small v-else-if="group.id === 'about'">版本、许可证与答谢</small>
                 </span><span
                   class="remote-settings-chevron"
@@ -783,6 +786,10 @@ const disableTotp = async (): Promise<void> => {
             :consent-id="consentId"
             :addition-ticket="typeof route.query.mcp_add === 'string' ? route.query.mcp_add : undefined"
           />
+          <AppearanceSettingsPanel
+            v-if="selectedGroup === 'appearance'"
+            id="appearance"
+          />
           <AboutSection v-if="selectedGroup === 'about'" />
         </div>
       </div>
@@ -914,7 +921,7 @@ const disableTotp = async (): Promise<void> => {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  color: #1d6a45;
+  color: var(--accent-ink);
   font-size: 13px;
 }
 .remote-device-state::before {
@@ -936,8 +943,8 @@ const disableTotp = async (): Promise<void> => {
   cursor: pointer;
 }
 .remote-device-revoke:hover {
-  background: #b2412f12;
-  color: #b2412f;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 .remote-device-row {
   flex-wrap: wrap;
@@ -947,14 +954,14 @@ const disableTotp = async (): Promise<void> => {
   min-width: 60px;
 }
 .remote-device-revoke:focus-visible {
-  outline: 2px solid #1d6a45;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .remote-pairing-panel {
   box-sizing: border-box;
   max-width: 640px;
   padding: 20px 24px;
-  border: 1px solid #e9e3d6;
+  border: 1px solid var(--rule);
   border-radius: 18px;
   background: var(--surface-pop);
 }

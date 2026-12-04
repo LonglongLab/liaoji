@@ -1,5 +1,9 @@
 import {
   ArchiveApiError,
+  type LocalSemanticConfig,
+  type LocalSemanticConfigUpdate,
+  type LocalSemanticProviderMode,
+  type LocalSemanticStatus,
   type SemanticConfig,
   type SemanticConfigUpdate,
   type SemanticConfigVerification,
@@ -7,7 +11,27 @@ import {
   type SemanticStatus,
 } from "@/api/archiveApi";
 
+export type RemoteDiagnosticKind = "unbound" | "unsupported" | "disabled" | "ready" | "unknown";
+export type LocalSemanticSourceKind =
+  | "locked"
+  | "api"
+  | "remote_ready"
+  | "unbound"
+  | "unsupported"
+  | "disabled"
+  | "remote_other";
+
 export type SemanticQuickAction = "enable" | "pause" | "resume" | "disable" | "rebuild";
+
+export interface LocalSemanticFormState {
+  provider: LocalSemanticProviderMode;
+  apiBaseUrl: string;
+  apiModel: string;
+  apiKey: string;
+  apiTimeoutSeconds: number;
+  apiMaxConcurrency: number;
+  minScoreThreshold: number;
+}
 
 export interface SemanticFormState {
   provider: SemanticProviderMode;
@@ -139,3 +163,118 @@ export const isSpaceMismatchVerification = (
   result !== null &&
   (result.requires_rebuild ||
     (!result.space_compatible && result.failure_code === "SEMANTIC_SPACE_MISMATCH"));
+
+export const resolveRemoteDiagnosticKind = (
+  config: LocalSemanticConfig | null,
+  status: LocalSemanticStatus | null,
+): RemoteDiagnosticKind => {
+  const configured = status?.remote_configured ?? config?.remote_configured ?? false;
+  if (!configured) return "unbound";
+  if (status === null) return "unknown";
+  if (status.remote_semantic_enabled === true) return "ready";
+  if (status.remote_semantic_enabled === false) {
+    if (
+      status.remote_backend_type === "self_hosted_sqlite" &&
+      status.remote_semantic_state === "disabled"
+    ) {
+      return "disabled";
+    }
+    return "unsupported";
+  }
+  return "unknown";
+};
+
+export const hasSavedLocalCustomApi = (config: LocalSemanticConfig | null): boolean =>
+  config !== null &&
+  config.credentials_readable &&
+  config.api_base_url !== null &&
+  config.api_base_url.trim() !== "" &&
+  config.api_model !== null &&
+  config.api_model.trim() !== "";
+
+export const resolveLocalSourceKind = (
+  config: LocalSemanticConfig | null,
+  remoteKind: RemoteDiagnosticKind,
+  remoteDisabled: boolean,
+): LocalSemanticSourceKind => {
+  if (config?.credentials_readable === false) return "locked";
+  if (
+    config?.provider === "openai_compatible_api" ||
+    (hasSavedLocalCustomApi(config) && remoteDisabled)
+  ) {
+    return "api";
+  }
+  if (remoteKind === "ready") return "remote_ready";
+  if (remoteKind === "unbound") return "unbound";
+  if (remoteKind === "unsupported") return "unsupported";
+  if (remoteKind === "disabled") return "disabled";
+  return "remote_other";
+};
+
+export const formatLocalApiSourceSummary = (config: LocalSemanticConfig | null): string => {
+  if (config === null) return "自定义 API";
+  const parts = ["自定义 API"];
+  if (config.api_model !== null && config.api_model.trim() !== "") {
+    parts.push(config.api_model.trim());
+  }
+  if (config.api_key_hint !== null && config.api_key_hint.trim() !== "") {
+    parts.push(config.api_key_hint.trim());
+  }
+  return parts.join(" · ");
+};
+
+export const formatLocalSemanticMainSub = (
+  status: LocalSemanticStatus | null,
+  canEnableDirectly: boolean,
+): string => {
+  if (status === null || !status.enabled || status.state === "disabled") {
+    return canEnableDirectly
+      ? "按含义补充搜索结果，本机不下载模型"
+      : "需先配置向量来源才能开启";
+  }
+  if (status.state === "building") {
+    return status.paused
+      ? "回填已暂停，可搜索已建完范围"
+      : "正在按时间倒序回填，不影响字面搜索";
+  }
+  if (status.state === "ready") {
+    return status.provider === "openai_compatible_api"
+      ? "自定义 API 已就绪，本机搜索已启用语义补充"
+      : "已就绪，本机搜索已启用语义补充";
+  }
+  if (status.state === "space_mismatch") return "向量空间已变化，需确认重建后继续";
+  return "当前暂不可用，离线字面搜索不受影响";
+};
+
+export const buildLocalSemanticPayload = (
+  form: LocalSemanticFormState,
+  enabled: boolean,
+  confirmRebuildOnMismatch: boolean,
+  clearIndex = false,
+): LocalSemanticConfigUpdate => {
+  const provider: LocalSemanticProviderMode = enabled
+    ? form.provider === "openai_compatible_api"
+      ? "openai_compatible_api"
+      : "remote_archive"
+    : "disabled";
+  const isApi = provider === "openai_compatible_api";
+  return {
+    enabled,
+    provider,
+    api_base_url: isApi ? trimmedOrNull(form.apiBaseUrl) : null,
+    api_model: isApi ? trimmedOrNull(form.apiModel) : null,
+    api_key: isApi && form.apiKey !== "" ? form.apiKey : null,
+    api_timeout_seconds: form.apiTimeoutSeconds,
+    api_max_concurrency: form.apiMaxConcurrency,
+    min_score_threshold: form.minScoreThreshold,
+    confirm_rebuild_on_mismatch: confirmRebuildOnMismatch,
+    clear_index: clearIndex,
+  };
+};
+
+export const localProbeFailureMessage = (failureCode: string | null): string => {
+  if (failureCode === "REMOTE_NOT_CONFIGURED") return "尚未配对远程档案。";
+  if (failureCode === "REMOTE_SEMANTIC_UNSUPPORTED") return "已配对远端不支持语义向量化。";
+  if (failureCode === "SEMANTIC_DISABLED") return "请先在远端设置中开启语义检索。";
+  return "未能连接到向量服务，请检查配置。";
+};

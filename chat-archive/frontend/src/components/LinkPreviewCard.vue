@@ -181,7 +181,7 @@ const duration = computed(() => {
 .has-channel-media { width: 248px; max-width: 100%; overflow: hidden; padding: 0; gap: 0; }
 .has-channel-media .link-preview-copy { padding: 12px 14px; }
 .has-channel-media .link-preview-source { padding: 10px 14px; }
-.channel-cover-frame { display: block; position: relative; width: 100%; max-height: 440px; background: var(--surface, #eee9de); }
+.channel-cover-frame { display: block; position: relative; width: 100%; max-height: 440px; background: var(--surface-sunken); }
 .channel-cover { display: block; width: 100%; height: 100%; object-fit: contain; }
 .channel-avatar { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
 .channel-duration { font-size: 12px; margin-left: auto; }

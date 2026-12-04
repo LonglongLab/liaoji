@@ -79,12 +79,6 @@ const activate = (): void => {
   void loadPreview();
 };
 
-const onKeydown = (event: KeyboardEvent): void => {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  event.preventDefault();
-  activate();
-};
-
 const startObservedLoading = (): void => {
   if (!isSearchHitPreviewable(props.hit) || props.loadAttachment === undefined) return;
   if (
@@ -128,16 +122,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
+  <button
     v-if="hit.attachment_id != null"
     ref="rootRef"
+    type="button"
     class="search-hit-media"
     :class="{ 'is-video': hit.attachment_kind === 'video', 'is-disabled': !isSearchHitPreviewable(hit) }"
-    role="button"
-    tabindex="0"
     :aria-label="hit.attachment_kind === 'video' ? '播放视频预览' : '查看图片预览'"
     @click.stop.prevent="activate"
-    @keydown.stop="onKeydown"
   >
     <img
       v-if="hit.attachment_kind === 'image' && previewUrl !== null"
@@ -178,5 +170,5 @@ onBeforeUnmount(() => {
     >
       {{ formatDuration(duration) }}
     </span>
-  </div>
+  </button>
 </template>

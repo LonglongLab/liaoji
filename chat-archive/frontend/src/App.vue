@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
+import AppBootScreen from "@/components/AppBootScreen.vue";
 import { installImeEnterGuard } from "@/lib/imeEnterGuard";
 
 let disposeImeGuard: (() => void) | undefined;
@@ -11,5 +12,11 @@ onBeforeUnmount(() => { disposeImeGuard?.(); });
 </script>
 
 <template>
-  <RouterView />
+  <RouterView v-slot="{ Component }">
+    <component
+      :is="Component"
+      v-if="Component"
+    />
+    <AppBootScreen v-else />
+  </RouterView>
 </template>

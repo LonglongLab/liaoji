@@ -231,7 +231,7 @@ const hasFailed = computed(() =>
 }
 
 .backup-timeline-mark > i {
-  box-shadow: 0 0 0 2px var(--surface-pop, #fdfaf3);
+  box-shadow: 0 0 0 2px var(--surface-pop);
 }
 
 .is-success > i,
@@ -258,12 +258,12 @@ const hasFailed = computed(() =>
 .is-missed > i,
 .backup-timeline-legend i.is-missed {
   border: 1.5px dashed var(--ink-faint);
-  background: var(--surface-pop, #fdfaf3);
+  background: var(--surface-pop);
 }
 
 .is-next > i {
   border: 1.5px solid var(--rule);
-  background: var(--surface-pop, #fdfaf3);
+  background: var(--surface-pop);
 }
 
 .backup-timeline-now {
@@ -305,8 +305,8 @@ const hasFailed = computed(() =>
   max-width: min(300px, 100%);
   padding: 6px 10px;
   border-radius: 8px;
-  background: var(--ink-strong);
-  color: #fff;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-ink);
   font-size: 12px;
   line-height: 1.5;
   pointer-events: none;
@@ -357,7 +357,7 @@ const hasFailed = computed(() =>
   .backup-timeline-mark > i {
     width: 9px;
     height: 9px;
-    box-shadow: 0 0 0 1.5px var(--surface-pop, #fdfaf3);
+    box-shadow: 0 0 0 1.5px var(--surface-pop);
   }
 
   .is-failed > i {

@@ -418,7 +418,7 @@ button.remote-flow-node:focus-visible {
 }
 
 .remote-flow-line.is-live {
-  --line-color: #2f8a4c;
+  --line-color: var(--safe);
 }
 
 .remote-flow-line.is-off {

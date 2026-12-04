@@ -45,7 +45,7 @@ const highlighted = computed(() => {
 </template>
 
 <style scoped>
-.middle-filename { display: flex; min-width: 0; max-width: 100%; }
-.middle-filename-start { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.middle-filename-end { flex: none; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.middle-filename { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: bottom; }
+.middle-filename-start { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.middle-filename-end { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow-wrap: anywhere; }
 </style>

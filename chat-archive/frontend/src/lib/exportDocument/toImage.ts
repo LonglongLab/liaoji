@@ -1,6 +1,7 @@
 import { toBlob } from "html-to-image";
 import JSZip from "jszip";
 
+import { currentDocumentTheme, getThemeDefinition, isThemeId, type ThemeId } from "../theme";
 import { sliceLabel, type Slice } from "./slice";
 
 /**
@@ -37,6 +38,8 @@ export interface RenderSlicesOptions {
   /** 页脚左边那句，比如「和「项目群」的聊天记录」。 */
   caption: string;
   render: SliceRender;
+  /** 本次导出冻结的主题快照；避免逐片等待期间跨标签或系统切主题引起布局偏移。 */
+  theme?: ThemeId | undefined;
 }
 
 const FOOTER_CLASS = "export-slice-footer";
@@ -60,7 +63,14 @@ export const renderSlices = async (options: RenderSlicesOptions): Promise<Blob[]
   const owner = options.node.ownerDocument;
   // 页脚是绝对定位的，得有个定位上下文；文档根本身平时是 static。
   const previousPosition = options.node.style.position;
+  const previousTheme = options.node.dataset.theme;
+  const previousScheme = options.node.dataset.colorScheme;
+  const frozenTheme =
+    options.theme ??
+    (isThemeId(previousTheme) ? previousTheme : currentDocumentTheme(owner));
   options.node.style.position = "relative";
+  options.node.dataset.theme = frozenTheme;
+  options.node.dataset.colorScheme = getThemeDefinition(frozenTheme).scheme;
   try {
     for (const [index, slice] of options.slices.entries()) {
       const label = sliceLabel(index, options.slices.length);
@@ -96,6 +106,10 @@ export const renderSlices = async (options: RenderSlicesOptions): Promise<Blob[]
     }
   } finally {
     options.node.style.position = previousPosition;
+    if (previousTheme === undefined) delete options.node.dataset.theme;
+    else options.node.dataset.theme = previousTheme;
+    if (previousScheme === undefined) delete options.node.dataset.colorScheme;
+    else options.node.dataset.colorScheme = previousScheme;
   }
   return blobs;
 };
@@ -115,12 +129,12 @@ export const MAX_SLICE_HEIGHT = 8000;
  *
  * 和其它浏览器 API 一样住在 .ts 里：`.vue` 上开着 `no-undef` 且没配 browser globals。
  */
-export const exportPaperColor = (): string => {
-  const paper = globalThis
-    .getComputedStyle(globalThis.document.documentElement)
-    .getPropertyValue("--paper")
-    .trim();
-  return paper === "" ? "#ffffff" : paper;
+export const exportPaperColor = (target?: HTMLElement): string => {
+  const styles = globalThis.getComputedStyle(target ?? globalThis.document.documentElement);
+  const canvas = styles.getPropertyValue("--chat-canvas").trim();
+  if (canvas !== "") return canvas;
+  const paper = styles.getPropertyValue("--paper").trim();
+  return paper === "" ? "#f1f0eb" : paper;
 };
 
 export const defaultSliceRender =

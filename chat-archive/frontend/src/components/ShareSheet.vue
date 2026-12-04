@@ -73,6 +73,28 @@ const attachmentWords = computed(() => {
   return `${parts.join(" · ")}，${plan.unknownSizes > 0 ? "至少" : "约"} ${size}`;
 });
 
+const expiryGroupRef = ref<HTMLElement | null>(null);
+const onExpiryKeydown = (event: KeyboardEvent, index: number): void => {
+  if (props.busy) return;
+  let nextIndex = -1;
+  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    nextIndex = (index + 1) % EXPIRY_CHOICES.length;
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    nextIndex = (index - 1 + EXPIRY_CHOICES.length) % EXPIRY_CHOICES.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = EXPIRY_CHOICES.length - 1;
+  }
+  if (nextIndex < 0) return;
+  const choice = EXPIRY_CHOICES[nextIndex];
+  if (choice === undefined) return;
+  event.preventDefault();
+  emit("update:expires-in-days", choice.value);
+  const radios = expiryGroupRef.value?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  radios?.[nextIndex]?.focus();
+};
+
 const copied = ref<"yes" | "no" | null>(null);
 const copyLink = async (): Promise<void> => {
   if (props.result === null) return;
@@ -154,17 +176,22 @@ const copyLink = async (): Promise<void> => {
         aria-label="多久之后失效"
       >
         <span class="share-row-label">多久之后失效</span>
-        <div class="share-choices">
+        <div
+          ref="expiryGroupRef"
+          class="share-choices"
+        >
           <button
-            v-for="choice in EXPIRY_CHOICES"
+            v-for="(choice, index) in EXPIRY_CHOICES"
             :key="String(choice.value)"
             type="button"
             role="radio"
             class="share-choice"
             :class="{ 'is-on': expiresInDays === choice.value }"
             :aria-checked="expiresInDays === choice.value"
+            :tabindex="expiresInDays === choice.value ? 0 : -1"
             :disabled="busy"
             @click="emit('update:expires-in-days', choice.value)"
+            @keydown="onExpiryKeydown($event, index)"
           >
             {{ choice.label }}
           </button>
@@ -276,6 +303,12 @@ const copyLink = async (): Promise<void> => {
   background: var(--surface);
 }
 
+.share-sheet:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
 .share-sheet-head {
   position: relative;
   display: grid;
@@ -304,7 +337,7 @@ const copyLink = async (): Promise<void> => {
   height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-btn);
   background: none;
   color: var(--ink-faint);
   font: inherit;
@@ -355,12 +388,12 @@ const copyLink = async (): Promise<void> => {
 .share-choice.is-on {
   border-color: var(--accent-solid);
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .share-switch {
   position: relative;
-  width: 42px;
+  width: 44px;
   height: 44px;
   flex: none;
   border: 1px solid var(--rule);
@@ -389,7 +422,7 @@ const copyLink = async (): Promise<void> => {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--on-accent);
   content: "";
   transition: transform 0.15s;
 }
@@ -403,13 +436,18 @@ const copyLink = async (): Promise<void> => {
 }
 
 .share-switch.is-on::after {
-  transform: translateX(18px);
+  transform: translateX(20px);
 }
 
 .share-switch:disabled,
 .share-choice:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.42;
+}
+
+.share-switch:disabled::before {
+  border: 1px dashed var(--rule);
+  background: var(--surface-sunken);
 }
 
 .share-sheet-note {
@@ -445,7 +483,7 @@ const copyLink = async (): Promise<void> => {
   border: 0;
   border-radius: var(--radius-btn);
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--on-accent);
   font: inherit;
   font-size: 15px;
   font-weight: 600;

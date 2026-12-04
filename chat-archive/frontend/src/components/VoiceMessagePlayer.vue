@@ -84,6 +84,7 @@ onBeforeUnmount(() => {
       class="voice-toggle"
       type="button"
       :aria-label="actionLabel"
+      :aria-pressed="playing"
       :aria-busy="loading"
       @click="togglePlayback"
     >

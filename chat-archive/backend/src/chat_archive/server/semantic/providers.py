@@ -5,29 +5,24 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
-import http.client
 import ipaddress
-import json
 import os
 import secrets
 import shutil
-import socket
-import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from email.message import Message
-from functools import partial
 from pathlib import Path
 from typing import IO, Any, Protocol, cast
 
 from chat_archive.http_utils import RejectRedirectHandler
-from chat_archive.server.semantic.canary import build_signature, l2_normalize
-from chat_archive.server.semantic.models import (
+from chat_archive.semantic.canary import CANARY_PROBE_TEXT, build_signature, l2_normalize
+from chat_archive.semantic.models import (
     BGE_BASE_ZH_DIM,
     BGE_BASE_ZH_MODEL_FAMILY,
     BGE_BASE_ZH_NORM,
@@ -37,13 +32,37 @@ from chat_archive.server.semantic.models import (
     EmbeddingPurpose,
     InferencePriority,
     ModelDownloadProgress,
-    SemanticBusyError,
     SemanticConfigInvalidError,
     SemanticModelDownloadError,
     SemanticUnavailableError,
     VectorSpaceSignature,
 )
-from chat_archive.tls_context import client_context
+from chat_archive.semantic.openai_provider import (
+    EmbeddingProvider,
+    OpenAICompatibleApiProvider,
+    validate_openai_endpoint_url,
+)
+from chat_archive.semantic.openai_provider import (
+    PublicRedirectRequest as _PublicRedirectRequest,
+)
+from chat_archive.semantic.openai_provider import (
+    check_url_characters as _check_url_characters,
+)
+from chat_archive.semantic.openai_provider import (
+    dial_endpoint as _dial_endpoint,  # noqa: F401 # pyright: ignore[reportUnusedImport]
+)
+from chat_archive.semantic.openai_provider import (
+    endpoint_opener as _endpoint_opener,
+)
+from chat_archive.semantic.openai_provider import (
+    is_blocked_metadata_or_reserved_ip as _is_blocked_metadata_or_reserved_ip,
+)
+from chat_archive.semantic.openai_provider import (
+    is_non_canonical_ipv4_host as _is_non_canonical_ipv4_host,
+)
+from chat_archive.semantic.openai_provider import (
+    is_private_or_loopback_ip as _is_private_or_loopback_ip,
+)
 
 # Verified against HuggingFace `Xenova/bge-base-zh-v1.5` (FP32 ONNX export of BAAI/bge-base-zh-v1.5).
 PINNED_BGE_BASE_ZH_REPO = "Xenova/bge-base-zh-v1.5"
@@ -59,16 +78,9 @@ PINNED_BGE_BASE_ZH_TOKENIZER_BYTES = 439_124
 DEFAULT_MODEL_MIRROR_URL = "https://huggingface.co"
 DEFAULT_MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024  # 1 GiB
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
-_MAX_OPENAI_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB
-_MAX_URL_LENGTH = 512
 _MAX_REDIRECTS = 5
-_CSP_UNSAFE_CHARS = frozenset(';,"\'')
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _CLOUD_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
-_AWS_IPV6_METADATA = ipaddress.ip_network("fd00:ec2::254/128")
-_LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
-_LAN_V4 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
-_LAN_V6 = ipaddress.IPv6Network("fc00::/7")
 
 _MODEL_DIR_LOCKS_GUARD = threading.Lock()
 _MODEL_DIR_LOCKS: dict[Path, threading.Lock] = {}
@@ -82,30 +94,6 @@ def _get_model_dir_lock(model_dir: Path) -> threading.Lock:
             lock = threading.Lock()
             _MODEL_DIR_LOCKS[resolved] = lock
         return lock
-
-
-class EmbeddingProvider(Protocol):
-    """Protocol implemented by all embedding backends (`builtin_onnx`, `openai_compatible_api`)."""
-
-    @property
-    def vector_space_id(self) -> str: ...
-
-    @property
-    def dim(self) -> int: ...
-
-    def embed_texts(
-        self,
-        texts: Sequence[str],
-        *,
-        purpose: EmbeddingPurpose,
-        priority: InferencePriority = "interactive",
-    ) -> list[list[float]]: ...
-
-    def vector_space_signature(self) -> VectorSpaceSignature: ...
-
-    def unload_if_idle(self, *, max_idle_seconds: float = 300.0) -> bool: ...
-
-    def close(self) -> None: ...
 
 
 class _DiskUsageResult(Protocol):
@@ -234,131 +222,6 @@ def _extract_cls_rows(raw_output: object) -> list[list[float]]:
     return rows
 
 
-def _check_url_characters(raw_url: str, *, context: str) -> str:
-    for ch in raw_url:
-        if ord(ch) < 0x20 or ord(ch) == 0x7F:
-            raise SemanticConfigInvalidError(f"{context} contains forbidden control characters")
-    stripped = raw_url.strip()
-    if not stripped:
-        raise SemanticConfigInvalidError(f"{context} must not be empty")
-    if len(stripped) > _MAX_URL_LENGTH:
-        raise SemanticConfigInvalidError(f"{context} exceeds maximum length")
-    for ch in stripped:
-        if ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in _CSP_UNSAFE_CHARS:
-            raise SemanticConfigInvalidError(f"{context} contains forbidden characters")
-    return stripped
-
-
-def _is_blocked_metadata_or_reserved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        if _is_blocked_metadata_or_reserved_ip(ip_obj.ipv4_mapped):
-            return True
-    if ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_link_local:
-        return True
-    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _LINK_LOCAL_V4:
-        return True
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _AWS_IPV6_METADATA:
-        return True
-    return False
-
-
-def _is_private_or_loopback_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        return _is_private_or_loopback_ip(ip_obj.ipv4_mapped)
-    if ip_obj.is_loopback:
-        return True
-    if isinstance(ip_obj, ipaddress.IPv6Address):
-        return ip_obj in _LAN_V6
-    return any(ip_obj in network for network in _LAN_V4)
-
-
-def _is_non_canonical_ipv4_host(host: str) -> bool:
-    """Return True if `host` is a non-canonical IPv4 literal accepted by `socket.inet_aton`."""
-    for candidate in (host, host.rstrip(".")):
-        if not candidate:
-            continue
-        try:
-            ipaddress.ip_address(candidate)
-            if candidate != host:
-                return True
-            continue
-        except ValueError:
-            pass
-        try:
-            socket.inet_aton(candidate)
-            return True
-        except OSError:
-            continue
-    return False
-
-
-def _is_lan_hostname(host: str) -> bool:
-    lowered = host.lower().rstrip(".")
-    if lowered in _LOOPBACK_HOSTS:
-        return True
-    if lowered.endswith(".local") or lowered.endswith(".internal") or lowered.endswith(".lan"):
-        return lowered not in _CLOUD_METADATA_HOSTS
-    return "." not in lowered
-
-
-def validate_openai_endpoint_url(base_url: str, *, allow_private_http: bool = True) -> str:
-    """Validate an OpenAI-compatible embedding base URL.
-
-    Allows HTTPS for non-metadata hosts, and HTTP only for loopback or private LAN hosts
-    (when `allow_private_http=True`). Rejects credentials, query, fragment, control chars,
-    cloud metadata IPs, non-canonical IPv4 literals, and plaintext HTTP to public hosts.
-    """
-    cleaned = _check_url_characters(base_url, context="embedding endpoint URL")
-    parsed = urllib.parse.urlsplit(cleaned)
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        raise SemanticConfigInvalidError("embedding endpoint URL must use http or https")
-    if parsed.username is not None or parsed.password is not None:
-        raise SemanticConfigInvalidError("embedding endpoint URL must not contain credentials")
-    if parsed.query or parsed.fragment:
-        raise SemanticConfigInvalidError("embedding endpoint URL must not include query or fragment")
-
-    hostname = parsed.hostname
-    if not hostname:
-        raise SemanticConfigInvalidError("embedding endpoint URL is missing host")
-    lowered_host = hostname.lower().rstrip(".")
-    if lowered_host in _CLOUD_METADATA_HOSTS:
-        raise SemanticConfigInvalidError("embedding endpoint host is blocked")
-
-    try:
-        ip_obj = ipaddress.ip_address(hostname)
-    except ValueError:
-        ip_obj = None
-
-    if ip_obj is not None:
-        if _is_blocked_metadata_or_reserved_ip(ip_obj):
-            raise SemanticConfigInvalidError("embedding endpoint IP is blocked")
-        if scheme == "http":
-            if ip_obj.is_loopback:
-                pass
-            elif allow_private_http and _is_private_or_loopback_ip(ip_obj):
-                pass
-            else:
-                raise SemanticConfigInvalidError(
-                    "plaintext http embedding endpoint is allowed only for loopback or private LAN"
-                )
-    else:
-        if _is_non_canonical_ipv4_host(hostname):
-            raise SemanticConfigInvalidError("embedding endpoint non-canonical IP is blocked")
-        if scheme == "http":
-            if lowered_host in _LOOPBACK_HOSTS:
-                pass
-            elif allow_private_http and _is_lan_hostname(lowered_host):
-                pass
-            else:
-                raise SemanticConfigInvalidError(
-                    "plaintext http embedding endpoint is allowed only for loopback or private LAN"
-                )
-
-    normalized = cleaned.rstrip("/")
-    return normalized
-
-
 def _validate_download_url(
     url: str,
     *,
@@ -399,85 +262,6 @@ def _validate_download_url(
         if reject_private_hosts and lowered in _LOOPBACK_HOSTS:
             raise SemanticModelDownloadError("model download redirect to loopback host is blocked")
     return cleaned
-
-
-def _dial_endpoint(
-    host: str, port: int, timeout: float | None, *, plaintext: bool, public_only: bool,
-    source_address: tuple[str, int] | None = None,
-) -> socket.socket:
-    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
-    for _, _, _, _, sockaddr in answers:
-        address = ipaddress.ip_address(str(sockaddr[0]))
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-            address = address.ipv4_mapped
-        if (_is_blocked_metadata_or_reserved_ip(address)
-                or (public_only and not address.is_global)
-                or (plaintext and not _is_private_or_loopback_ip(address))):
-            raise SemanticConfigInvalidError("resolved endpoint destination is not permitted")
-    last_error = OSError("endpoint has no suitable address")
-    for family, kind, proto, _, sockaddr in answers:
-        sock = socket.socket(family, kind, proto)
-        try:
-            sock.settimeout(timeout)
-            if source_address is not None:
-                sock.bind(source_address)
-            sock.connect(sockaddr)
-            return sock
-        except OSError as exc:
-            sock.close()
-            last_error = exc
-    raise last_error
-
-
-class _EndpointHTTPConnection(http.client.HTTPConnection):
-    source_address: tuple[str, int] | None
-
-    def connect(self) -> None:
-        self.sock = _dial_endpoint(self.host, self.port, self.timeout,
-                                   plaintext=True, public_only=False, source_address=self.source_address)
-
-
-class _EndpointHTTPSConnection(http.client.HTTPSConnection):
-    source_address: tuple[str, int] | None
-
-    def __init__(
-        self, host: str, port: int | None = None, *, timeout: float = 30.0,
-        source_address: tuple[str, int] | None = None, blocksize: int = 8192, public_only: bool,
-    ) -> None:
-        self._tls: ssl.SSLContext = client_context()
-        self._public_only = public_only
-        super().__init__(host, port=port, timeout=timeout, context=self._tls,
-                         source_address=source_address, blocksize=blocksize)
-
-    def connect(self) -> None:
-        raw = _dial_endpoint(self.host, self.port, self.timeout,
-                             plaintext=False, public_only=self._public_only, source_address=self.source_address)
-        try:
-            self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
-        except BaseException:
-            raw.close()
-            raise
-
-
-class _PublicRedirectRequest(urllib.request.Request):
-    """A model download redirect must resolve exclusively to public addresses."""
-
-
-class _EndpointHTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(_EndpointHTTPConnection, req)
-
-
-class _EndpointHTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        connection = partial(_EndpointHTTPSConnection, public_only=isinstance(req, _PublicRedirectRequest))
-        return self.do_open(connection, req)
-
-
-def _endpoint_opener(redirects: urllib.request.HTTPRedirectHandler) -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _EndpointHTTPHandler(), _EndpointHTTPSHandler(), redirects,
-    )
 
 
 class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -1001,7 +785,6 @@ class OnnxBgeBaseProvider:
         with self._lock:
             if self._cached_signature is not None:
                 return self._cached_signature
-        from chat_archive.server.semantic.canary import CANARY_PROBE_TEXT
 
         vectors = self.embed_texts([CANARY_PROBE_TEXT], purpose="passage", priority="interactive")
         sig = build_signature(
@@ -1039,236 +822,6 @@ class OnnxBgeBaseProvider:
             self._tokenizer = None
             self._input_names = frozenset()
             gc.collect()
-
-
-@dataclass(slots=True)
-class OpenAICompatibleApiProvider:
-    """OpenAI-compatible `/v1/embeddings` provider for GPU relay or external APIs."""
-
-    base_url: str
-    model: str
-    api_key: str | None = field(default=None, repr=False)
-    model_family: str | None = None
-    pooling: str = "cls"
-    norm: str = "l2"
-    query_prefix: str = ""
-    timeout_seconds: float = 15.0
-    max_batch_size: int = 16
-    max_concurrency: int = 2
-    allow_private_http: bool = True
-    opener: urllib.request.OpenerDirector | None = field(default=None, repr=False)
-    _semaphore: threading.BoundedSemaphore = field(init=False, repr=False)
-    _lock: threading.Lock = field(init=False, repr=False)
-    _cached_dim: int | None = field(init=False, default=None, repr=False)
-    _cached_signature: VectorSpaceSignature | None = field(init=False, default=None, repr=False)
-
-    def __post_init__(self) -> None:
-        self.base_url = validate_openai_endpoint_url(
-            self.base_url,
-            allow_private_http=self.allow_private_http,
-        )
-        if not self.model.strip():
-            raise SemanticConfigInvalidError("embedding model name must not be empty")
-        if self.timeout_seconds <= 0:
-            raise SemanticConfigInvalidError("timeout_seconds must be positive")
-        if self.max_batch_size <= 0:
-            raise SemanticConfigInvalidError("max_batch_size must be positive")
-        if self.max_concurrency <= 0:
-            raise SemanticConfigInvalidError("max_concurrency must be positive")
-        self._semaphore = threading.BoundedSemaphore(self.max_concurrency)
-        self._lock = threading.Lock()
-        self._cached_dim = None
-        self._cached_signature = None
-
-    @property
-    def endpoint_url(self) -> str:
-        if self.base_url.endswith("/embeddings"):
-            return self.base_url
-        if self.base_url.endswith("/v1"):
-            return f"{self.base_url}/embeddings"
-        return f"{self.base_url}/v1/embeddings"
-
-    @property
-    def effective_model_family(self) -> str:
-        return (self.model_family or self.model).strip()
-
-    @property
-    def dim(self) -> int:
-        with self._lock:
-            if self._cached_dim is not None:
-                return self._cached_dim
-        sig = self.vector_space_signature()
-        return sig.dim
-
-    @property
-    def vector_space_id(self) -> str:
-        d = self.dim
-        return f"{self.effective_model_family}@{d}:{self.pooling}:{self.norm}"
-
-    def _get_opener(self) -> urllib.request.OpenerDirector:
-        if self.opener is not None:
-            return self.opener
-        return _endpoint_opener(RejectRedirectHandler())
-
-    def _post_batch(self, batch_texts: Sequence[str]) -> list[list[float]]:
-        payload = json.dumps(
-            {"model": self.model, "input": list(batch_texts)},
-            ensure_ascii=False,
-        ).encode("utf-8")
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
-        # `self.endpoint_url` is derived from validated http/https `self.base_url`.
-        req = urllib.request.Request(  # noqa: S310
-            self.endpoint_url,
-            data=payload,
-            headers=headers,
-            method="POST",
-        )
-        opener = self._get_opener()
-        try:
-            with self._semaphore:
-                with opener.open(req, timeout=self.timeout_seconds) as resp:
-                    status = getattr(resp, "status", 200)
-                    raw_body = resp.read(_MAX_OPENAI_RESPONSE_BYTES + 1)
-                    if len(raw_body) > _MAX_OPENAI_RESPONSE_BYTES:
-                        raise SemanticUnavailableError(
-                            "external embedding API response exceeded size limit"
-                        )
-        except urllib.error.HTTPError as exc:
-            if exc.code == 429:
-                retry_raw = exc.headers.get("Retry-After") if exc.headers else None
-                retry_after = int(retry_raw) if retry_raw and retry_raw.isdigit() else 2
-                raise SemanticBusyError(
-                    "external embedding API rate limited",
-                    retry_after=retry_after,
-                ) from exc
-            if exc.code in (400, 401, 403, 404, 422):
-                raise SemanticConfigInvalidError(
-                    f"external embedding API rejected request (HTTP {exc.code})"
-                ) from exc
-            raise SemanticUnavailableError(
-                f"external embedding API failed (HTTP {exc.code})"
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise SemanticUnavailableError(
-                f"external embedding API transport failure ({type(exc).__name__})"
-            ) from exc
-
-        if status < 200 or status >= 300:
-            raise SemanticUnavailableError(f"external embedding API returned HTTP {status}")
-
-        try:
-            parsed_obj: object = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise SemanticUnavailableError("external embedding API returned invalid JSON") from exc
-
-        if not isinstance(parsed_obj, dict):
-            raise SemanticUnavailableError("external embedding API response missing data list")
-        parsed = cast(dict[str, object], parsed_obj)
-        raw_items = parsed.get("data")
-        if not isinstance(raw_items, list):
-            raise SemanticUnavailableError("external embedding API response missing data list")
-
-        items = cast(list[object], raw_items)
-        if len(items) != len(batch_texts):
-            raise SemanticUnavailableError("external embedding API returned mismatched count")
-
-        expected_count = len(batch_texts)
-        ordered_items: list[tuple[int, list[float]]] = []
-        seen_indices: set[int] = set()
-        for pos, item_obj in enumerate(items):
-            if not isinstance(item_obj, dict):
-                raise SemanticUnavailableError("external embedding API returned malformed item")
-            item = cast(dict[str, object], item_obj)
-            raw_vec_obj = item.get("embedding")
-            if not isinstance(raw_vec_obj, list):
-                raise SemanticUnavailableError("external embedding API returned malformed item")
-            idx_val = item.get("index", pos)
-            if isinstance(idx_val, bool) or not isinstance(idx_val, int):
-                raise SemanticUnavailableError("external embedding API returned invalid index")
-            if idx_val < 0 or idx_val >= expected_count or idx_val in seen_indices:
-                raise SemanticUnavailableError("external embedding API returned invalid index")
-            seen_indices.add(idx_val)
-            raw_vec = cast(list[object], raw_vec_obj)
-            try:
-                float_vec: list[float] = []
-                for elem in raw_vec:
-                    if isinstance(elem, bool) or not isinstance(elem, (int, float)):
-                        raise TypeError("non-numeric embedding component")
-                    float_vec.append(float(elem))
-                norm_vec = list(l2_normalize(float_vec))
-            except (TypeError, ValueError) as exc:
-                raise SemanticUnavailableError(
-                    "external embedding API returned invalid vector"
-                ) from exc
-            ordered_items.append((idx_val, norm_vec))
-
-        if len(seen_indices) != expected_count:
-            raise SemanticUnavailableError("external embedding API returned invalid index")
-
-        ordered_items.sort(key=lambda pair: pair[0])
-        vectors = [vec for _, vec in ordered_items]
-        dims = {len(v) for v in vectors}
-        if len(dims) != 1:
-            raise SemanticUnavailableError("external embedding API returned inconsistent dims")
-        dim_val = next(iter(dims))
-        with self._lock:
-            if self._cached_dim is not None and self._cached_dim != dim_val:
-                raise SemanticUnavailableError("external embedding API changed output dimension")
-            self._cached_dim = dim_val
-        return vectors
-
-    def embed_texts(
-        self,
-        texts: Sequence[str],
-        *,
-        purpose: EmbeddingPurpose,
-        priority: InferencePriority = "interactive",
-    ) -> list[list[float]]:
-        del priority
-        if not texts:
-            return []
-        if purpose == "query" and self.query_prefix:
-            prepared = [f"{self.query_prefix}{t}" for t in texts]
-        else:
-            prepared = list(texts)
-
-        all_vectors: list[list[float]] = []
-        for start in range(0, len(prepared), self.max_batch_size):
-            batch = prepared[start : start + self.max_batch_size]
-            all_vectors.extend(self._post_batch(batch))
-        return all_vectors
-
-    def vector_space_signature(self) -> VectorSpaceSignature:
-        with self._lock:
-            if self._cached_signature is not None:
-                return self._cached_signature
-        from chat_archive.server.semantic.canary import CANARY_PROBE_TEXT
-
-        vectors = self.embed_texts([CANARY_PROBE_TEXT], purpose="passage", priority="interactive")
-        sig = build_signature(
-            model_family=self.effective_model_family,
-            dim=len(vectors[0]),
-            pooling=self.pooling,
-            norm=self.norm,
-            canary_vector=vectors[0],
-        )
-        with self._lock:
-            self._cached_dim = sig.dim
-            self._cached_signature = sig
-        return sig
-
-    def unload_if_idle(self, *, max_idle_seconds: float = 300.0) -> bool:
-        del max_idle_seconds
-        return False
-
-    def close(self) -> None:
-        return None
 
 
 __all__ = [

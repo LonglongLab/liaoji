@@ -17,6 +17,14 @@ class RemoteArchiveError(RuntimeError):
         self.code = code
 
 
+class RemoteSemanticBusyError(RemoteArchiveError):
+    """Remote semantic `/embeddings` rate-limit / backpressure error carrying `Retry-After`."""
+
+    def __init__(self, retry_after: int = 2) -> None:
+        super().__init__("SEMANTIC_BUSY")
+        self.retry_after = max(1, int(retry_after))
+
+
 @dataclass(frozen=True)
 class RemoteVoiceTranscript:
     """远端交过来的一条机器转写（记录模型 v13）。
@@ -776,3 +784,42 @@ def _awaiting_upload(value: object) -> tuple[str, ...] | None:
     if not all(isinstance(item, str) for item in items):
         raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
     return tuple(cast(list[str], items))
+
+
+@dataclass(frozen=True)
+class RemoteEmbeddingsResult:
+    """Response from `POST /api/v1/archives/{archive_id}/embeddings` (self_hosted_sqlite v18)."""
+
+    vector_space_id: str
+    dim: int
+    encoding: str
+    vectors: tuple[tuple[float, ...], ...] = ()
+    quantized_vectors: tuple[tuple[bytes, float], ...] = ()
+
+
+@dataclass(frozen=True)
+class RemoteSemanticStatusInfo:
+    """Summary from `GET /api/v1/archives/{archive_id}/semantic/status`."""
+
+    enabled: bool
+    provider: str
+    state: str
+    vector_space_id: str | None = None
+    last_error_code: str | None = None
+
+
+@runtime_checkable
+class RemoteSemanticTransport(Protocol):
+    """Optional device-token semantic endpoints supported by `self_hosted_sqlite` v18."""
+
+    def create_embeddings(
+        self,
+        archive_id: str,
+        *,
+        texts: tuple[str, ...] | list[str],
+        purpose: str = "passage",
+        priority: str = "interactive",
+        encoding: str = "float32",
+    ) -> RemoteEmbeddingsResult: ...
+
+    def get_semantic_status(self, archive_id: str) -> RemoteSemanticStatusInfo: ...

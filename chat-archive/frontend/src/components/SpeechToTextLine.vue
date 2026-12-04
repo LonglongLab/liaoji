@@ -71,10 +71,10 @@ const emptyLabel = computed(() =>
 .stt {
   margin: 6px 0 0;
   padding-top: 6px;
-  border-top: 1px solid var(--line, #eceef1);
+  border-top: 1px solid var(--stt-divider, var(--rule-soft, #e9e7df));
   font-size: 13px;
   line-height: 1.55;
-  color: var(--ink, #1f2328);
+  color: inherit;
   word-break: break-word;
 }
 
@@ -83,33 +83,35 @@ const emptyLabel = computed(() =>
 }
 
 .stt-absent {
-  color: var(--dim, #6b7280);
+  color: var(--ink-faint, #68645c);
 }
 
 .stt-tag {
   display: inline-block;
   margin-right: 6px;
-  padding: 0 4px;
-  border: 1px solid #f0e2bf;
+  padding: 0 5px;
+  border: 1px solid var(--stt-tag-border, transparent);
   border-radius: 4px;
-  background: #fdf6e3;
-  color: #8a6d3b;
+  background: var(--stt-tag-bg, #f2f0ea);
+  color: var(--stt-tag-fg, #57534b);
   font-size: 12px;
   line-height: 17px;
   vertical-align: 1px;
 }
 
+/* 己方气泡内的 --stt-divider / --stt-tag-* / --ink-faint 由 transcript.css
+   在 .msg-row.is-self .msg-bubble 上通过自定义属性继承下发，不使用 :global() 跨作用域后代选择器。 */
 .stt-tag-low {
-  border-color: #f6ccd4;
-  background: #fdecef;
-  color: #a5364a;
+  border-color: var(--danger-border, #e5b2ac);
+  background: var(--danger-bg, #fef0ee);
+  color: var(--danger-strong, #911c13);
 }
 
 .stt-highlight {
   padding: 0 2px;
   border-radius: 3px;
   background: var(--highlight-flash, rgb(214 158 46 / 0.34));
-  color: var(--ink-strong, #211d17);
+  color: inherit;
   font-weight: 600;
 }
 </style>

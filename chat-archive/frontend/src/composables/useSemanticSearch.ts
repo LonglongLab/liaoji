@@ -12,6 +12,7 @@ import {
   type ArchiveApi,
   type RemoteSemanticSearchOptions,
   type SearchHit,
+  type SearchIndexStatus,
   type SemanticRuntimeStatus,
   type SemanticSearchHit,
   type SemanticSearchPage,
@@ -22,8 +23,28 @@ import {
   type SemanticUiState,
 } from "@/lib/semanticSearchMerge";
 
+export type SemanticSearchFn = (
+  query: string,
+  options?: RemoteSemanticSearchOptions,
+) => Promise<SemanticSearchPage>;
+
+/** An index response confirms the current account's state while another query is loading. */
+export function useSemanticIndexReady(
+  accountId: Readonly<Ref<string | null>>,
+  readStatus: () => SearchIndexStatus | null | undefined,
+): ComputedRef<boolean> {
+  const confirmed = computed<{ account: string | null; status: SearchIndexStatus | null }>((previous) => {
+    const account = accountId.value;
+    const status = readStatus() ?? (previous?.account === account ? previous.status : null);
+    return { account, status };
+  });
+  return computed(() => confirmed.value.status !== null &&
+    confirmed.value.status !== "not_initialized");
+}
+
 export interface UseSemanticSearchOptions {
-  api: Pick<ArchiveApi, "remoteSemanticSearch">;
+  api?: Pick<ArchiveApi, "remoteSemanticSearch">;
+  search?: SemanticSearchFn;
   enabled: Ref<boolean>;
   query: Ref<string>;
   sourceAccountId: Ref<string | null>;
@@ -32,6 +53,7 @@ export interface UseSemanticSearchOptions {
   dateTo: Ref<number | null>;
   literalHits: ComputedRef<readonly SearchHit[]>;
   literalLoading: ComputedRef<boolean>;
+  initialExplicit?: boolean;
   debounceMs?: number;
   limit?: number;
 }
@@ -47,6 +69,7 @@ export interface UseSemanticSearchReturn {
   errorCode: Ref<string | null>;
   errorMessage: Ref<string | null>;
   loading: Ref<boolean>;
+  explicitSubmitted: Ref<boolean>;
   retry: () => void;
   triggerNow: () => void;
 }
@@ -78,11 +101,23 @@ export const useSemanticSearch = (
   const errorMessage = ref<string | null>(null);
   const loading = ref(false);
   const activeQuery = ref("");
-  const explicitTriggered = ref(false);
+  const explicitTriggered = ref(options.initialExplicit === true);
 
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | null = null;
   let requestSeq = 0;
+  let lastDispatchedKey: string | null = null;
+
+  const buildDispatchKey = (trimmedQuery: string, forceExplicit: boolean): string =>
+    JSON.stringify([
+      trimmedQuery,
+      forceExplicit,
+      options.sourceAccountId.value ?? "",
+      options.conversationIds.value.slice(0, MAX_CONVERSATION_FILTERS),
+      options.dateFrom.value,
+      options.dateTo.value,
+      options.limit ?? null,
+    ]);
 
   const cancelInFlight = (): void => {
     controller?.abort();
@@ -113,51 +148,56 @@ export const useSemanticSearch = (
         : null;
   };
 
+  const resolveSearchFn = (): SemanticSearchFn | null => {
+    if (options.search !== undefined) return options.search;
+    const remoteApi = options.api;
+    if (remoteApi === undefined) return null;
+    return (q, opts) => remoteApi.remoteSemanticSearch(q, opts);
+  };
+
+  const buildSearchOptions = (signal: AbortSignal): RemoteSemanticSearchOptions => {
+    const searchOptions: RemoteSemanticSearchOptions = { signal };
+    if (options.limit !== undefined) searchOptions.limit = options.limit;
+    const account = options.sourceAccountId.value;
+    if (account !== null && account !== "") searchOptions.sourceAccountId = account;
+    if (options.conversationIds.value.length > 0) {
+      searchOptions.conversationIds = options.conversationIds.value.slice(0, MAX_CONVERSATION_FILTERS);
+    }
+    if (options.dateFrom.value !== null) searchOptions.dateFrom = options.dateFrom.value;
+    if (options.dateTo.value !== null) searchOptions.dateTo = options.dateTo.value;
+    return searchOptions;
+  };
+
   const execute = async (trimmedQuery: string, forceExplicit: boolean): Promise<void> => {
     cancelInFlight();
     const seq = ++requestSeq;
 
-    if (!options.enabled.value || trimmedQuery === "") {
+    if (!options.enabled.value || trimmedQuery === "" || (!forceExplicit && trimmedQuery.length < MIN_AUTO_QUERY_LENGTH)) {
       activeQuery.value = "";
-      explicitTriggered.value = false;
+      lastDispatchedKey = null;
+      if (trimmedQuery === "") {
+        explicitTriggered.value = false;
+      }
       resetResults();
       return;
     }
 
-    if (!forceExplicit && trimmedQuery.length < MIN_AUTO_QUERY_LENGTH) {
-      activeQuery.value = "";
-      explicitTriggered.value = false;
-      resetResults();
-      return;
-    }
+    const runSearch = resolveSearchFn();
+    if (runSearch === null) return;
 
     activeQuery.value = trimmedQuery;
     explicitTriggered.value = forceExplicit;
+    lastDispatchedKey = buildDispatchKey(trimmedQuery, forceExplicit);
     loading.value = true;
     errorCode.value = null;
     errorMessage.value = null;
 
     const currentController = new AbortController();
     controller = currentController;
-
-    const searchOptions: RemoteSemanticSearchOptions = {
-      signal: currentController.signal,
-    };
-    if (options.limit !== undefined) searchOptions.limit = options.limit;
-    if (options.sourceAccountId.value !== null && options.sourceAccountId.value !== "") {
-      searchOptions.sourceAccountId = options.sourceAccountId.value;
-    }
-    if (options.conversationIds.value.length > 0) {
-      searchOptions.conversationIds = options.conversationIds.value.slice(
-        0,
-        MAX_CONVERSATION_FILTERS,
-      );
-    }
-    if (options.dateFrom.value !== null) searchOptions.dateFrom = options.dateFrom.value;
-    if (options.dateTo.value !== null) searchOptions.dateTo = options.dateTo.value;
+    const searchOptions = buildSearchOptions(currentController.signal);
 
     try {
-      const page = await options.api.remoteSemanticSearch(trimmedQuery, searchOptions);
+      const page = await runSearch(trimmedQuery, searchOptions);
       if (seq !== requestSeq || currentController.signal.aborted) return;
       applyPage(page);
     } catch (error: unknown) {
@@ -179,23 +219,44 @@ export const useSemanticSearch = (
     }
   };
 
-  const scheduleFromQuery = (forceImmediate = false): void => {
-    clearTimeout(debounceTimer);
-    cancelInFlight();
-    requestSeq += 1;
-    activeQuery.value = "";
-    resetResults();
+  const scheduleFromQuery = (forceImmediate = false, allowDedupe = false): void => {
     const trimmed = options.query.value.trim();
 
     if (!options.enabled.value || trimmed === "") {
-      explicitTriggered.value = false;
+      clearTimeout(debounceTimer);
+      cancelInFlight();
+      requestSeq += 1;
+      activeQuery.value = "";
+      lastDispatchedKey = null;
+      if (trimmed === "") {
+        explicitTriggered.value = false;
+      }
+      resetResults();
       return;
     }
 
     if (!forceImmediate && trimmed.length < MIN_AUTO_QUERY_LENGTH) {
+      clearTimeout(debounceTimer);
+      cancelInFlight();
+      requestSeq += 1;
+      activeQuery.value = "";
+      lastDispatchedKey = null;
       explicitTriggered.value = false;
+      resetResults();
       return;
     }
+
+    const nextKey = buildDispatchKey(trimmed, forceImmediate);
+    if (allowDedupe && lastDispatchedKey === nextKey && activeQuery.value === trimmed) {
+      return;
+    }
+
+    clearTimeout(debounceTimer);
+    cancelInFlight();
+    requestSeq += 1;
+    activeQuery.value = "";
+    lastDispatchedKey = null;
+    resetResults();
 
     if (forceImmediate) {
       void execute(trimmed, true);
@@ -208,8 +269,9 @@ export const useSemanticSearch = (
   };
 
   watch(options.query, () => {
+    lastDispatchedKey = null;
     explicitTriggered.value = false;
-    scheduleFromQuery(false);
+    scheduleFromQuery(false, false);
   });
 
   watch(
@@ -227,11 +289,14 @@ export const useSemanticSearch = (
         cancelInFlight();
         requestSeq += 1;
         activeQuery.value = "";
-        explicitTriggered.value = false;
+        lastDispatchedKey = null;
+        if (trimmed === "") {
+          explicitTriggered.value = false;
+        }
         resetResults();
         return;
       }
-      scheduleFromQuery(explicitTriggered.value);
+      scheduleFromQuery(explicitTriggered.value, true);
     },
     { immediate: true },
   );
@@ -289,6 +354,7 @@ export const useSemanticSearch = (
     const trimmed = options.query.value.trim();
     if (!options.enabled.value || trimmed === "") return;
     clearTimeout(debounceTimer);
+    lastDispatchedKey = null;
     void execute(trimmed, explicitTriggered.value || trimmed.length < MIN_AUTO_QUERY_LENGTH);
   };
 
@@ -296,6 +362,7 @@ export const useSemanticSearch = (
     const trimmed = options.query.value.trim();
     if (!options.enabled.value || trimmed === "") return;
     clearTimeout(debounceTimer);
+    lastDispatchedKey = null;
     void execute(trimmed, true);
   };
 
@@ -310,6 +377,7 @@ export const useSemanticSearch = (
     errorCode,
     errorMessage,
     loading,
+    explicitSubmitted: explicitTriggered,
     retry,
     triggerNow,
   };

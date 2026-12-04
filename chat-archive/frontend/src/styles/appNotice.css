@@ -174,7 +174,7 @@
 }
 
 .app-notice__dismiss:hover {
-  background: rgb(33 29 23 / 0.06);
+  background: var(--hover-tint);
   opacity: 1;
 }
 

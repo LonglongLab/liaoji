@@ -41,7 +41,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 DEFAULT_MODEL = "BAAI/bge-base-zh-v1.5"
 DEFAULT_API_KEY_ENV = "GPU_EMBEDDING_API_KEY"
-DEFAULT_BATCH_SIZE = 32
+DEFAULT_BATCH_SIZE = 64
 DEFAULT_MAX_LENGTH = 512
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 
@@ -270,12 +270,14 @@ class TransformersEmbedder:
         if not texts:
             return []
         torch_mod, tokenizer, model, device = self._ensure_loaded()
-        all_vectors: list[list[float]] = []
         batch_size = max(1, self._config.batch_size)
+        indexed = sorted(enumerate(texts), key=lambda pair: len(pair[1]))
+        ordered: list[list[float] | None] = [None] * len(texts)
 
         with self._lock, torch_mod.inference_mode():
-            for start in range(0, len(texts), batch_size):
-                batch = list(texts[start : start + batch_size])
+            for start in range(0, len(indexed), batch_size):
+                chunk_pairs = indexed[start : start + batch_size]
+                batch = [text for _, text in chunk_pairs]
                 encoded = tokenizer(
                     batch,
                     padding=True,
@@ -299,8 +301,14 @@ class TransformersEmbedder:
                     pooled = torch_mod.nn.functional.normalize(pooled, p=2.0, dim=1)
 
                 rows = pooled.detach().cpu().float().tolist()
-                for row in rows:
-                    all_vectors.append([float(x) for x in cast(list[float], row)])
+                for (orig_idx, _), row in zip(chunk_pairs, rows, strict=True):
+                    ordered[orig_idx] = [float(x) for x in cast(list[float], row)]
+
+        all_vectors: list[list[float]] = []
+        for vec in ordered:
+            if vec is None:
+                raise RuntimeError("missing vector in dynamic batch output")
+            all_vectors.append(vec)
         return all_vectors
 
 
@@ -428,13 +436,20 @@ def make_handler_class(service: EmbeddingService) -> type[BaseHTTPRequestHandler
             payload: dict[str, object],
             *,
             extra_headers: dict[str, str] | None = None,
+            force_close: bool = False,
         ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.close_connection = True
+            req_conn = (self.headers.get("Connection") or "").lower()
+            keep_alive = (
+                not force_close
+                and self.request_version == "HTTP/1.1"
+                and "close" not in req_conn
+            )
+            self.close_connection = not keep_alive
             self.send_response(int(status))
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Connection", "close")
+            self.send_header("Connection", "keep-alive" if keep_alive else "close")
             self.send_header("Cache-Control", "no-store")
             if extra_headers:
                 for name, value in extra_headers.items():
@@ -449,11 +464,13 @@ def make_handler_class(service: EmbeddingService) -> type[BaseHTTPRequestHandler
             *,
             error_type: str = "invalid_request_error",
             extra_headers: dict[str, str] | None = None,
+            force_close: bool = False,
         ) -> None:
             self._send_json(
                 status,
                 {"error": {"message": message, "type": error_type}},
                 extra_headers=extra_headers,
+                force_close=force_close,
             )
 
         def do_GET(self) -> None:
@@ -468,7 +485,7 @@ def make_handler_class(service: EmbeddingService) -> type[BaseHTTPRequestHandler
             started = time.monotonic()
             path = self.path.split("?", 1)[0]
             if path not in ("/v1/embeddings", "/embeddings"):
-                self._send_error_json(HTTPStatus.NOT_FOUND, "not found")
+                self._send_error_json(HTTPStatus.NOT_FOUND, "not found", force_close=True)
                 return
 
             if not service.check_authorization(self.headers.get("Authorization")):
@@ -489,24 +506,34 @@ def make_handler_class(service: EmbeddingService) -> type[BaseHTTPRequestHandler
                     "unauthorized",
                     error_type="authentication_error",
                     extra_headers={"WWW-Authenticate": "Bearer"},
+                    force_close=True,
                 )
                 return
 
             raw_length = self.headers.get("Content-Length")
             if raw_length is None or not raw_length.isdigit():
-                self._send_error_json(HTTPStatus.BAD_REQUEST, "valid Content-Length is required")
+                self._send_error_json(
+                    HTTPStatus.BAD_REQUEST,
+                    "valid Content-Length is required",
+                    force_close=True,
+                )
                 return
             content_length = int(raw_length)
             if content_length <= 0 or content_length > MAX_REQUEST_BODY_BYTES:
                 self._send_error_json(
                     HTTPStatus.BAD_REQUEST,
                     f"Content-Length must be between 1 and {MAX_REQUEST_BODY_BYTES} bytes",
+                    force_close=True,
                 )
                 return
 
             body = self.rfile.read(content_length)
             if len(body) != content_length:
-                self._send_error_json(HTTPStatus.BAD_REQUEST, "incomplete request body")
+                self._send_error_json(
+                    HTTPStatus.BAD_REQUEST,
+                    "incomplete request body",
+                    force_close=True,
+                )
                 return
 
             try:

@@ -1497,6 +1497,133 @@ paths:
               schema: { $ref: "#/components/schemas/RemoteSearchPage" }
         default:
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/semantic-search:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: localSemanticSearch
+      summary: 桌面端异步对话片段语义搜索（PSU-2.295 / BASE-001）
+      description: >-
+        与 `/api/v1/search` 异步解耦；仅在桌面本地端注册。向量库为本地 `semantic.sqlite`
+        （int8 量化 + `sqlite-vec`），向量由已配对自托管 SQLite 远端 `/embeddings` 或自定义
+        OpenAI 兼容 Embedding API 生成。未开启、回填进行中或离线时诚实返回 `semantic_status`、
+        `indexed_ratio` 与 `covered_until`。
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - name: source_account_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: conversation_id
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { type: string, minLength: 1, maxLength: 512 }
+            minItems: 1
+            maxItems: 5
+            uniqueItems: true
+        - { $ref: "#/components/parameters/DateFrom" }
+        - { $ref: "#/components/parameters/DateTo" }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: 语义检索命中页与当前语义索引/回填状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticSearchPage" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/semantic/config:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getLocalSemanticConfig
+      summary: 读取桌面端语义检索配置摘要（永不回显完整 API Key）
+      responses:
+        "200":
+          description: 当前桌面端语义配置摘要
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSemanticConfig" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      operationId: updateLocalSemanticConfig
+      summary: 更新桌面端语义检索配置（切换向量空间时须显式确认重建，关闭时可选清空索引）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LocalSemanticConfigUpdate" }
+      responses:
+        "200":
+          description: 已保存的桌面端语义配置摘要；响应不含完整 API Key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSemanticConfig" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/semantic/config/test:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: testLocalSemanticConfig
+      summary: 测试桌面端目标向量来源连通性与探针握手兼容性（不保存配置）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LocalSemanticConfigUpdate" }
+      responses:
+        "200":
+          description: 连通性与探针余弦相似度核验结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SemanticConfigVerification" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/semantic/status:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getLocalSemanticStatus
+      summary: 读取桌面端本地语义索引状态、磁盘占用与可选的远端可用性探测
+      parameters:
+        - name: probe_remote
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: 桌面端语义索引运行与回填状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSemanticStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/semantic/rebuild:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: rebuildLocalSemanticIndex
+      summary: 显式确认清空并重建桌面端语义索引，或暂停/恢复后台回填
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SemanticRebuildRequest" }
+      responses:
+        "202":
+          description: 操作已受理；返回最新桌面端语义索引状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSemanticStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/remote/semantic-search:
     x-chat-archive-deployments: [remote]
     x-chat-archive-profiles: [self_hosted_sqlite]
@@ -3990,7 +4117,11 @@ components:
         accounts_detected: { type: integer, minimum: 0 }
         key_version_supported:
           type: [boolean, "null"]
-          description: 本地取钥适配是否支持所探测微信版本；未知或不适用时为 null，false 不影响已有密钥。
+          description: 本地取钥适配是否支持所探测微信版本（verified 与 compatible 均为 true）；未知或不适用时为 null，false 不影响已有密钥。
+        key_version_support_tier:
+          type: [string, "null"]
+          enum: [verified, compatible, unsupported, null]
+          description: 本地取钥适配对当前微信版本的支持分级：verified（已实机验证）、compatible（主线浮动兼容，可尝试获取）、unsupported（暂不支持或预检未通过）；未知或不适用时为 null。
         available_key_methods:
           type: array
           description: 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。
@@ -4996,7 +5127,7 @@ components:
          password-login, totp, browser-session, device-revocation,
          presigned-url, object-storage-credentials, remote-backup,
          share, local-shares, remote-shares, wechat-cleanup, backup-management, pairing-code,
-         agent-access, remote-semantic-search, semantic-management]
+         agent-access, remote-semantic-search, semantic-management, local-semantic-search]
       description: >-
         能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。
         归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里，
@@ -6545,6 +6676,23 @@ components:
           type: [object, "null"]
           additionalProperties: { type: string }
         rollback_blocked_reason: { type: [string, "null"] }
+        download_progress:
+          description: 当前应用更新下载的实时进度（PSU-2.297）；未在下载时为空。
+          anyOf:
+            - $ref: "#/components/schemas/UpdateDownloadProgress"
+            - type: "null"
+    UpdateDownloadProgress:
+      type: object
+      additionalProperties: false
+      required: [version, phase, downloaded_bytes]
+      properties:
+        version: { type: string }
+        phase: { type: string, enum: [connecting, downloading, verifying] }
+        downloaded_bytes: { type: integer, minimum: 0 }
+        total_bytes: { type: [integer, "null"], minimum: 1 }
+        speed_bytes_per_sec: { type: [integer, "null"], minimum: 0 }
+        eta_seconds: { type: [integer, "null"], minimum: 0 }
+        stalled: { type: boolean }
     UpdatePostponeRequest:
       type: object
       additionalProperties: false
@@ -7268,3 +7416,93 @@ components:
         elapsed_ms: { type: integer, minimum: 0 }
         vector_space_id: { type: [string, "null"] }
         error_code: { type: [string, "null"] }
+    LocalSemanticProviderMode:
+      type: string
+      enum: [disabled, remote_archive, openai_compatible_api]
+    LocalSemanticConfig:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - provider
+        - credentials_readable
+        - has_api_key
+        - api_base_url
+        - api_model
+        - api_key_hint
+        - api_timeout_seconds
+        - api_max_concurrency
+        - min_score_threshold
+        - active_vector_space_id
+        - updated_at
+        - remote_configured
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/LocalSemanticProviderMode" }
+        credentials_readable: { type: boolean }
+        has_api_key: { type: boolean }
+        api_base_url: { type: [string, "null"] }
+        api_model: { type: [string, "null"] }
+        api_key_hint: { type: [string, "null"] }
+        api_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+        api_max_concurrency: { type: integer, minimum: 1, maximum: 16 }
+        min_score_threshold: { type: number, minimum: 0, maximum: 1 }
+        active_vector_space_id: { type: [string, "null"] }
+        updated_at: { type: [integer, "null"], minimum: 1 }
+        remote_configured: { type: boolean }
+    LocalSemanticConfigUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, provider]
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/LocalSemanticProviderMode" }
+        api_base_url: { type: [string, "null"], maxLength: 512 }
+        api_model: { type: [string, "null"], maxLength: 256 }
+        api_key: { type: [string, "null"], maxLength: 512, writeOnly: true }
+        api_timeout_seconds: { type: integer, minimum: 1, maximum: 120, default: 30 }
+        api_max_concurrency: { type: integer, minimum: 1, maximum: 16, default: 2 }
+        min_score_threshold: { type: number, minimum: 0, maximum: 1 }
+        confirm_rebuild_on_mismatch: { type: boolean, default: false }
+        clear_index: { type: boolean, default: false }
+    LocalSemanticStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - provider
+        - state
+        - indexed_chunks
+        - estimated_total_chunks
+        - indexed_ratio
+        - covered_until
+        - vector_space_id
+        - paused
+        - last_error_code
+        - storage_bytes
+        - has_vec_extension
+        - remote_configured
+        - remote_backend_type
+        - remote_semantic_enabled
+        - remote_semantic_state
+        - remote_vector_space_id
+      properties:
+        enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/LocalSemanticProviderMode" }
+        state:
+          type: string
+          enum: [disabled, model_downloading, building, ready, space_mismatch, degraded]
+        indexed_chunks: { type: integer, minimum: 0 }
+        estimated_total_chunks: { type: [integer, "null"], minimum: 0 }
+        indexed_ratio: { type: number, minimum: 0, maximum: 1 }
+        covered_until: { type: [integer, "null"], minimum: 0 }
+        vector_space_id: { type: [string, "null"] }
+        paused: { type: boolean }
+        last_error_code: { type: [string, "null"] }
+        storage_bytes: { type: integer, minimum: 0 }
+        has_vec_extension: { type: boolean }
+        remote_configured: { type: boolean }
+        remote_backend_type: { type: [string, "null"] }
+        remote_semantic_enabled: { type: [boolean, "null"] }
+        remote_semantic_state: { type: [string, "null"] }
+        remote_vector_space_id: { type: [string, "null"] }

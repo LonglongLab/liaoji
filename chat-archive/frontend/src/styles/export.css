@@ -28,7 +28,7 @@
 .wizard-steps button { min-height: 36px; padding: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--ink-soft); font: inherit; font-size: 13px; cursor: pointer; }
 .wizard-steps button span { display: grid; place-items: center; width: 24px; height: 24px; flex: none; background: var(--track); border-radius: 50%; font-size: 12px; }
 .wizard-steps button[aria-current="step"] { color: var(--accent-ink); font-weight: 700; }
-.wizard-steps button[aria-current="step"] span { background: var(--accent-solid); color: var(--surface); }
+.wizard-steps button[aria-current="step"] span { background: var(--accent-solid); color: var(--on-accent); }
 .wizard-steps button:disabled { opacity: .5; cursor: default; }
 .wizard-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .wizard-heading { padding: 12px 24px 16px; flex: none; }
@@ -88,18 +88,18 @@
 .export-override-row small { display: block; color: var(--ink-soft); }
 .export-override-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .export-switch { width: 44px; height: 28px; border-radius: var(--radius-pill); padding: 4px; background: var(--track); flex: none; }
-.export-switch::before { content: ""; display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--surface-pop); transition: transform 160ms ease; }
+.export-switch::before { content: ""; display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--on-accent); transition: transform 160ms ease; }
 .export-media-option[aria-checked="true"] .export-switch { background: var(--accent-solid); }
 .export-media-option[aria-checked="true"] .export-switch::before { transform: translateX(16px); }
 .export-media-estimate { padding: 8px 16px; border-top: 1px solid var(--rule-soft); color: var(--ink-soft); font-size: 13px; }
 .export-preview-panel > .wizard-body { display: flex; overflow: hidden; }
-.export-preview-sample { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; border: 1px solid var(--rule); border-radius: var(--radius-card); overflow: hidden; background: var(--paper); }
+.export-preview-sample { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; border: 1px solid var(--rule); border-radius: var(--radius-card); overflow: hidden; background: var(--chat-canvas); }
 .export-confirm-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--surface); }
 .export-confirm-total { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .export-confirm-warning.app-action { color: var(--amber-text); }
 .export-confirm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .export-confirm-actions .button { min-height: 44px; white-space: nowrap; }
-.wizard-reader { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--paper); }
+.wizard-reader { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--chat-canvas); }
 .wizard-reader .export-doc { padding: 12px 16px 4px; }
 .export-preview-tabs,.export-preview-tabs .p-tabpanels,.export-preview-tabs .p-tabpanel[data-p-active="true"] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .export-confirm-tools,.export-preview-tabs .p-tablist,.export-preview-range { flex: none; }
@@ -111,7 +111,7 @@
 .export-preview-tabs .p-tab span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .export-preview-tabs .p-tab small { flex: none; }
 .export-preview-tabs .p-tab:focus-visible,.export-preview-tabs .p-tabpanel:focus-visible { outline-offset: -3px; }
-.export-preview-tabs .p-tabpanels { padding: 0; background: var(--paper); }
+.export-preview-tabs .p-tabpanels { padding: 0; background: var(--chat-canvas); }
 .export-preview-tabs .wizard-reader,.export-preview-tabs .export-preview-empty { border: 0; border-radius: 0; }
 .export-preview-range { padding: 8px 16px; border-bottom: 1px solid var(--rule-soft); color: var(--ink-soft); font-size: 13px; }
 .export-preview-empty { margin: 0; padding: 16px; background: var(--surface-sunken); }

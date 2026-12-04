@@ -1263,21 +1263,24 @@ const lifecycleCheck = computed<{ tone: "ok" | "warn" | "unknown"; text: string;
   place-items: center;
   border-radius: 50%;
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 13px;
   font-weight: 700;
 }
 
 .backup-headline.is-warn .backup-headline-icon {
   background: var(--amber-text);
+  color: var(--on-warn);
 }
 
 .backup-headline.is-danger .backup-headline-icon {
   background: var(--danger);
+  color: var(--on-danger);
 }
 
 .backup-headline.is-run .backup-headline-icon {
   background: var(--link);
+  color: var(--on-ink);
 }
 
 .backup-headline-next {

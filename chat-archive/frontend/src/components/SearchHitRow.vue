@@ -105,14 +105,11 @@ const statusWord = computed(() =>
 </script>
 
 <template>
-  <button
-    class="search-hit-row"
-    type="button"
-    aria-label="定位到聊天位置"
-    :aria-describedby="titleId"
-    @click="emit('open', hit)"
+  <div
+    class="search-hit-row-wrap"
+    :class="{ 'has-media': showsThumbnail }"
   >
-    <!-- 图片与视频给画面，其余给纸张造型的类型图标——和气泡里的文件卡同一个组件。 -->
+    <!-- 图片与视频的缩略图与定位按钮同级排布，避免交互控件嵌套。 -->
     <SearchHitMediaPreview
       v-if="showsThumbnail"
       class="search-hit-row-thumb"
@@ -121,65 +118,73 @@ const statusWord = computed(() =>
       :load-thumbnail="loadThumbnail"
       @open-media="emit('open-media', hit)"
     />
-    <FileIcon
-      v-else-if="showsFileIcon"
-      :file-name="hit.attachment_file_name"
-      size="lg"
-    />
-    <span
-      v-else-if="typeIcon !== null"
-      class="search-hit-row-type"
-      aria-hidden="true"
+    <button
+      class="search-hit-row"
+      type="button"
+      aria-label="定位到聊天位置"
+      :aria-describedby="titleId"
+      @click="emit('open', hit)"
     >
-      <component
-        :is="typeIcon"
-        :size="20"
-        :stroke-width="1.7"
-        aria-hidden="true"
+      <FileIcon
+        v-if="!showsThumbnail && showsFileIcon"
+        :file-name="hit.attachment_file_name"
+        size="lg"
       />
-    </span>
-    <span class="search-hit-row-main">
       <span
-        :id="titleId"
-        data-feedback-mask="message-preview"
-        class="search-hit-row-title"
-        :class="{ 'is-transcript': voiceTranscript !== null }"
-      ><MiddleFilename
-        v-if="showsFileIcon"
-        :name="title"
-        :query="query"
-      /><template v-else><span
-        v-if="voiceTranscript !== null"
-        class="search-stt-tag"
-        data-testid="search-hit-stt-badge"
-      >机器转写</span><span
-        v-if="voiceTranscript?.low_confidence"
-        class="search-stt-tag search-stt-tag-low"
-        data-testid="search-hit-stt-low-confidence"
-      >可能有误</span><template
-        v-for="(part, index) in titleParts"
-        :key="`${String(index)}:${part.text}`"
-      ><mark v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></template></span>
-      <small
-        data-feedback-mask="conversation-name"
-        class="search-hit-row-sub"
-      >{{ subLine }}</small>
-    </span>
-    <span class="search-hit-row-side">
-      <span class="search-hit-row-when">
-        <em
-          v-if="statusWord !== null"
-          class="search-hit-row-pending"
-        >{{ statusWord }}</em>
-        <time>{{ formatSearchHitTime(hit.created_at) }}</time>
+        v-else-if="!showsThumbnail && typeIcon !== null"
+        class="search-hit-row-type"
+        aria-hidden="true"
+      >
+        <component
+          :is="typeIcon"
+          :size="20"
+          :stroke-width="1.7"
+          aria-hidden="true"
+        />
       </span>
-      <small v-if="sizeText !== null">{{ sizeText }}</small>
-      <span
-        v-if="dualSemanticHit === true"
-        class="semantic-dual-badge"
-        data-testid="semantic-dual-hit-badge"
-        aria-label="字面与语义同时命中"
-      >字面+语义</span>
-    </span>
-  </button>
+      <span class="search-hit-row-main">
+        <span
+          :id="titleId"
+          data-feedback-mask="message-preview"
+          class="search-hit-row-title"
+          :class="{ 'is-transcript': voiceTranscript !== null }"
+        ><MiddleFilename
+          v-if="showsFileIcon"
+          :name="title"
+          :query="query"
+        /><template v-else><span
+          v-if="voiceTranscript !== null"
+          class="search-stt-tag"
+          data-testid="search-hit-stt-badge"
+        >机器转写</span><span
+          v-if="voiceTranscript?.low_confidence"
+          class="search-stt-tag search-stt-tag-low"
+          data-testid="search-hit-stt-low-confidence"
+        >可能有误</span><template
+          v-for="(part, index) in titleParts"
+          :key="`${String(index)}:${part.text}`"
+        ><mark v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></template></span>
+        <small
+          data-feedback-mask="conversation-name"
+          class="search-hit-row-sub"
+        >{{ subLine }}</small>
+      </span>
+      <span class="search-hit-row-side">
+        <span class="search-hit-row-when">
+          <em
+            v-if="statusWord !== null"
+            class="search-hit-row-pending"
+          >{{ statusWord }}</em>
+          <time>{{ formatSearchHitTime(hit.created_at) }}</time>
+        </span>
+        <small v-if="sizeText !== null">{{ sizeText }}</small>
+        <span
+          v-if="dualSemanticHit === true"
+          class="semantic-dual-badge"
+          data-testid="semantic-dual-hit-badge"
+          aria-label="字面与语义同时命中"
+        >字面+语义</span>
+      </span>
+    </button>
+  </div>
 </template>

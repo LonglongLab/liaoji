@@ -182,6 +182,7 @@ const loadingIds = reactive(new Set<string>());
 const loadedIds = reactive(new Set<string>());
 const requestedIds = reactive(new Set<string>());
 const previewErrors = reactive<Record<string, string>>({});
+const imageDimensions = reactive<Record<string, { width: number; height: number }>>({});
 const mediaDurations = reactive<Record<string, number>>({});
 const mediaLoaded = ref(false);
 const mediaVisible = ref(false);
@@ -654,7 +655,18 @@ const isInlineMedia = (attachment: AttachmentSummary): boolean =>
   (attachment.kind === "image" || attachment.kind === "emoji" || attachment.kind === "video") &&
   (attachment.content_available || isFetchableEmoji(attachment));
 
-const markPreviewLoaded = (attachmentId: string): void => {
+const markPreviewLoaded = (attachmentId: string, event?: Event): void => {
+  const target = event?.target;
+  if (
+    target instanceof HTMLImageElement &&
+    target.naturalWidth > 0 &&
+    target.naturalHeight > 0
+  ) {
+    imageDimensions[attachmentId] = {
+      width: target.naturalWidth,
+      height: target.naturalHeight,
+    };
+  }
   loadedIds.add(attachmentId);
   Reflect.deleteProperty(previewErrors, attachmentId);
 };
@@ -713,6 +725,21 @@ const showPreview = async (attachment: AttachmentSummary, content: Blob): Promis
       return;
     }
     content = await wxgfFirstFramePng(content);
+  }
+  if (
+    (attachment.kind === "image" || attachment.kind === "emoji") &&
+    typeof globalThis.createImageBitmap === "function" &&
+    imageDimensions[attachment.id] === undefined
+  ) {
+    try {
+      const bitmap = await globalThis.createImageBitmap(content);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        imageDimensions[attachment.id] = { width: bitmap.width, height: bitmap.height };
+      }
+      bitmap.close();
+    } catch {
+      // Decoding dimensions eagerly is a layout hint only; @load fills them in as fallback.
+    }
   }
   if (!isDisposed()) previewUrls[attachment.id] = URL.createObjectURL(content);
 };
@@ -1201,8 +1228,10 @@ onBeforeUnmount(() => {
                   class="attachment-emoji"
                   :src="previewUrls[attachment.id]"
                   :alt="message.content_text || '表情附件'"
+                  :width="imageDimensions[attachment.id]?.width"
+                  :height="imageDimensions[attachment.id]?.height"
                   :loading="eagerMedia ? 'eager' : 'lazy'"
-                  @load="markPreviewLoaded(attachment.id)"
+                  @load="markPreviewLoaded(attachment.id, $event)"
                   @error="markPreviewFailed(attachment.id)"
                 >
                 <button
@@ -1242,8 +1271,10 @@ onBeforeUnmount(() => {
                   class="attachment-image"
                   :src="previewUrls[attachment.id]"
                   :alt="attachment.file_name ?? '图片附件'"
+                  :width="imageDimensions[attachment.id]?.width"
+                  :height="imageDimensions[attachment.id]?.height"
                   :loading="eagerMedia ? 'eager' : 'lazy'"
-                  @load="markPreviewLoaded(attachment.id)"
+                  @load="markPreviewLoaded(attachment.id, $event)"
                   @error="markPreviewFailed(attachment.id)"
                 >
                 <video

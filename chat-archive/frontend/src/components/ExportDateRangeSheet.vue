@@ -157,7 +157,6 @@ const confirmSelection = (): void => {
           ref="calendar"
           class="export-date-calendar"
           :show="open"
-          color="var(--accent-solid)"
           :poppable="false"
           :show-title="false"
           title="选择日期区间"
@@ -246,12 +245,16 @@ const confirmSelection = (): void => {
   --van-calendar-background: var(--surface);
   --van-calendar-selected-day-background: var(--accent-solid);
   --van-calendar-range-edge-background: var(--accent-solid);
-  --van-calendar-range-edge-color: var(--surface);
+  --van-calendar-range-edge-color: var(--on-accent);
   --van-button-primary-background: var(--accent-solid);
   --van-button-primary-border-color: var(--accent-solid);
-  --van-calendar-selected-day-color: var(--surface);
+  --van-button-primary-color: var(--on-accent);
+  --van-calendar-selected-day-color: var(--on-accent);
   --van-calendar-range-middle-color: var(--accent-ink);
-  --van-calendar-range-middle-background-opacity: .08;
+  --van-calendar-range-middle-background-opacity: .16;
+  --van-calendar-header-action-color: var(--ink);
+  --van-calendar-header-action-disabled-color: var(--ink-faint);
+  --van-calendar-day-disabled-color: var(--ink-faint);
   --van-calendar-day-height: 56px;
   --van-calendar-header-title-height: 48px;
   --van-calendar-confirm-button-height: 48px;
@@ -283,6 +286,15 @@ const confirmSelection = (): void => {
 .export-calendar-footer { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); background: var(--surface); }
 .export-calendar-confirm { width: 100%; min-height: 44px; }
 .export-month-jump { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
-.export-calendar-body .van-picker { --van-picker-background: var(--surface); --van-text-color: var(--ink); --van-picker-mask-color: transparent; --van-picker-confirm-action-color: var(--accent-ink); }
+.export-calendar-body .van-picker {
+  --van-picker-background: var(--surface);
+  --van-picker-option-text-color: var(--ink);
+  --van-picker-cancel-action-color: var(--ink-soft);
+  --van-picker-confirm-action-color: var(--accent-ink);
+  --van-picker-mask-color: transparent;
+  --van-text-color: var(--ink);
+  --van-text-color-2: var(--ink-soft);
+  --van-border-color: var(--rule);
+}
 .export-calendar-body .van-picker__confirm,.export-calendar-body .van-picker__cancel { min-height: 44px; min-width: 60px; }
 </style>

@@ -39,13 +39,15 @@ watch(safeSrc, () => {
   <span
     class="avatar-badge"
     data-feedback-mask="avatar"
+    role="img"
     :class="`is-${size}`"
     :aria-label="alt"
   >
     <img
       v-if="safeSrc !== null && !imageFailed"
       :src="safeSrc"
-      :alt="alt"
+      alt=""
+      aria-hidden="true"
       @error="imageFailed = true"
     >
     <span

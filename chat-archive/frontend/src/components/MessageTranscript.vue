@@ -66,6 +66,7 @@ import {
 } from "@/lib/exportDocument/render";
 import { useAutoDismiss } from "@/composables/useAutoDismiss";
 import { useMarqueeSelect, type RowExtent } from "@/composables/useMarqueeSelect";
+import { currentDocumentTheme, getThemeDefinition, type ThemeId } from "@/lib/theme";
 import { downloadBlob } from "@/lib/filePreview/download";
 import { useMessageSelectionStore } from "@/stores/messageSelection";
 import { useCapabilityStore } from "@/stores/capabilities";
@@ -434,6 +435,12 @@ const openMore = (event: Event): void => {
   morePanel.value?.show(event, moreTrigger.value);
 };
 const closeMore = (): void => { morePanel.value?.hide(); moreTrigger.value?.focus(); };
+const onMoreWrapEsc = (event: KeyboardEvent): void => {
+  if (!moreOpen.value) return;
+  event.stopPropagation();
+  event.preventDefault();
+  closeMore();
+};
 const toggleMore = (event: Event): void => { if (moreOpen.value) closeMore(); else openMore(event); };
 watch(() => props.conversation?.id, () => { morePanel.value?.hide(); });
 const showScrollToBottom = ref(false);
@@ -1024,6 +1031,7 @@ const shareSheetOpen = ref(false);
  */
 const rowMenu = ref<{ id: string; x: number; y: number; touch: boolean } | null>(null);
 const rowMenuRef = ref<HTMLElement | null>(null);
+let rowMenuReturnFocus: HTMLElement | null = null;
 let pressTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 let lastTouchAt = Number.NEGATIVE_INFINITY;
 
@@ -1180,6 +1188,10 @@ const openRowMenu = (event: MouseEvent, messageId: string): void => {
 
 /** 开在这一点；量出菜单自己的尺寸之后，超出视口的那一边往里翻。 */
 const placeRowMenu = (messageId: string, x: number, y: number, touch = false): void => {
+  rowMenuReturnFocus =
+    globalThis.document.activeElement instanceof HTMLElement
+      ? globalThis.document.activeElement
+      : null;
   rowMenu.value = { id: messageId, x, y, touch };
   if (touch) return;
   void nextTick(() => {
@@ -1192,11 +1204,48 @@ const placeRowMenu = (messageId: string, x: number, y: number, touch = false): v
     const flippedX = x + width > innerWidth - 4 ? Math.max(4, x - width) : x;
     const flippedY = y + height > innerHeight - 4 ? Math.max(4, y - height) : y;
     if (flippedX !== x || flippedY !== y) rowMenu.value = { ...current, x: flippedX, y: flippedY };
+    menu.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
   });
 };
 
-const closeRowMenu = (): void => {
+const closeRowMenu = (restoreFocus = false): void => {
   rowMenu.value = null;
+  if (restoreFocus && rowMenuReturnFocus?.isConnected) {
+    rowMenuReturnFocus.focus({ preventScroll: true });
+  }
+  rowMenuReturnFocus = null;
+};
+const dismissRowMenu = (): void => { closeRowMenu(false); };
+
+const onRowMenuKeydown = (event: KeyboardEvent): void => {
+  const menu = rowMenuRef.value;
+  if (menu === null) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeRowMenu(true);
+    return;
+  }
+  if (event.key === "Tab") {
+    closeRowMenu(false);
+    return;
+  }
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')];
+  if (items.length === 0) return;
+  const currentIndex = items.findIndex((item) => item === globalThis.document.activeElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    items[(currentIndex + 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(currentIndex - 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  }
 };
 
 const rowMenuStyle = computed(() =>
@@ -1230,6 +1279,11 @@ const beginSelection = (): void => {
   moreOpen.value = false;
   globalThis.getSelection()?.removeAllRanges();
   selection.begin();
+  void nextTick(() => {
+    if (globalThis.document.activeElement === moreTrigger.value) {
+      (activeScrollEl.value ?? transcriptRoot.value)?.focus({ preventScroll: true });
+    }
+  });
 };
 
 const hasNativeSelection = (): boolean => {
@@ -1346,7 +1400,7 @@ const marquee = useMarqueeSelect({
  */
 const onKeydown = (event: KeyboardEvent): void => {
   if (event.key === "Escape" && rowMenu.value !== null) {
-    closeRowMenu();
+    closeRowMenu(true);
     return;
   }
   if (!selection.active || sheetOpen.value || shareSheetOpen.value) return;
@@ -1369,16 +1423,16 @@ onMounted(() => {
   globalThis.document.addEventListener("selectionchange", onNativeSelectionChange);
   globalThis.addEventListener("keydown", onKeydown);
   globalThis.addEventListener("mousedown", onGlobalPointerDown, true);
-  globalThis.addEventListener("blur", closeRowMenu);
-  globalThis.addEventListener("resize", closeRowMenu);
+  globalThis.addEventListener("blur", dismissRowMenu);
+  globalThis.addEventListener("resize", dismissRowMenu);
 });
 onBeforeUnmount(() => {
   cancelFollowing();
   globalThis.document.removeEventListener("selectionchange", onNativeSelectionChange);
   globalThis.removeEventListener("keydown", onKeydown);
   globalThis.removeEventListener("mousedown", onGlobalPointerDown, true);
-  globalThis.removeEventListener("blur", closeRowMenu);
-  globalThis.removeEventListener("resize", closeRowMenu);
+  globalThis.removeEventListener("blur", dismissRowMenu);
+  globalThis.removeEventListener("resize", dismissRowMenu);
 });
 
 const copySelection = async (): Promise<void> => {
@@ -1568,6 +1622,9 @@ const runExport = async (): Promise<void> => {
   if (messages.length === 0 || exportBusy.value || shareBusy.value) return;
   const format = exportFormat.value;
   const keepOriginals = useOriginals.value;
+  // 导出开始瞬间冻结主题快照，防止异步取附件或逐片光栅化期间跨标签/系统切主题导致高度偏移或样式分裂。
+  const snapshotTheme = currentDocumentTheme();
+  const snapshotScheme = getThemeDefinition(snapshotTheme).scheme;
   exportBusy.value = true;
   exportError.value = null;
   exportNotice.value = null;
@@ -1582,6 +1639,8 @@ const runExport = async (): Promise<void> => {
     await nextTick();
     const node = exportDocRef.value?.$el as HTMLElement | undefined;
     if (node === undefined) throw new Error("export document did not mount");
+    node.dataset.theme = snapshotTheme;
+    node.dataset.colorScheme = snapshotScheme;
     // 等的不只是解码：组件要等字节到手才把 `<img>` 放进 DOM，
     // 而那是 `onMounted` 之后的事（这一条是 e2e 抓到的）。
     // 按消息分账地等每一张该出现的图，头像不算数（评审 P1）。
@@ -1592,8 +1651,8 @@ const runExport = async (): Promise<void> => {
     const base = exportFileBaseName(props.conversation?.display_name ?? "", new Date());
     exportNotice.value =
       format === "bundle"
-        ? await exportAsBundle(node, messages, base, keepOriginals)
-        : await exportAsImages(node, base, unplaced);
+        ? await exportAsBundle(node, messages, base, keepOriginals, snapshotTheme)
+        : await exportAsImages(node, base, unplaced, snapshotTheme);
     sheetOpen.value = false;
     selection.exit();
   } catch {
@@ -1626,6 +1685,7 @@ const exportAsBundle = async (
   messages: readonly RenderMessage[],
   base: string,
   keepOriginals: boolean,
+  theme: ThemeId,
 ): Promise<TranscriptNotice | null> => {
   const plan = planBundle(messages, {
     includeVideos: includeVideos.value,
@@ -1667,6 +1727,7 @@ const exportAsBundle = async (
     title: props.conversation?.display_name ?? "聊天记录",
     messageCount: messages.length,
     styleSheets: documentStyleSheets(),
+    theme,
     // 表情与头像仍嵌在网页里；附件图在包里，不经过这一步。
     toDataUrl: (src, width) => blobSrcToDataUrl(src, width, { keepOriginal: keepOriginals }),
     generatedAt: new Date(),
@@ -1700,6 +1761,7 @@ const exportAsImages = async (
   node: HTMLElement,
   base: string,
   unplaced: number,
+  theme: ThemeId,
 ): Promise<TranscriptNotice | null> => {
   // 页脚的高度要从每一片里让出来，否则加上它的那张图会越过画布上限。
   const slices = planSlices(measureRows(node), MAX_SLICE_HEIGHT - SLICE_FOOTER_HEIGHT);
@@ -1708,7 +1770,8 @@ const exportAsImages = async (
     slices,
     width: node.offsetWidth,
     caption: `和「${props.conversation?.display_name ?? "对方"}」的聊天记录`,
-    render: defaultSliceRender(exportPaperColor()),
+    render: defaultSliceRender(exportPaperColor(node)),
+    theme,
   });
   const packed = await packSlices(blobs, base);
   downloadBlob(packed.blob, packed.fileName);
@@ -1805,7 +1868,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       <div
         v-if="actionItems.length > 0 || (sourceRefreshAvailable && $slots['refresh-details'])"
         class="transcript-more-wrap"
-        @keydown.esc.stop.prevent="closeMore"
+        @keydown.esc="onMoreWrapEsc"
       >
         <button
           ref="moreTrigger"
@@ -1814,7 +1877,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
           aria-label="更多操作"
           title="更多操作"
           aria-haspopup="dialog"
-          :aria-controls="`${menuId}-popover`"
+          :aria-controls="moreOpen ? `${menuId}-popover` : undefined"
           :aria-expanded="moreOpen"
           @click="toggleMore"
           @keydown.down.prevent="openMore"
@@ -1877,6 +1940,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       </div>
     </header>
     <slot name="freshness" />
+    <slot name="anchor-banner" />
 
     <p
       v-if="errorText !== null"
@@ -1904,6 +1968,9 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
         <div
           ref="windowScrollRef"
           class="transcript-scroll"
+          role="region"
+          tabindex="0"
+          aria-label="聊天记录"
           @scroll="onWindowScroll"
           @wheel.passive="onUserWheel"
           @touchmove.passive="cancelFollowing"
@@ -2050,6 +2117,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
           v-show="!loading"
           ref="scrollRef"
           class="transcript-scroll"
+          role="region"
           tabindex="0"
           aria-label="聊天记录"
           @scroll="onScroll"
@@ -2247,6 +2315,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       aria-label="消息操作"
       :style="rowMenuStyle"
       @contextmenu.prevent
+      @keydown="onRowMenuKeydown"
     >
       <button
         data-feedback-action="复制消息"

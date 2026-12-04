@@ -283,6 +283,7 @@ export const useOnboardingStore = defineStore("onboarding", {
       if (!this.sources.some((item) => item.id === sourceId)) {
         throw new Error("账号候选不存在");
       }
+      this.clearError();
       this.pendingRetryJobId = null;
       this.selectedSourceId = sourceId;
     },
@@ -290,8 +291,14 @@ export const useOnboardingStore = defineStore("onboarding", {
       if (this.selectedSource === null) {
         throw new Error("请选择一个账号");
       }
+      this.clearError();
       this.pendingRetryJobId = null;
       this.step = this.selectedSource.has_key ? "import" : "key";
+    },
+    returnToSourceSelection(): void {
+      this.clearError();
+      this.riskConfirmationOpen = false;
+      this.step = "source";
     },
     openDebuggerConfirmation(): void {
       this.riskConfirmationOpen = true;
@@ -314,6 +321,7 @@ export const useOnboardingStore = defineStore("onboarding", {
         await api.acquireKey(selectedAccountId, method, userConsent);
       } catch (error: unknown) {
         this.flowError = flowErrorFrom(error);
+        this.riskConfirmationOpen = false;
         this.step = "key";
         return;
       } finally {

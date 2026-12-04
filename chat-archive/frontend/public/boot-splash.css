@@ -1,0 +1,357 @@
+/* CSP-safe themed boot screen rendered immediately before main bundle & route guard finish. */
+:root,
+[data-theme="xuan-paper"] {
+  --boot-shell: #fbfbfa;
+  --boot-stage: #f7f6f3;
+  --boot-rule: #dfdcd3;
+  --boot-ink: #111113;
+  --boot-ink-soft: #52504a;
+  --boot-accent: #147a3d;
+  --boot-skeleton: rgb(24 24 27 / 0.065);
+  --boot-track: rgb(24 24 27 / 0.08);
+  --boot-badge-bg: #ffffff;
+  --boot-brand-filter: none;
+  --boot-stage-shadow: none;
+  --boot-stage-radius: 12px;
+  --boot-stage-squircle: 20px;
+  --boot-nav-radius: 12px;
+  --boot-corner-shape: squircle;
+  --boot-font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
+  --boot-font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+[data-theme="clean-im"] {
+  --boot-shell: #ffffff;
+  --boot-stage: #f4f6f9;
+  --boot-rule: #dde2e9;
+  --boot-ink: #0b1120;
+  --boot-ink-soft: #4b5563;
+  --boot-accent: #0b7d43;
+  --boot-skeleton: rgb(15 23 42 / 0.06);
+  --boot-track: rgb(15 23 42 / 0.08);
+  --boot-badge-bg: #ffffff;
+  --boot-brand-filter: saturate(1.18) brightness(1.06);
+  --boot-stage-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  --boot-stage-radius: 12px;
+  --boot-stage-squircle: 18px;
+  --boot-nav-radius: 10px;
+  --boot-corner-shape: squircle;
+  --boot-font-display: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --boot-font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+[data-theme="swiss-mono"] {
+  --boot-shell: #ffffff;
+  --boot-stage: #f4f4f5;
+  --boot-rule: #d4d4d8;
+  --boot-ink: #09090b;
+  --boot-ink-soft: #52525b;
+  --boot-accent: #1f2937;
+  --boot-skeleton: rgb(24 24 27 / 0.06);
+  --boot-track: rgb(24 24 27 / 0.09);
+  --boot-badge-bg: #ffffff;
+  --boot-brand-filter: grayscale(1) brightness(0.28);
+  --boot-stage-shadow: none;
+  --boot-stage-radius: 6px;
+  --boot-stage-squircle: 8px;
+  --boot-nav-radius: 6px;
+  --boot-corner-shape: round;
+  --boot-font-display: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --boot-font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+[data-theme="linen-book"] {
+  --boot-shell: #fcfbf9;
+  --boot-stage: #f6f3ed;
+  --boot-rule: #dfd9ce;
+  --boot-ink: #171411;
+  --boot-ink-soft: #595248;
+  --boot-accent: #754c28;
+  --boot-skeleton: rgb(34 31 27 / 0.065);
+  --boot-track: rgb(34 31 27 / 0.09);
+  --boot-badge-bg: #ffffff;
+  --boot-brand-filter: sepia(0.75) hue-rotate(-95deg) saturate(1.05) brightness(0.86);
+  --boot-stage-shadow: none;
+  --boot-stage-radius: 14px;
+  --boot-stage-squircle: 22px;
+  --boot-nav-radius: 12px;
+  --boot-corner-shape: squircle;
+  --boot-font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
+  --boot-font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+[data-theme="obsidian-night"] {
+  --boot-shell: #171a21;
+  --boot-stage: #111317;
+  --boot-rule: #2a303c;
+  --boot-ink: #f4f6fa;
+  --boot-ink-soft: #a3acb9;
+  --boot-accent: #34d399;
+  --boot-skeleton: rgb(255 255 255 / 0.075);
+  --boot-track: rgb(255 255 255 / 0.1);
+  --boot-badge-bg: #1e222b;
+  --boot-brand-filter: brightness(1.68) saturate(1.18);
+  --boot-stage-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --boot-stage-radius: 12px;
+  --boot-stage-squircle: 18px;
+  --boot-nav-radius: 10px;
+  --boot-corner-shape: squircle;
+  --boot-font-display: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --boot-font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--boot-shell);
+  color: var(--boot-ink);
+  font-family: var(--boot-font-body);
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+}
+
+.boot-frame {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--boot-shell);
+}
+
+.boot-topbar {
+  box-sizing: border-box;
+  display: flex;
+  height: calc(52px + env(safe-area-inset-top));
+  min-height: calc(52px + env(safe-area-inset-top));
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  padding: env(safe-area-inset-top) 24px 0;
+  background: var(--boot-shell);
+}
+
+.boot-topbar.has-native-controls {
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.boot-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.boot-brand-mark {
+  display: block;
+  width: 16px;
+  height: 16px;
+  filter: var(--boot-brand-filter);
+}
+
+.boot-brand-name {
+  color: var(--boot-ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.boot-pill-skel {
+  width: 72px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--boot-skeleton);
+  animation: boot-pulse 1.6s ease-in-out infinite;
+}
+
+.boot-drag {
+  min-width: 32px;
+  height: 100%;
+  flex: 1;
+  user-select: none;
+}
+
+.boot-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.boot-rail {
+  box-sizing: border-box;
+  display: flex;
+  width: 76px;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+  background: var(--boot-shell);
+}
+
+.boot-rail-item {
+  width: 48px;
+  height: 44px;
+  border-radius: var(--boot-nav-radius);
+  background: var(--boot-skeleton);
+  animation: boot-pulse 1.6s ease-in-out infinite;
+}
+
+.boot-rail-item:nth-child(2) {
+  animation-delay: 0.12s;
+}
+
+.boot-rail-item:nth-child(3) {
+  animation-delay: 0.24s;
+}
+
+.boot-rail-item:nth-child(4) {
+  animation-delay: 0.36s;
+}
+
+.boot-stage {
+  box-sizing: border-box;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  margin: 0 10px 10px 0;
+  border: 1px solid var(--boot-rule);
+  border-radius: var(--boot-stage-radius);
+  background: var(--boot-stage);
+  box-shadow: var(--boot-stage-shadow);
+}
+
+.boot-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.boot-badge {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--boot-rule);
+  border-radius: 14px;
+  background: var(--boot-badge-bg);
+  place-items: center;
+}
+
+.boot-badge img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  filter: var(--boot-brand-filter);
+}
+
+.boot-title {
+  margin: 0;
+  color: var(--boot-ink);
+  font-family: var(--boot-font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.boot-sub {
+  margin: -6px 0 2px;
+  color: var(--boot-ink-soft);
+  font-size: 13px;
+}
+
+.boot-bar {
+  position: relative;
+  overflow: hidden;
+  width: 144px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--boot-track);
+}
+
+.boot-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 46%;
+  border-radius: 999px;
+  background: var(--boot-accent);
+  animation: boot-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes boot-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+@keyframes boot-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@supports (corner-shape: squircle) {
+  .boot-stage {
+    border-radius: var(--boot-stage-squircle);
+    corner-shape: var(--boot-corner-shape);
+  }
+
+  .boot-rail-item,
+  .boot-badge {
+    corner-shape: var(--boot-corner-shape);
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .boot-topbar,
+  .boot-rail {
+    display: none;
+  }
+
+  .boot-stage {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-pill-skel,
+  .boot-rail-item {
+    animation: none;
+    opacity: 0.72;
+  }
+
+  .boot-bar-fill {
+    width: 40%;
+    animation: none;
+    transform: translateX(75%);
+  }
+}

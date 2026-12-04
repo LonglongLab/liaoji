@@ -351,10 +351,10 @@ const copySummary = async (): Promise<void> => {
                 class="merged-forward-export"
                 type="button"
                 disabled
-                title="当前导出契约不支持精确消息范围"
+                title="合并转发暂不支持单独导出，可复制摘要或返回会话导出"
               >
                 <span>暂不支持精确导出</span>
-                <small>需先扩展 ExportScope 的消息范围契约</small>
+                <small>可先复制摘要，或返回会话选择消息导出</small>
               </button>
               <button
                 class="merged-forward-actions-cancel"

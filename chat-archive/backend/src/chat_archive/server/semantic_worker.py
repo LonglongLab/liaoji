@@ -57,7 +57,7 @@ from chat_archive.server.semantic.providers import (
     OpenAICompatibleApiProvider,
 )
 from chat_archive.server.semantic.scheduler import InferenceScheduler
-from chat_archive.server.semantic.snippet import select_snippet
+from chat_archive.server.semantic.snippet import clip_messages_for_query, select_snippet
 from chat_archive.server.semantic.store import SemanticStore, quantize_int8
 from chat_archive.server.semantic_config import (
     DEFAULT_API_MAX_CONCURRENCY,
@@ -71,7 +71,10 @@ from chat_archive.server.semantic_config import (
 
 SEMANTIC_DATABASE = "semantic.sqlite"
 _DEFAULT_BACKFILL_PAGE_SIZE = 200
+_API_BACKFILL_PAGE_SIZE = 1000
 _EMBED_BATCH_SIZE = 16
+_API_EMBED_BATCH_SIZE = 64
+_MAX_API_TURN_BATCH_SIZE = 256
 _MAX_INTERACTIVE_EMBED_TEXTS = 4
 _MAX_BACKFILL_EMBED_TEXTS = 32
 _MAX_EMBED_TEXT_LENGTH = 1000
@@ -478,6 +481,7 @@ class SemanticService:
                 model_family=BGE_BASE_ZH_MODEL_FAMILY if bge_relay else None,
                 query_prefix=BGE_BASE_ZH_QUERY_PREFIX if bge_relay else "",
                 timeout_seconds=float(config.api_timeout_seconds),
+                max_batch_size=_API_EMBED_BATCH_SIZE,
                 max_concurrency=config.api_max_concurrency,
                 allow_private_http=True,
             )
@@ -530,7 +534,7 @@ class SemanticService:
         config: SemanticRuntimeConfig,
         store: SemanticStore,
         initialize_if_unset: bool,
-    ) -> VectorSpaceSignature | None:
+    ) -> VectorSpaceSignature:
         space_meta = store.get_space_meta()
         with self._state_lock:
             if (
@@ -1150,7 +1154,10 @@ class SemanticService:
         archive_id: str,
         hit: StoredChunkHit,
         query: str,
-    ) -> dict[str, object]:
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> dict[str, object] | None:
         chunk_messages: list[ChunkMessage] = []
         if conn is not None and hit.message_keys:
             keys_json = json.dumps(list(hit.message_keys), ensure_ascii=False)
@@ -1196,6 +1203,13 @@ class SemanticService:
                     )
                 )
 
+        if date_from is not None or date_to is not None:
+            chunk_messages = clip_messages_for_query(
+                chunk_messages, query, date_from=date_from, date_to=date_to,
+            )
+            if not chunk_messages:
+                return None
+
         if not chunk_messages:
             chunk_messages = [
                 ChunkMessage(
@@ -1207,6 +1221,12 @@ class SemanticService:
                 )
             ]
 
+        effective_start_ts = chunk_messages[0].created_at if (date_from is not None or date_to is not None) else hit.start_created_at
+        effective_end_ts = chunk_messages[-1].created_at if (date_from is not None or date_to is not None) else hit.end_created_at
+        effective_start_key = chunk_messages[0].record_key if (date_from is not None or date_to is not None) else hit.start_record_key
+        effective_end_key = chunk_messages[-1].record_key if (date_from is not None or date_to is not None) else hit.end_record_key
+        effective_msg_count = len(chunk_messages) if (date_from is not None or date_to is not None) else max(1, hit.message_count)
+
         created_at_by_key = {m.record_key: m.created_at for m in chunk_messages}
         snippet = select_snippet(chunk_messages, query)
         core_lines = [line.text for line in snippet.lines if line.is_core]
@@ -1216,7 +1236,7 @@ class SemanticService:
             {
                 "record_key": line.record_key,
                 "sender_display_name": line.sender_display_name,
-                "created_at": created_at_by_key.get(line.record_key, hit.start_created_at),
+                "created_at": created_at_by_key.get(line.record_key, effective_start_ts),
                 "text": line.text,
                 "is_core": line.is_core,
                 "matched_substrings": [
@@ -1231,13 +1251,13 @@ class SemanticService:
             "chunk_id": hit.chunk_id,
             "conversation_id": hit.conversation_id,
             "source_account_id": hit.source_account_id or None,
-            "start_created_at": hit.start_created_at,
-            "end_created_at": hit.end_created_at,
-            "anchor_record_key": snippet.anchor_record_key or hit.anchor_record_key,
+            "start_created_at": effective_start_ts,
+            "end_created_at": effective_end_ts,
+            "anchor_record_key": snippet.anchor_record_key or effective_start_key,
             "anchor_message_range": {
-                "start_record_key": hit.start_record_key,
-                "end_record_key": hit.end_record_key,
-                "message_count": max(1, hit.message_count),
+                "start_record_key": effective_start_key,
+                "end_record_key": effective_end_key,
+                "message_count": max(1, effective_msg_count),
             },
             "snippet": snippet.preview_text,
             "core_text": core_text,
@@ -1408,6 +1428,11 @@ class SemanticService:
 
             q_vec = query_vecs[0]
             min_score = runtime_cfg.min_score_threshold
+            fetch_limit = (
+                min(100, max(limit * 3, limit + 10))
+                if (date_from is not None or date_to is not None)
+                else limit
+            )
             try:
                 if not resolved_convs:
                     hits = store.search(
@@ -1417,7 +1442,7 @@ class SemanticService:
                         conversation_id=None,
                         date_from=date_from,
                         date_to=date_to,
-                        limit=limit,
+                        limit=fetch_limit,
                         min_score=min_score,
                     )
                 else:
@@ -1430,7 +1455,7 @@ class SemanticService:
                             conversation_id=cid,
                             date_from=date_from,
                             date_to=date_to,
-                            limit=limit,
+                            limit=fetch_limit,
                             min_score=min_score,
                         ):
                             prev = merged_by_id.get(hit.chunk_id)
@@ -1439,7 +1464,7 @@ class SemanticService:
                     hits = sorted(
                         merged_by_id.values(),
                         key=lambda item: (-item.score, -item.end_created_at, item.chunk_id),
-                    )[:limit]
+                    )[:fetch_limit]
             except SemanticSpaceMismatchError as exc:
                 with self._state_lock:
                     self._space_mismatch_error = exc
@@ -1457,9 +1482,20 @@ class SemanticService:
 
             meta_conn = self._open_metadata_ro()
             try:
-                hydrated = [
-                    self._hydrate_hit(meta_conn, archive_id, hit, cleaned_q) for hit in hits
-                ]
+                hydrated: list[dict[str, object]] = []
+                for hit in hits:
+                    item = self._hydrate_hit(
+                        meta_conn,
+                        archive_id,
+                        hit,
+                        cleaned_q,
+                        date_from=date_from,
+                        date_to=date_to,
+                    )
+                    if item is not None:
+                        hydrated.append(item)
+                        if len(hydrated) >= limit:
+                            break
             finally:
                 if meta_conn is not None:
                     meta_conn.close()
@@ -1674,13 +1710,20 @@ class SemanticService:
         *,
         stop_event: threading.Event,
     ) -> list[list[float]]:
+        if isinstance(provider, OpenAICompatibleApiProvider):
+            step_size = min(
+                _MAX_API_TURN_BATCH_SIZE,
+                max(_EMBED_BATCH_SIZE, provider.max_batch_size * max(1, provider.max_concurrency)),
+            )
+        else:
+            step_size = _EMBED_BATCH_SIZE
         vectors: list[list[float]] = []
-        for offset in range(0, len(chunks), _EMBED_BATCH_SIZE):
+        for offset in range(0, len(chunks), step_size):
             if stop_event.is_set() or not self.is_active():
                 raise SemanticDisabledError("semantic backfill stopped")
             if self._scheduler.has_interactive_pending():
                 stop_event.wait(0.01)
-            batch = chunks[offset : offset + _EMBED_BATCH_SIZE]
+            batch = chunks[offset : offset + step_size]
             texts = [chunk.text for chunk in batch]
             vectors.extend(
                 self._scheduler.embed(
@@ -1836,6 +1879,60 @@ class SemanticService:
             ).fetchone()
             return not bool(row[0])
 
+    def _embed_scope_chunks_with_reuse(
+        self,
+        store: SemanticStore,
+        provider: EmbeddingProvider,
+        *,
+        expected_space: VectorSpaceSignature,
+        archive_id: str,
+        source_account_id: str,
+        conversation_id: str,
+        windows: Sequence[tuple[int, int]],
+        chunks: Sequence[SemanticChunk],
+        stop_event: threading.Event,
+    ) -> list[tuple[bytes, float]]:
+        if not chunks:
+            return []
+        reusable = store.load_reusable_passage_vectors(
+            expected_space_id=expected_space.vector_space_id,
+            expected_dim=expected_space.dim,
+            archive_id=archive_id,
+            source_account_id=source_account_id,
+            conversation_id=conversation_id,
+            windows=windows,
+            texts=[chunk.text for chunk in chunks],
+            purpose="passage",
+        )
+        missing_chunks: list[SemanticChunk] = []
+        seen_missing: set[str] = set()
+        for chunk in chunks:
+            if chunk.text not in reusable and chunk.text not in seen_missing:
+                seen_missing.add(chunk.text)
+                missing_chunks.append(chunk)
+        computed: dict[str, tuple[bytes, float]] = {}
+        if missing_chunks:
+            new_vectors = self._embed_chunks_backfill(
+                provider,
+                missing_chunks,
+                stop_event=stop_event,
+            )
+            for chunk, vec in zip(missing_chunks, new_vectors, strict=True):
+                if len(vec) != expected_space.dim:
+                    raise SemanticSpaceMismatchError(
+                        "vector dimension mismatch during backfill",
+                        expected_space_id=expected_space.vector_space_id,
+                        observed_space_id=f"unknown@{len(vec)}",
+                        expected_dim=expected_space.dim,
+                        observed_dim=len(vec),
+                        cosine=None,
+                    )
+                computed[chunk.text] = quantize_int8(vec)
+        return [
+            reusable[chunk.text] if chunk.text in reusable else computed[chunk.text]
+            for chunk in chunks
+        ]
+
     def _process_dirty_windows(
         self,
         meta_conn: sqlite3.Connection,
@@ -1843,6 +1940,7 @@ class SemanticService:
         provider: EmbeddingProvider,
         archive_id: str,
         *,
+        expected_space: VectorSpaceSignature,
         stop_event: threading.Event,
     ) -> int:
         indexed = 0
@@ -1878,20 +1976,26 @@ class SemanticService:
                 )
                 if not bounds:
                     bounds = [(win_start, win_end)]
-                vectors = (
-                    self._embed_chunks_backfill(
-                        provider, chunks, stop_event=stop_event
-                    )
-                    if chunks
-                    else []
-                )
-                store.replace_window_chunks(
+                quantized_pairs = self._embed_scope_chunks_with_reuse(
+                    store,
+                    provider,
+                    expected_space=expected_space,
                     archive_id=archive_id,
                     source_account_id=win.source_account_id,
                     conversation_id=win.conversation_id,
                     windows=bounds,
                     chunks=chunks,
-                    vectors=vectors,
+                    stop_event=stop_event,
+                )
+                if stop_event.is_set() or not self.is_active():
+                    return indexed
+                store.replace_window_quantized_chunks(
+                    archive_id=archive_id,
+                    source_account_id=win.source_account_id,
+                    conversation_id=win.conversation_id,
+                    windows=bounds,
+                    chunks=chunks,
+                    quantized_pairs=quantized_pairs,
                     completed_window=win,
                 )
                 indexed += len(chunks)
@@ -1922,7 +2026,7 @@ class SemanticService:
             store = self._get_or_create_store()
             try:
                 provider = self._get_or_build_provider(runtime_cfg)
-                self._ensure_provider_compatible(
+                expected_space = self._ensure_provider_compatible(
                     provider,
                     config=runtime_cfg,
                     store=store,
@@ -1993,6 +2097,7 @@ class SemanticService:
                         store,
                         provider,
                         archive_id,
+                        expected_space=expected_space,
                         stop_event=effective_stop,
                     )
 
@@ -2003,6 +2108,15 @@ class SemanticService:
                     cursor_key = None if state is None else state.cursor_record_key
                     covered_until = None if state is None else state.covered_until_created_at
                     processed_windows: set[tuple[str, str, int, int]] = set()
+
+                    effective_page_size = (
+                        _API_BACKFILL_PAGE_SIZE
+                        if (
+                            page_size == _DEFAULT_BACKFILL_PAGE_SIZE
+                            and isinstance(provider, OpenAICompatibleApiProvider)
+                        )
+                        else page_size
+                    )
 
                     while not effective_stop.is_set() and self.is_active():
                         rows = meta_conn.execute(
@@ -2020,7 +2134,7 @@ class SemanticService:
                                 cursor_ts,
                                 cursor_ts,
                                 cursor_key,
-                                page_size,
+                                effective_page_size,
                             ),
                         ).fetchall()
                         if not rows:
@@ -2053,6 +2167,22 @@ class SemanticService:
                                     max(prev[1], ts),
                                 )
 
+                        # Collect all conversation windows in this page before embedding so
+                        # chunks across conversations are batched together instead of emitting
+                        # tiny per-conversation HTTP/inference requests, while reusing exact
+                        # existing passage vectors within each conversation scope.
+                        pending_scopes: list[
+                            tuple[
+                                str,
+                                str,
+                                int,
+                                int,
+                                list[SemanticChunk],
+                                dict[str, tuple[bytes, float]],
+                                list[int | None],
+                            ]
+                        ] = []
+                        page_missing_chunks: list[SemanticChunk] = []
                         for (norm_acct, conv_id), (min_ts, max_ts) in sorted(scopes.items()):
                             if effective_stop.is_set() or not self.is_active():
                                 break
@@ -2077,20 +2207,87 @@ class SemanticService:
                                 end_ts=win_end,
                             )
                             chunks = chunk_records(archive_id=archive_id, records=records)
-                            vectors = (
-                                self._embed_chunks_backfill(
-                                    provider, chunks, stop_event=effective_stop
-                                )
-                                if chunks
-                                else []
+                            reusable = store.load_reusable_passage_vectors(
+                                expected_space_id=expected_space.vector_space_id,
+                                expected_dim=expected_space.dim,
+                                archive_id=archive_id,
+                                source_account_id=norm_acct,
+                                conversation_id=conv_id,
+                                windows=[(win_start, win_end)],
+                                texts=[c.text for c in chunks],
+                                purpose="passage",
                             )
-                            store.replace_window_chunks(
+                            slot_indices: list[int | None] = []
+                            scope_missing_index: dict[str, int] = {}
+                            for chunk in chunks:
+                                if chunk.text in reusable:
+                                    slot_indices.append(None)
+                                else:
+                                    idx = scope_missing_index.get(chunk.text)
+                                    if idx is None:
+                                        idx = len(page_missing_chunks)
+                                        page_missing_chunks.append(chunk)
+                                        scope_missing_index[chunk.text] = idx
+                                    slot_indices.append(idx)
+                            pending_scopes.append(
+                                (
+                                    norm_acct,
+                                    conv_id,
+                                    win_start,
+                                    win_end,
+                                    chunks,
+                                    reusable,
+                                    slot_indices,
+                                )
+                            )
+
+                        if effective_stop.is_set() or not self.is_active():
+                            return total_indexed
+
+                        page_new_vectors = (
+                            self._embed_chunks_backfill(
+                                provider, page_missing_chunks, stop_event=effective_stop
+                            )
+                            if page_missing_chunks
+                            else []
+                        )
+                        page_new_quantized: list[tuple[bytes, float]] = []
+                        for vec in page_new_vectors:
+                            if len(vec) != expected_space.dim:
+                                raise SemanticSpaceMismatchError(
+                                    "vector dimension mismatch during backfill",
+                                    expected_space_id=expected_space.vector_space_id,
+                                    observed_space_id=f"unknown@{len(vec)}",
+                                    expected_dim=expected_space.dim,
+                                    observed_dim=len(vec),
+                                    cosine=None,
+                                )
+                            page_new_quantized.append(quantize_int8(vec))
+
+                        for (
+                            norm_acct,
+                            conv_id,
+                            win_start,
+                            win_end,
+                            chunks,
+                            reusable,
+                            slot_indices,
+                        ) in pending_scopes:
+                            scope_quantized = [
+                                reusable[chunk.text]
+                                if slot is None
+                                else page_new_quantized[slot]
+                                for chunk, slot in zip(chunks, slot_indices, strict=True)
+                            ]
+                            if effective_stop.is_set() or not self.is_active():
+                                return total_indexed
+                            store.replace_window_quantized_chunks(
                                 archive_id=archive_id,
                                 source_account_id=norm_acct,
                                 conversation_id=conv_id,
                                 windows=[(win_start, win_end)],
                                 chunks=chunks,
-                                vectors=vectors,
+                                quantized_pairs=scope_quantized,
                             )
                             total_indexed += len(chunks)
 
@@ -2104,7 +2301,7 @@ class SemanticService:
                             if covered_until is None
                             else min(covered_until, cursor_ts)
                         )
-                        is_done = len(rows) < page_size
+                        is_done = len(rows) < effective_page_size
                         store.upsert_backfill_state(
                             archive_id=archive_id,
                             status="ready" if is_done else "building",

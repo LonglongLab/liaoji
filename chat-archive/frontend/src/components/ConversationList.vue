@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
-import { computed, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import type { SearchHit, SearchIndexStatus } from "@/api/archiveApi";
 import AvatarBadge from "@/components/AvatarBadge.vue";
@@ -125,7 +125,9 @@ const serverSearchEnabled = computed(() => props.searchEnabled);
  * 「暂无归档消息」是对着 74 条消息撒谎，条数是仅有的诚实替代。
  */
 const previewText = (item: RenderConversation): string => {
-  if (item.last_message_preview !== null) return item.last_message_preview;
+  if (item.last_message_preview !== null) {
+    return item.last_message_preview === "[system]" ? "[系统消息]" : item.last_message_preview;
+  }
   if (item.message_count > 0) return `${item.message_count.toLocaleString("zh-CN")} 条消息`;
   return "暂无归档消息";
 };
@@ -203,8 +205,15 @@ const retryAll = (): void => {
   emit("retry-search");
 };
 
+const filterInputRef = ref<HTMLInputElement | null>(null);
+
 const onFilterInput = (event: Event): void => {
   emit("update:filterText", (event.target as HTMLInputElement).value);
+};
+
+const clearFilter = (): void => {
+  emit("update:filterText", "");
+  filterInputRef.value?.focus();
 };
 
 const onScroll = (event: Event): void => {
@@ -227,14 +236,26 @@ const onScroll = (event: Event): void => {
     aria-label="会话列表"
   >
     <div class="conv-filter">
-      <input
-        :value="filterText"
-        type="search"
-        placeholder="搜索会话、联系人、聊天记录"
-        aria-label="搜索会话、联系人、聊天记录"
-        autocomplete="off"
-        @input="onFilterInput"
-      >
+      <div class="conv-filter-field">
+        <input
+          ref="filterInputRef"
+          :value="filterText"
+          type="search"
+          placeholder="搜索会话、联系人、聊天记录"
+          aria-label="搜索会话、联系人、聊天记录"
+          autocomplete="off"
+          @input="onFilterInput"
+        >
+        <button
+          v-if="filterText !== ''"
+          type="button"
+          class="conv-filter-clear"
+          aria-label="清空搜索"
+          @click="clearFilter"
+        >
+          ×
+        </button>
+      </div>
     </div>
     <div
       class="conv-scroll"

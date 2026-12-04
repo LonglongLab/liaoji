@@ -39,6 +39,8 @@ export interface RemoteSearchFormState {
   messageId?: string;
   /** 来自语义补充跳转：上下文视图全程抑制字面关键词高亮，即使横幅已收起。 */
   semantic?: boolean;
+  /** 离开前是否已显式提交语义检索（例如 2 字短词回车），返回时用于恢复语义结果。 */
+  semanticExplicit?: boolean;
 }
 
 /** 语义搜索跳转后的瞬态区间锚点（仅单次进入生效，不写进 URL）。 */

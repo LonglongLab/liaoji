@@ -313,6 +313,127 @@ class PooledHttpClient:
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 
 
+class _DeadlineRawIO(io.RawIOBase):
+    """RawIOBase over a socket enforcing a monotonic deadline before every recv."""
+
+    def __init__(self, sock: object, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: object) -> int:
+        if self.closed:
+            return 0
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("pooled HTTP request deadline exceeded")
+        settimeout = getattr(self._sock, "settimeout", None)
+        if callable(settimeout):
+            settimeout(remaining)
+        recv_into = getattr(self._sock, "recv_into", None)
+        if not callable(recv_into):
+            raise OSError("socket does not support recv_into")
+        return int(cast(int, recv_into(b)))
+
+    def close(self) -> None:
+        # Mirrors socket.SocketIO.close(): closing response.fp must not close
+        # the underlying keep-alive socket owned by HTTPConnection.
+        super().close()
+
+
+class _DeadlineSocket:
+    """Socket proxy enforcing a monotonic absolute deadline across send and recv."""
+
+    def __init__(self, sock: object, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+
+    def _remaining(self) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("pooled HTTP request deadline exceeded")
+        return remaining
+
+    def settimeout(self, timeout: float | None) -> None:
+        remaining = self._remaining()
+        effective = remaining if timeout is None else min(timeout, remaining)
+        settimeout = getattr(self._sock, "settimeout", None)
+        if callable(settimeout):
+            settimeout(effective)
+
+    def sendall(self, data: bytes | bytearray | memoryview) -> None:
+        view = memoryview(data).cast("B")
+        total = len(view)
+        sent = 0
+        send_fn = getattr(self._sock, "send", None)
+        if not callable(send_fn):
+            self.settimeout(None)
+            sendall_fn = getattr(self._sock, "sendall", None)
+            if callable(sendall_fn):
+                sendall_fn(data)
+            return
+        while sent < total:
+            self.settimeout(None)
+            written = int(cast(int, send_fn(view[sent:])))
+            if written <= 0:
+                raise OSError("socket connection broken during sendall")
+            sent += written
+
+    def recv_into(self, buffer: object, nbytes: int = 0, flags: int = 0) -> int:
+        self.settimeout(None)
+        recv_into_fn = getattr(self._sock, "recv_into", None)
+        if not callable(recv_into_fn):
+            raise OSError("socket does not support recv_into")
+        return int(cast(int, recv_into_fn(buffer, nbytes, flags)))
+
+    def recv(self, bufsize: int, flags: int = 0) -> bytes:
+        self.settimeout(None)
+        recv_fn = getattr(self._sock, "recv", None)
+        if not callable(recv_fn):
+            raise OSError("socket does not support recv")
+        return bytes(cast(bytes, recv_fn(bufsize, flags)))
+
+    def makefile(
+        self,
+        mode: str = "r",
+        buffering: int | None = None,
+        *,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> object:
+        if mode == "rb" and callable(getattr(self._sock, "recv_into", None)):
+            bufsize = (
+                io.DEFAULT_BUFFER_SIZE
+                if buffering is None or buffering < 0
+                else buffering
+            )
+            raw = _DeadlineRawIO(self._sock, self._deadline)
+            if bufsize == 0:
+                return raw
+            return io.BufferedReader(raw, buffer_size=bufsize)
+        makefile_fn = getattr(self._sock, "makefile", None)
+        if not callable(makefile_fn):
+            raise OSError("socket does not support makefile")
+        return makefile_fn(
+            mode,
+            buffering,
+            encoding=encoding,
+            errors=errors,
+            newline=newline,
+        )
+
+    def close(self) -> None:
+        close_fn = getattr(self._sock, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._sock, name)
+
+
 class _PooledResponseStream(io.RawIOBase):
     """Streaming response wrapper that returns its HTTPConnection to the pool on close."""
 
@@ -321,11 +442,15 @@ class _PooledResponseStream(io.RawIOBase):
         release: Callable[[http.client.HTTPConnection, bool], None],
         connection: http.client.HTTPConnection,
         response: http.client.HTTPResponse,
+        *,
+        deadline: float | None = None,
     ) -> None:
         self._release = release
         self._connection: http.client.HTTPConnection | None = connection
         self._response = response
+        self._deadline = deadline
         self._eof = False
+        self._failed = False
 
     def readable(self) -> bool:
         return True
@@ -333,7 +458,23 @@ class _PooledResponseStream(io.RawIOBase):
     def read(self, size: int = -1) -> bytes:
         if self.closed:
             return b""
-        data = self._response.read() if size < 0 else self._response.read(size)
+        if self._deadline is not None:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                self._failed = True
+                raise TimeoutError("pooled HTTP response read deadline exceeded")
+            if self._connection is not None:
+                sock = getattr(self._connection, "sock", None)
+                if sock is not None:
+                    sock.settimeout(remaining)
+        try:
+            data = self._response.read() if size < 0 else self._response.read(size)
+        except BaseException:
+            self._failed = True
+            raise
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            self._failed = True
+            raise TimeoutError("pooled HTTP response read deadline exceeded")
         if not data or size < 0:
             self._eof = True
         return data
@@ -354,10 +495,16 @@ class _PooledResponseStream(io.RawIOBase):
             connection, self._connection = self._connection, None
             if connection is not None:
                 reusable = (
-                    self._eof
+                    not self._failed
+                    and self._eof
                     and self._response.isclosed()
                     and not self._response.will_close
                 )
+                if not reusable:
+                    try:
+                        self._response.close()
+                    except OSError:
+                        pass
                 self._release(connection, reusable)
 
 
@@ -475,45 +622,111 @@ class HttpConnectionPool:
         body = request.data
         raw_body = body if isinstance(body, bytes) else (None if body is None else bytes(body))  # type: ignore[arg-type]
         headers = {k: v for k, v in request.header_items()}
-        connect_timeout = min(timeout, self._connect_timeout_seconds)
+        raw_deadline = getattr(request, "_chat_archive_total_deadline", None)
+        deadline: float | None = (
+            float(raw_deadline)
+            if isinstance(raw_deadline, (int, float)) and not isinstance(raw_deadline, bool)
+            else None
+        )
         replay_safe = method in ("GET", "HEAD") or (
             getattr(request, "_chat_archive_replay_safe", False) is True
         )
 
         for attempt in (0, 1):
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("pooled HTTP request deadline exceeded")
+                connect_timeout = min(remaining, self._connect_timeout_seconds)
+            else:
+                connect_timeout = min(timeout, self._connect_timeout_seconds)
+
             connection, inherited = self._acquire(connect_timeout)
+            raw_sock: object | None = None
+            wrapped_sock = False
             try:
                 if not inherited:
                     connect = getattr(connection, "connect", None)
                     if connect is not None:
-                        connection.timeout = connect_timeout
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError("pooled HTTP request deadline exceeded")
+                            connection.timeout = min(remaining, self._connect_timeout_seconds)
+                        else:
+                            connection.timeout = connect_timeout
                         connect()
                 sock = getattr(connection, "sock", None)
-                if sock is not None:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("pooled HTTP request deadline exceeded")
+                    if sock is not None:
+                        raw_sock = sock
+                        deadline_sock = _DeadlineSocket(sock, deadline)
+                        connection.sock = deadline_sock  # type: ignore[assignment]
+                        wrapped_sock = True
+                        deadline_sock.settimeout(remaining)
+                elif sock is not None:
                     sock.settimeout(timeout)
                 connection.request(method, target, body=raw_body, headers=headers)
                 response = connection.getresponse()
             except (http.client.HTTPException, OSError) as error:
+                if wrapped_sock:
+                    connection.sock = raw_sock  # type: ignore[assignment]
+                    wrapped_sock = False
                 self._release(connection, reusable=False)
                 if isinstance(error, ssl.SSLError) and not isinstance(
                     error, (ssl.SSLEOFError, ssl.SSLZeroReturnError)
                 ):
                     raise
-                if attempt == 0 and inherited and replay_safe:
+                if (
+                    attempt == 0
+                    and inherited
+                    and replay_safe
+                    and (deadline is None or time.monotonic() < deadline)
+                ):
                     continue
                 raise
+            finally:
+                if wrapped_sock:
+                    connection.sock = raw_sock  # type: ignore[assignment]
 
             if response.status < 200 or response.status >= 300:
                 try:
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("pooled HTTP error body deadline exceeded")
+                        sock = getattr(connection, "sock", None)
+                        if sock is not None:
+                            sock.settimeout(remaining)
                     error_body = response.read(_MAX_ERROR_BODY_BYTES + 1)
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise TimeoutError("pooled HTTP error body deadline exceeded")
                     reusable = (
                         len(error_body) <= _MAX_ERROR_BODY_BYTES
                         and response.isclosed()
                         and not response.will_close
                     )
+                except TimeoutError:
+                    if deadline is not None:
+                        try:
+                            response.close()
+                        except OSError:
+                            pass
+                        self._release(connection, reusable=False)
+                        raise
+                    error_body = b""
+                    reusable = False
                 except OSError:
                     error_body = b""
                     reusable = False
+                if not reusable:
+                    try:
+                        response.close()
+                    except OSError:
+                        pass
                 self._release(connection, reusable=reusable)
                 raise urllib.error.HTTPError(
                     request.full_url,
@@ -528,6 +741,7 @@ class HttpConnectionPool:
                     lambda conn, ok: self._release(conn, reusable=ok),
                     connection,
                     response,
+                    deadline=deadline,
                 ),
             )
         raise AssertionError("unreachable")

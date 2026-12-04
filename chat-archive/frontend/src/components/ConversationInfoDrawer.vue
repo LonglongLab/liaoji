@@ -100,7 +100,7 @@ const emptyMemberNote = computed(() =>
 </script>
 
 <template>
-  <aside
+  <div
     v-if="open"
     ref="container"
     class="info-drawer"
@@ -172,6 +172,7 @@ const emptyMemberNote = computed(() =>
           <div class="member-section-head">
             <strong>群成员</strong>
             <small v-if="conversation.member_count === null">{{ filteredMembers.length }}</small>
+            <small v-else-if="!membersExpanded">共 {{ conversation.member_count }} 人</small>
             <small v-else>{{ filteredMembers.length }} / {{ conversation.member_count }}</small>
           </div>
           <form
@@ -261,7 +262,7 @@ const emptyMemberNote = computed(() =>
           </AppAction>
           <AppAction
             v-if="membersUnavailableNote === null && membersExpanded && membersHaveMore"
-            class="text-action"
+            class="text-action member-load-more"
             type="button"
             :disabled="membersFetchingMore"
             @click="emit('load-more-members')"
@@ -335,7 +336,7 @@ const emptyMemberNote = computed(() =>
             type="button"
             @click="emit('search')"
           >
-            查找聊天记录 ›
+            查找聊天记录
           </AppAction>
           <AppAction
             v-if="exportAvailable"
@@ -362,5 +363,5 @@ const emptyMemberNote = computed(() =>
     >
       正在加载会话信息……
     </p>
-  </aside>
+  </div>
 </template>

@@ -3,6 +3,8 @@ import { defineStore } from "pinia";
 import type { SearchSort } from "@/api/archiveApi";
 import type { WorkspaceRouteLayer } from "@/composables/useWorkspaceRoute";
 import type { SearchFilters } from "@/lib/searchFilters";
+import type { SemanticAnchorRangeState } from "@/stores/remoteArchiveUi";
+export type { SemanticAnchorRangeState };
 
 export type ConversationPane = "list" | "transcript";
 /**
@@ -32,6 +34,8 @@ export type SearchReturnContext =
        */
       filters: SearchFilters;
       sort: SearchSort;
+      semantic?: boolean;
+      semanticExplicit?: boolean;
     };
 
 interface ConversationUiState {
@@ -41,6 +45,7 @@ interface ConversationUiState {
   mobilePane: ConversationPane;
   pendingAnchorMessageId: string | null;
   searchReturnContext: SearchReturnContext | null;
+  semanticAnchorRange: SemanticAnchorRangeState | null;
 }
 
 export const useConversationUiStore = defineStore("conversationUi", {
@@ -51,6 +56,7 @@ export const useConversationUiStore = defineStore("conversationUi", {
     mobilePane: "list",
     pendingAnchorMessageId: null,
     searchReturnContext: null,
+    semanticAnchorRange: null,
   }),
   actions: {
     restoreRouteState(
@@ -85,6 +91,24 @@ export const useConversationUiStore = defineStore("conversationUi", {
     clearSearchReturnContext(): void {
       this.searchReturnContext = null;
     },
+    setSemanticAnchorRange(range: SemanticAnchorRangeState | null): void {
+      this.semanticAnchorRange = range;
+    },
+    consumeSemanticAnchorRange(
+      conversationId: string,
+      messageId: string,
+    ): SemanticAnchorRangeState | null {
+      const current = this.semanticAnchorRange;
+      this.semanticAnchorRange = null;
+      if (
+        current === null ||
+        current.conversationId !== conversationId ||
+        current.messageId !== messageId
+      ) {
+        return null;
+      }
+      return current;
+    },
     backToList(): void {
       this.mobilePane = "list";
     },
@@ -107,6 +131,7 @@ export const useConversationUiStore = defineStore("conversationUi", {
       this.mobilePane = "list";
       this.pendingAnchorMessageId = null;
       this.searchReturnContext = null;
+      this.semanticAnchorRange = null;
     },
   },
 });

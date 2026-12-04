@@ -197,6 +197,9 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
   // 无 surface：它是会话信息抽屉里的一块，靠 `capabilityState(...)` 决定出不出现。
   // 删的是这台电脑上的微信，远程端**永远不可用**，那一块不出现（PSU-2.186）。
   "wechat-cleanup": headless("wechat-cleanup", "在微信中清理已备份的记录", LOCAL_ONLY),
+  // 无 surface：桌面端本地轻量语义检索（PSU-2.295 / BASE-001）。默认关闭时为 not_configured，
+  // 设置页「使用偏好」始终展示配置入口，搜索页仅在 available 时静默触发异步语义增强。
+  "local-semantic-search": headless("local-semantic-search", "本地轻量语义检索", LOCAL_ONLY),
 
   // ——— 两端共有 ———
   "sync-health": {

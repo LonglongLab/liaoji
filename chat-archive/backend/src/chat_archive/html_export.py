@@ -33,23 +33,23 @@ class HtmlScope(Protocol):
 
 
 _STYLE = """
-:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#fcf5eb;
-color:#1c1e21;font:14px/1.5 "Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:920px;margin:auto;
-padding:24px}h1{font-size:25px}a{color:#137a3d}header{color:#5b5346;font-size:13px}
+:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f1f0eb;
+color:#18181b;font:14px/1.5 "Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:920px;margin:auto;
+padding:24px}h1{font-size:25px}a{color:#147a3d}header{color:#52504a;font-size:13px}
 img{display:block;max-width:min(100%,260px);max-height:300px}
-audio,video{max-width:100%}.missing{color:#7a5a1e;background:#faf3e3;padding:8px}
-input,button{font:inherit;padding:10px;border:1px solid #ddd3bf;background:#fbf7ef;
+audio,video{max-width:100%}.missing{color:#8a5610;background:#fef4e6;padding:8px}
+input,button{font:inherit;padding:10px;border:1px solid #dfdcd3;background:#ffffff;
 border-radius:4px}input{width:100%}.navigation{display:flex;gap:20px;margin:20px 0}
-small{color:#5b5346}details{margin:8px 0}summary{cursor:pointer}ul{padding-left:22px}
-.result{padding:12px;border-bottom:1px solid #ddd3bf}.result small{display:block}
-.export-doc-title{color:#1c1e21}.msg-bubble>small{display:block}.export-doc-row:target{background:#f3ecdf}
+small{color:#52504a}details{margin:8px 0}summary{cursor:pointer}ul{padding-left:22px}
+.result{padding:12px;border-bottom:1px solid #dfdcd3}.result small{display:block}
+.export-doc-title{color:#18181b}.msg-bubble>small{display:block}.export-doc-row:target{background:#e9e7df}
 .offline-file{display:grid;gap:4px;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .offline-file strong{font-size:14px}.offline-file details{margin:0}
 .offline-file-save{display:inline-flex;align-items:center;min-height:44px;justify-self:start}
-.offline-file summary{color:#5b5346}.offline-file code{overflow-wrap:anywhere}
-.offline-reply{display:block;margin-top:6px;padding:4px 8px;border-inline-start:2px solid #cddac2;
-color:#5b5346;font-size:13px;overflow-wrap:anywhere}.offline-reply small{display:block}
-a.offline-reply:hover{color:#0e6f36}
+.offline-file summary{color:#52504a}.offline-file code{overflow-wrap:anywhere}
+.offline-reply{display:block;margin-top:6px;padding:4px 8px;border-inline-start:2px solid #c2dfc9;
+color:#52504a;font-size:13px;overflow-wrap:anywhere}.offline-reply small{display:block}
+a.offline-reply:hover{color:#0f6d34}
 [hidden]{display:none!important}@media(max-width:500px){main{padding:16px}}
 """
 _SCRIPT = """

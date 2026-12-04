@@ -85,6 +85,19 @@ const cells = computed<DayCell[]>(() => {
   return list;
 });
 
+const weeks = computed<DayCell[][]>(() => {
+  const list = [...cells.value];
+  const trailing = (7 - (list.length % 7)) % 7;
+  for (let index = 0; index < trailing; index += 1) {
+    list.push({ key: `tail-${String(index)}`, day: null, available: false, picked: false });
+  }
+  const rows: DayCell[][] = [];
+  for (let offset = 0; offset < list.length; offset += 7) {
+    rows.push(list.slice(offset, offset + 7));
+  }
+  return rows;
+});
+
 const pick = (cell: DayCell): void => {
   if (cell.day === null || !cell.available) return;
   picked.value = picked.value === cell.key ? "" : cell.key;
@@ -126,33 +139,50 @@ const confirm = (): void => {
     <div
       class="date-calendar-grid"
       role="grid"
+      aria-label="日期列表"
     >
-      <span
-        v-for="weekday in WEEKDAYS"
-        :key="weekday"
-        class="date-calendar-weekday"
-      >{{ weekday }}</span>
-      <template
-        v-for="cell in cells"
-        :key="cell.key"
+      <div
+        class="date-calendar-row"
+        role="row"
       >
         <span
-          v-if="cell.day === null"
-          class="date-calendar-blank"
-        />
-        <button
-          v-else
-          class="date-calendar-day"
-          type="button"
-          :class="{ 'is-picked': cell.picked, 'is-quiet': !cell.available }"
-          :disabled="!cell.available"
-          :aria-pressed="cell.picked"
-          :aria-label="cell.available ? `${cell.key}，有归档记录` : `${cell.key}，没有归档记录`"
-          @click="pick(cell)"
+          v-for="weekday in WEEKDAYS"
+          :key="weekday"
+          class="date-calendar-weekday"
+          role="columnheader"
+        >{{ weekday }}</span>
+      </div>
+      <div
+        v-for="(week, weekIndex) in weeks"
+        :key="`week-${String(weekIndex)}`"
+        class="date-calendar-row"
+        role="row"
+      >
+        <div
+          v-for="cell in week"
+          :key="cell.key"
+          class="date-calendar-cell"
+          role="gridcell"
         >
-          {{ cell.day }}
-        </button>
-      </template>
+          <span
+            v-if="cell.day === null"
+            class="date-calendar-blank"
+            aria-hidden="true"
+          />
+          <button
+            v-else
+            class="date-calendar-day"
+            type="button"
+            :class="{ 'is-picked': cell.picked, 'is-quiet': !cell.available }"
+            :disabled="!cell.available"
+            :aria-pressed="cell.picked"
+            :aria-label="cell.available ? `${cell.key}，有归档记录` : `${cell.key}，没有归档记录`"
+            @click="pick(cell)"
+          >
+            {{ cell.day }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <footer class="date-calendar-foot">

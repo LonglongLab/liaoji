@@ -7,6 +7,7 @@ import { useRouter } from "vue-router";
 import type {
   RemoteConversationSummary,
   SearchHit,
+  SearchIndexStatus,
   SemanticSearchHit,
 } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
@@ -20,6 +21,7 @@ import SearchFilterSheet from "@/components/SearchFilterSheet.vue";
 import SearchResultPanel from "@/components/SearchResultPanel.vue";
 import SearchScopeRail from "@/components/SearchScopeRail.vue";
 import SemanticResultSection from "@/components/SemanticResultSection.vue";
+import SemanticSearchAnchor from "@/components/SemanticSearchAnchor.vue";
 import {
   formatElapsed,
   useRemoteAccountScope,
@@ -39,6 +41,7 @@ import { useRemoteOriginalPresence } from "@/composables/useRemoteOriginalPresen
 import { useSearchFilterControls } from "@/composables/useSearchFilterControls";
 import {
   useSemanticAnchorJump,
+  useSemanticIndexReady,
   useSemanticSearch,
 } from "@/composables/useSemanticSearch";
 import {
@@ -112,6 +115,9 @@ const closeCapNote = (): void => {
 
 // 从一条命中后退回来时把条件原样装回去（PSU-2.46）。
 const pendingReturn = remoteUi.consumeSearchReturn();
+const restoredSemanticExplicit =
+  pendingReturn !== null &&
+  (pendingReturn.semanticExplicit === true || pendingReturn.semantic === true);
 if (pendingReturn !== null) {
   queryInput.value = pendingReturn.q;
   filters.value = pendingReturn.filters;
@@ -299,6 +305,13 @@ const hits = computed<SearchHit[]>(() =>
   ),
 );
 const totalCount = computed(() => pages.value[0]?.page.total_count ?? null);
+// 回填还没追平时如实说，而不是假装完整。
+const indexStatus = computed<SearchIndexStatus>(
+  () => pages.value[0]?.page.index_status ?? "ready",
+);
+const semanticResultsVisible = useSemanticIndexReady(accountScope.selectedAccountId, () =>
+  pages.value[0]?.page.index_status,
+);
 // 归档和账号发现尚未完成时，查询被就绪守卫禁用；禁用不等于查询返回了空页。
 const searchLoading = computed(() => !scopeEnabled.value || searchQuery.isLoading.value);
 const literalFetching = computed(
@@ -306,8 +319,14 @@ const literalFetching = computed(
 );
 const semantic = useSemanticSearch({
   api,
-  enabled: computed(() => semanticEnabled.value && accountScope.settled.value &&
-    filters.value.types.length === 0 && filters.value.senderIds.length === 0),
+  enabled: computed(
+    () =>
+      semanticEnabled.value &&
+      semanticResultsVisible.value &&
+      accountScope.settled.value &&
+      filters.value.types.length === 0 &&
+      filters.value.senderIds.length === 0,
+  ),
   query: queryInput,
   sourceAccountId: accountScope.selectedAccountId,
   conversationIds: computed(() => filters.value.conversationIds),
@@ -315,6 +334,7 @@ const semantic = useSemanticSearch({
   dateTo: computed(() => null),
   literalHits: hits,
   literalLoading: literalFetching,
+  initialExplicit: restoredSemanticExplicit,
 });
 const anchorJump = useSemanticAnchorJump();
 watch([queryInput, filters], () => anchorJump.cancelJump(), { deep: true });
@@ -325,8 +345,6 @@ const anchorMeta = computed(() =>
     semantic.supplementHits.value.length,
   ),
 );
-// 回填还没追平时如实说，而不是假装完整。
-const indexStatus = computed(() => pages.value[0]?.page.index_status ?? "ready");
 
 // 把耗时摆出来是「不加速，但也不假装快」。上一次的数字在新一次搜索仍在跑时
 // 不显示——那会把旧耗时读成新耗时。
@@ -374,12 +392,14 @@ useConversationNameHydration({
 
 // 账号换了就把范围与结果一起清掉，与本机同一条：留着上一个账号的会话选择，
 // 会在新账号下筛出一个空结果，看起来像「这个账号没有记录」。
-watch(accountScope.selectedAccountId, () => {
+watch(accountScope.selectedAccountId, (nextAccount, prevAccount) => {
+  if (nextAccount === prevAccount || (prevAccount === null && restoredSemanticExplicit)) return;
   // 头像**不在这里清**（PSU-2.122）：`blob_id` 是账号加盐算出来的，同一个 id
   // 的字节永远是同一份；而 store 是全应用共用的，在这里清会连会话页正在显示
   // 的图一起扔掉。下面那条 retain 会把不再需要的标识退订。
   // 两个账号的会话标识可以撞车，留着上一个账号的名字会挂错人。
   conversationNames.value = {};
+  anchorJump.cancelJump();
   queryInput.value = "";
   directoryQuery.value = "";
   filters.value = EMPTY_FILTERS;
@@ -393,6 +413,7 @@ const openHit = (hit: SearchHit): void => {
     filters: filters.value,
     conversationId: hit.conversation_id,
     messageId: hit.message_id,
+    semanticExplicit: semantic.explicitSubmitted.value,
   });
   // 命中整条进 URL（PSU-2.46）：这样这一跳可以后退回来，链接也发得出去。
   // `account` 一起带上——远端会话的主键是三元组。
@@ -414,6 +435,7 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
     conversationId: hit.conversation_id,
     messageId: hit.anchor_record_key,
     semantic: true,
+    semanticExplicit: true,
   });
   remoteUi.setSemanticAnchorRange({
     conversationId: hit.conversation_id,
@@ -538,29 +560,7 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
         @retry="searchQuery.refetch()"
       >
         <template #semantic-anchor="{ scrollContainer }">
-          <div
-            v-if="anchorMeta.visible"
-            class="semantic-anchor-bar"
-          >
-            <button
-              v-if="anchorMeta.interactive"
-              type="button"
-              class="semantic-anchor-pill"
-              data-testid="semantic-anchor-pill"
-              aria-label="跳转到语义补充结果"
-              @click="anchorJump.jumpToSection(scrollContainer)"
-            >
-              <span>{{ anchorMeta.text }}</span>
-            </button>
-            <div
-              v-else
-              role="status"
-              class="semantic-anchor-pill is-static"
-              data-testid="semantic-anchor-pill"
-            >
-              <span>{{ anchorMeta.text }}</span>
-            </div>
-          </div>
+          <SemanticSearchAnchor :meta="anchorMeta" @jump="anchorJump.jumpToSection(scrollContainer)" />
         </template>
         <template #filters>
           <SearchFilterBar

@@ -43,6 +43,7 @@ import {
   workspaceShellMeta,
 } from "@/lib/capabilities";
 import { openPlatformFeedback } from "@/lib/platformFeedback";
+import { readNativeWindowSnapshot } from "@/lib/nativeWindowState";
 import { useCapabilityStore } from "@/stores/capabilities";
 
 const props = withDefaults(defineProps<{
@@ -59,7 +60,12 @@ const api = props.variant === "app" ? useArchiveApi() : null;
 const queryClient = props.variant === "app" ? useQueryClient() : null;
 const shellMeta = computed(() => workspaceShellMeta(props.mode));
 const accountSwitcherOpen = ref(false);
-const nativeWindowReady = ref(false);
+const supportsNativeControls = computed(
+  () => props.variant === "onboarding" || shellMeta.value.supportsLocalChrome,
+);
+const nativeWindowReady = ref(
+  supportsNativeControls.value && readNativeWindowSnapshot().available,
+);
 const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(null);
 const accountSwitcherTrigger = ref<HTMLElement | null>(null);
 const accountSwitcherWrap = ref<HTMLElement | null>(null);
@@ -172,7 +178,7 @@ const switcherTriggerBindings = computed(() =>
         type: "button",
         "aria-haspopup": "dialog",
         "aria-expanded": accountSwitcherOpen.value ? "true" : "false",
-        "aria-controls": "account-switcher",
+        "aria-controls": accountSwitcherOpen.value ? "account-switcher" : undefined,
         onClick: toggleAccountSwitcher,
       }
     : {},
@@ -216,7 +222,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-frame">
+  <div
+    class="app-frame"
+    :class="{ 'is-app-shell': variant === 'app' }"
+  >
     <a
       class="skip-link"
       href="#main-content"
@@ -235,6 +244,7 @@ onBeforeUnmount(() => {
       >
         <div
           class="brand-row"
+          role="img"
           :aria-label="shellMeta.brandAriaLabel"
         >
           <img
@@ -284,6 +294,7 @@ onBeforeUnmount(() => {
       >
         <div
           class="brand"
+          role="img"
           :aria-label="shellMeta.brandAriaLabel"
         >
           <img

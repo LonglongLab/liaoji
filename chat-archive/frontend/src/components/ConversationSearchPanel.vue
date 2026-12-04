@@ -141,6 +141,18 @@ const {
 );
 void dateContainer;
 
+watch(
+  () => props.datePanelOpen,
+  async (isOpen) => {
+    if (!isOpen) return;
+    await nextTick();
+    dateContainer.value
+      ?.querySelector<HTMLElement>('[role="combobox"], button:not([disabled]), [tabindex="0"]')
+      ?.focus();
+  },
+  { immediate: true },
+);
+
 /** 分类是可以摘掉的条件：再点一次同一个分类就取消，和微信一样没有「全部」。 */
 const toggleCategory = (value: SearchCategory): void => {
   emit("update:category", props.category === value ? null : value);
@@ -241,7 +253,11 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
       aria-label="查找聊天记录"
       @keydown="onKeydown"
     >
-      <header class="panel-head">
+      <header
+        class="panel-head"
+        :inert="datePanelOpen || mediaViewerOpen"
+        :aria-hidden="datePanelOpen || mediaViewerOpen ? 'true' : undefined"
+      >
         <strong
           data-feedback-mask="conversation-name"
           class="panel-title"
@@ -261,6 +277,7 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
         data-feedback-mask="search-query"
         class="panel-count"
         role="status"
+        :aria-hidden="datePanelOpen || mediaViewerOpen ? 'true' : undefined"
       >
         共 {{ totalCount.toLocaleString("zh-CN") }} 条{{
           query === "" ? "聊天记录" : `与「${query}」的聊天记录`
@@ -270,6 +287,8 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
       <!-- 已选的分类和日期以标签的形式住在搜索框里，可以逐个摘掉，并且和关键词叠加。 -->
       <form
         class="panel-search"
+        :inert="datePanelOpen || mediaViewerOpen"
+        :aria-hidden="datePanelOpen || mediaViewerOpen ? 'true' : undefined"
         @submit.prevent="requestQuery(draft)"
       >
         <span
@@ -313,8 +332,10 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
 
       <div
         class="panel-tabs"
-        role="tablist"
+        role="group"
         aria-label="按类型筛选"
+        :inert="datePanelOpen || mediaViewerOpen"
+        :aria-hidden="datePanelOpen || mediaViewerOpen ? 'true' : undefined"
       >
         <button
           v-for="item in SEARCH_CATEGORIES"
@@ -322,9 +343,8 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
           :data-tab="item.key"
           class="panel-tab"
           type="button"
-          role="tab"
           :aria-label="item.label"
-          :aria-selected="category === item.key"
+          :aria-pressed="category === item.key"
           :class="{ 'is-active': category === item.key }"
           @click="toggleCategory(item.key)"
         >
@@ -335,9 +355,10 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
           data-tab="date"
           class="panel-tab"
           type="button"
-          role="tab"
           aria-label="日期"
-          :aria-selected="datePanelOpen || date !== ''"
+          aria-haspopup="dialog"
+          :aria-expanded="datePanelOpen"
+          :aria-pressed="date !== ''"
           :class="{ 'is-active': datePanelOpen || date !== '' }"
           @click="emit('open-date-panel')"
         >
@@ -345,7 +366,11 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
         </button>
       </div>
 
-      <div class="panel-results">
+      <div
+        class="panel-results"
+        :inert="datePanelOpen || mediaViewerOpen"
+        :aria-hidden="datePanelOpen || mediaViewerOpen ? 'true' : undefined"
+      >
         <AppNotice
           v-if="errorText !== null"
           tone="danger"

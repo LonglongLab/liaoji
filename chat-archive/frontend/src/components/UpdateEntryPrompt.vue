@@ -7,9 +7,12 @@ import { RouterLink, useRoute, useRouter } from "vue-router";
 
 import type { UpdateCheckTrigger, UpdateStatus } from "@/api/archiveApi";
 import { apiErrorMessage } from "@/utils/errors";
+import { formatByteSize } from "@/utils/format";
 import { useArchiveApi } from "@/api/injection";
 import brandMark from "@/assets/brand/liaoji-mark.svg";
+import UpdateDownloadProgressBar from "@/components/UpdateDownloadProgressBar.vue";
 import { useModalFocus } from "@/composables/useModalFocus";
+import { describeUpdateDownload } from "@/lib/updateDownloadProgress";
 import {
   dismissUpdateBubble,
   dismissUpdateReminder,
@@ -40,8 +43,15 @@ const settingsQuery = useQuery({
   queryFn: () => api.getAppSettings(),
   staleTime: Infinity,
 });
+const busy = ref<"download" | "restart" | null>(null);
+const backendDownloading = ref(false);
+const backendChecking = ref(false);
+const statusPollInterval = computed<number>(() => {
+  if (busy.value === "download" || backendDownloading.value) return 500;
+  return backendChecking.value ? 2_000 : 60_000;
+});
 // 自动检查由后端调度（PSU-2.222：每 30 分钟左右、失败退避）。这里只轮询本机状态，
-// 正在检查时加快，好让新版本在检查结束后很快出现在界面上。
+// 正在检查或下载更新时加快，好让下载进度与新版本状态及时呈现在界面上（PSU-2.297）。
 const statusQuery = useQuery({
   queryKey: ["update-status"] as const,
   queryFn: async () => {
@@ -55,8 +65,7 @@ const statusQuery = useQuery({
     return next;
   },
   staleTime: 30_000,
-  refetchInterval: (query) =>
-    query.state.data?.check_phase === "checking" ? 2_000 : 60_000,
+  refetchInterval: statusPollInterval,
 });
 
 const canCheck = computed(
@@ -92,10 +101,28 @@ const staged = computed(() => stagedUpdateVersion(status.value));
 const version = computed(() => reminderVersion(status.value));
 const enabled = computed(() => settingsQuery.data.value?.auto_update_enabled === true);
 const hasUpdate = computed(() => enabled.value && version.value !== null);
+const activeDownload = computed(() => status.value?.download_progress ?? null);
+const isDownloading = computed(() => busy.value === "download" || activeDownload.value !== null);
+const downloadView = computed(() =>
+  describeUpdateDownload(activeDownload.value, activeDownload.value?.version ?? version.value),
+);
+const offerSizeText = computed(() =>
+  status.value?.offer_size == null
+    ? ""
+    : ` · 约 ${formatByteSize(status.value.offer_size, { minUnit: "MB", maxUnit: "MB" }) ?? "0.0 MB"}`,
+);
+
+watch(
+  status,
+  (next) => {
+    backendDownloading.value = next?.download_progress != null;
+    backendChecking.value = next?.check_phase === "checking";
+  },
+  { immediate: true },
+);
 
 const modalOpen = ref(false);
 const bubbleOpen = ref(false);
-const busy = ref<"download" | "restart" | null>(null);
 const actionError = ref<string | null>(null);
 const restarting = ref(false);
 const postponing = ref(false);
@@ -160,7 +187,7 @@ watch(
 // 24 小时可能在窗口一直开着的时候到期。下载/重启进行中不动弹窗。
 const onReturn = (trigger: UpdateCheckTrigger): void => {
   postCheck(trigger);
-  if (busy.value === null && !restarting.value && !modalOpen.value) {
+  if (!isDownloading.value && busy.value === null && !restarting.value && !modalOpen.value) {
     evaluateReminder(version.value, enabled.value);
   }
 };
@@ -195,6 +222,13 @@ const remember = (next: UpdateStatus): void => {
 const errorText = (error: unknown, fallback: string): string =>
   apiErrorMessage(error, fallback);
 
+const clearCachedDownloadProgress = (): void => {
+  const cached = queryClient.getQueryData<UpdateStatus>(["update-status"]);
+  if (cached?.download_progress != null) {
+    remember({ ...cached, download_progress: null });
+  }
+};
+
 const download = async (): Promise<void> => {
   const target = offered.value;
   if (target === null) return;
@@ -203,6 +237,8 @@ const download = async (): Promise<void> => {
   try {
     remember(await api.applyUpdate(target));
   } catch (error: unknown) {
+    clearCachedDownloadProgress();
+    try { remember(await api.getUpdateStatus()); } catch { /* keep the original error */ }
     actionError.value = errorText(error, "下载没有成功，当前版本没有变。");
   } finally {
     busy.value = null;
@@ -321,15 +357,16 @@ const goToSettings = (): void => {
           重启安装大约 1 分钟，期间会显示进度
         </p>
         <p v-else>
-          当前 {{ status?.current_version }} · 下载时可以继续用
+          当前 {{ status?.current_version }}{{ offerSizeText }} · 下载时可以继续用
         </p>
 
-        <span
-          v-if="busy === 'download'"
-          class="update-reminder-progress"
-          role="progressbar"
-          aria-label="正在下载新版本"
-        ><i /></span>
+        <UpdateDownloadProgressBar
+          v-if="isDownloading && !restarting"
+          :progress="activeDownload"
+          :version="activeDownload?.version ?? version"
+          compact
+          bar-test-id="update-entry-downloading"
+        />
         <p
           v-if="actionError !== null"
           class="update-reminder-error"
@@ -348,18 +385,18 @@ const goToSettings = (): void => {
             variant="secondary"
             type="button"
             :disabled="busy === 'restart' || postponing"
-            @click="busy === 'download' ? backgroundDownload() : postpone()"
+            @click="isDownloading ? backgroundDownload() : postpone()"
           >
-            {{ postponing ? "正在保存…" : busy === "download" ? "后台下载" : staged !== null ? "退出时再装" : "以后再说" }}
+            {{ postponing ? "正在保存…" : isDownloading ? "后台下载" : staged !== null ? "退出时再装" : "以后再说" }}
           </AppAction>
           <AppAction
             class="button primary update-reminder-primary"
             variant="primary"
             type="button"
-            :disabled="busy !== null || postponing"
+            :disabled="busy !== null || isDownloading || postponing"
             @click="staged !== null ? restartAndInstall() : download()"
           >
-            {{ busy === "download" ? "正在下载…" : busy === "restart" ? "正在准备重启…" : staged !== null ? "重启并安装" : "立即更新" }}
+            {{ isDownloading ? downloadView.buttonLabel : busy === "restart" ? "正在准备重启…" : staged !== null ? "重启并安装" : "立即更新" }}
           </AppAction>
         </div>
       </section>

@@ -48,6 +48,7 @@ const emit = defineEmits<{ close: [] }>();
 const activeIndex = ref(props.initialIndex);
 const previewUrls = reactive<Record<string, string>>({});
 const placeholderUrls = reactive<Record<string, string>>({});
+const imageDimensions = reactive<Record<string, { width: number; height: number }>>({});
 const loading = ref(false);
 const errorText = ref<string | null>(null);
 const video = ref<HTMLVideoElement | null>(null);
@@ -81,6 +82,29 @@ const downloadName = computed(() =>
       ),
 );
 const isImage = computed(() => current.value?.attachment.kind === "image");
+const currentImageDimensions = computed(() =>
+  current.value === null ? undefined : imageDimensions[current.value.attachment.id],
+);
+const recordImageDimensions = (attachmentId: string, width: number, height: number): void => {
+  if (width > 0 && height > 0) {
+    imageDimensions[attachmentId] = { width, height };
+  }
+};
+const measureBlobDimensions = (attachmentId: string, blob: Blob): void => {
+  if (typeof createImageBitmap !== "function" || imageDimensions[attachmentId] !== undefined) return;
+  void createImageBitmap(blob)
+    .then((bitmap) => {
+      recordImageDimensions(attachmentId, bitmap.width, bitmap.height);
+      bitmap.close();
+    })
+    .catch(() => undefined);
+};
+const onImageLoad = (event: Event): void => {
+  const item = current.value;
+  const target = event.target;
+  if (item === null || !(target instanceof HTMLImageElement)) return;
+  recordImageDimensions(item.attachment.id, target.naturalWidth, target.naturalHeight);
+};
 
 /**
  * 图片与文档预览用同一套缩放：Ctrl/⌘ + 滚轮、Ctrl/⌘ 加减号、双击切换、
@@ -156,6 +180,7 @@ const loadCurrent = async (): Promise<void> => {
       new Uint8Array(await blob.slice(0, MEDIA_SNIFF_BYTES).arrayBuffer()),
     );
     if (extension !== null) sniffedExtensions[attachmentId] = extension;
+    if (item.attachment.kind === "image") measureBlobDimensions(attachmentId, blob);
     previewUrls[attachmentId] = URL.createObjectURL(blob);
   } catch {
     const reason = item.attachment.failure_code;
@@ -391,11 +416,14 @@ onBeforeUnmount(() => {
           class="media-viewer-image"
           :src="currentUrl"
           :alt="current.attachment.file_name ?? '图片附件'"
+          :width="currentImageDimensions?.width"
+          :height="currentImageDimensions?.height"
           :style="{
             transform: zoom.transform.value,
             transition: zoom.dragging.value ? 'none' : 'transform 0.16s ease-out',
           }"
           draggable="false"
+          @load="onImageLoad"
         >
         <video
           v-else-if="current?.attachment.kind === 'video' && currentUrl !== null"

@@ -2,15 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Minus, Square, Copy, X } from "@lucide/vue";
 import { startClock } from "@/lib/clock";
+import {
+  getNativeWebView,
+  type NativeMessages,
+  readNativeWindowSnapshot,
+  rememberNativeWindowSnapshot,
+} from "@/lib/nativeWindowState";
 
-interface NativeMessages {
-  postMessage: (message: object) => void;
-  addEventListener: (name: "message", callback: (event: MessageEvent<unknown>) => void) => void;
-  removeEventListener: (name: "message", callback: (event: MessageEvent<unknown>) => void) => void;
-}
 const emit = defineEmits<{ ready: [value: boolean] }>();
-const available = ref(false);
-const maximized = ref(false);
+const initialSnapshot = readNativeWindowSnapshot();
+const available = ref(initialSnapshot.available);
+const maximized = ref(initialSnapshot.maximized);
 const maximizeLabel = computed(() => maximized.value ? "还原窗口" : "最大化");
 const edges = ["left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"];
 let native: NativeMessages | undefined;
@@ -24,14 +26,15 @@ const received = (event: MessageEvent<unknown>): void => {
   const value = event.data;
   if (typeof value !== "object" || value === null || !("type" in value) || value.type !== "chat-archive-window-state"
     || !("maximized" in value) || typeof value.maximized !== "boolean") return;
+  if (native !== undefined) rememberNativeWindowSnapshot(native, value.maximized);
   available.value = true; maximized.value = value.maximized;
   stopHandshake?.(); stopHandshake = undefined; emit("ready", true);
 };
 onMounted(() => {
-  const host = globalThis as typeof globalThis & { chrome?: { webview?: NativeMessages } };
-  native = host.chrome?.webview;
-  if (native === undefined || typeof native.postMessage !== "function" || typeof native.addEventListener !== "function") return;
+  native = getNativeWebView();
+  if (native === undefined) return;
   native.addEventListener("message", received);
+  if (available.value) emit("ready", true);
   const handshake = (): void => {
     send("state"); attempts++;
     if (attempts >= 20) { stopHandshake?.(); stopHandshake = undefined; }

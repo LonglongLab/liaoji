@@ -270,7 +270,7 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
 
 <style scoped>
 .server-pairing-card {
-  --pair-green: #1d6a45;
+  --pair-green: var(--accent-solid);
   min-width: 0;
 }
 .pair-card-head {
@@ -288,7 +288,7 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
   border-radius: 12px;
   background: var(--pair-green);
   border-color: var(--pair-green);
-  color: #fff;
+  color: var(--on-accent);
 }
 .pair-close {
   min-height: 44px;
@@ -305,9 +305,9 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
   gap: 16px;
   margin-top: 16px;
   padding: 14px;
-  border: 1px solid #dfe9d8;
+  border: 1px solid var(--safe-border);
   border-radius: 16px;
-  background: #f3f7ee;
+  background: var(--safe-bg);
 }
 .pair-ring {
   position: relative;
@@ -323,13 +323,13 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: conic-gradient(var(--pair-green) var(--remaining), #d9e3d2 0);
+  background: conic-gradient(var(--pair-green) var(--remaining), var(--safe-border) 0);
   mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
 }
 .pair-ring > span {
   font-size: 13px;
   font-weight: 600;
-  color: #1f4f36;
+  color: var(--safe-strong);
   font-variant-numeric: tabular-nums;
 }
 .pair-copy {
@@ -339,22 +339,22 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
   white-space: nowrap;
 }
 .is-expired {
-  background: #f7f4ee;
-  border-color: #ebe5d8;
+  background: var(--surface-sunken);
+  border-color: var(--rule);
 }
 .is-expired .pair-ring > span {
-  color: #6c7269;
+  color: var(--ink-faint);
 }
 .is-expired p {
   margin: 0;
-  color: #b2412f;
+  color: var(--danger);
 }
 .is-expired button {
   margin-left: auto;
 }
 .pair-next {
   margin: 12px 0 0;
-  color: #1f4f36;
+  color: var(--safe-strong);
   font-size: 14px;
 }
 .pair-manual {
@@ -383,10 +383,10 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
 }
 .pair-failed {
   padding: 14px;
-  border: 1px solid #f0d9d2;
+  border: 1px solid var(--danger-border);
   border-radius: 16px;
-  background: #fbf1ee;
-  color: #b2412f;
+  background: var(--danger-bg);
+  color: var(--danger);
   overflow-wrap: anywhere;
 }
 .pair-continue {
@@ -396,14 +396,14 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
 .pair-joined {
   padding: 14px;
   border-radius: 14px;
-  background: #eaf3e6;
-  color: #1f4f36;
+  background: var(--safe-bg);
+  color: var(--safe-strong);
   font-weight: 600;
 }
 .pair-spinner {
   width: 22px;
   height: 22px;
-  border: 2px solid #d9e3d2;
+  border: 2px solid var(--safe-border);
   border-top-color: var(--pair-green);
   border-radius: 50%;
   animation: pair-spin 0.8s linear infinite;

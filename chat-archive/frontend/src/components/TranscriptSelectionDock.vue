@@ -112,6 +112,8 @@ const emit = defineEmits<{
       type="button"
       class="selection-action"
       :disabled="count < 2 || busy"
+      :title="count < 2 ? '先选首尾两条消息，再点此补选中间全部' : '补选当前首尾之间的全部消息'"
+      :aria-label="count < 2 ? '选到这里（需先选择至少 2 条消息）' : '选到这里，补选首尾之间的全部消息'"
       @click="emit('range')"
     >
       <UnfoldVertical aria-hidden="true" />
@@ -148,7 +150,7 @@ const emit = defineEmits<{
   left: 14px;
   margin: 0;
   color: var(--ink-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   transform: translateY(-50%);
 }
 
@@ -158,7 +160,7 @@ const emit = defineEmits<{
   border-bottom-width: 2px;
   border-radius: 4px;
   background: var(--surface);
-  font: 11px ui-monospace, Consolas, monospace;
+  font: 12px ui-monospace, Consolas, monospace;
 }
 
 /* 窄的时候按钮已经挤满，提示让位。 */
@@ -219,13 +221,17 @@ const emit = defineEmits<{
 .selection-close {
   position: absolute;
   top: 50%;
-  right: 12px;
-  padding: 7px;
+  right: 6px;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-btn);
   background: none;
   color: var(--ink-faint);
   cursor: pointer;
+  place-items: center;
   transform: translateY(-50%);
 }
 

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import http.client
 import json
 import logging
+import math
 import re
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +35,7 @@ from chat_archive.ports.remote_archive import (
     RemoteConversationPage,
     RemoteConversationPosition,
     RemoteConversationSummary,
+    RemoteEmbeddingsResult,
     RemoteHealth,
     RemoteMessage,
     RemoteMessagePage,
@@ -44,6 +49,8 @@ from chat_archive.ports.remote_archive import (
     RemoteRecordPage,
     RemoteSearchPosition,
     RemoteSearchResultPage,
+    RemoteSemanticBusyError,
+    RemoteSemanticStatusInfo,
     RemoteShare,
     RemoteVoiceTranscript,
     WritableBinaryStream,
@@ -56,6 +63,7 @@ from chat_archive.search_timing import search_stage
 _MAX_PAGE_SIZE = 500
 _MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024
 _CHUNK_SIZE = 64 * 1024
+INTERACTIVE_EMBEDDINGS_TIMEOUT_SECONDS = 5.0
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _logger = logging.getLogger(__name__)
 Opener = Callable[[urllib.request.Request, float], IO[bytes]]
@@ -217,6 +225,124 @@ class HttpRemoteArchiveClient:
     def delete_share(self, archive_id: str, token: str) -> None:
         self._send("DELETE", self._share_path(archive_id, token, ""), None, None)
 
+    # ------------------------------------------------------------------
+    # 远端语义向量化与状态（PSU-2.292 / PSU-2.295）。只有 self_hosted_sqlite v18+
+    # 注册这组路由；旧远端或冻结 PG 远端会答 404（REMOTE_HTTP_404）。
+
+    def create_embeddings(
+        self,
+        archive_id: str,
+        *,
+        texts: tuple[str, ...] | list[str],
+        purpose: str = "passage",
+        priority: str = "interactive",
+        encoding: str = "float32",
+    ) -> RemoteEmbeddingsResult:
+        if not texts:
+            raise ValueError("texts must be non-empty")
+        if purpose not in {"query", "passage"}:
+            raise ValueError("purpose must be 'query' or 'passage'")
+        if priority not in {"interactive", "backfill"}:
+            raise ValueError("priority must be 'interactive' or 'backfill'")
+        if encoding not in {"float32", "int8_base64"}:
+            raise ValueError("encoding must be 'float32' or 'int8_base64'")
+        is_interactive = priority == "interactive"
+        effective_timeout = (
+            min(self._timeout_seconds, INTERACTIVE_EMBEDDINGS_TIMEOUT_SECONDS)
+            if is_interactive
+            else None
+        )
+        payload = self._json_request(
+            "POST",
+            self._archive_path(archive_id, "embeddings"),
+            {
+                "texts": list(texts),
+                "purpose": purpose,
+                "priority": priority,
+                "encoding": encoding,
+            },
+            replay_safe=True,
+            timeout_seconds=effective_timeout,
+            enforce_total_deadline=is_interactive,
+        )
+        vector_space_id = self._string(payload, "vector_space_id")
+        dim = self._integer(payload, "dim", minimum=1)
+        resp_encoding = self._string(payload, "encoding")
+        if resp_encoding != encoding:
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        raw_embeddings = payload.get("embeddings")
+        if not isinstance(raw_embeddings, list):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        embeddings_list = cast(list[object], raw_embeddings)
+        if len(embeddings_list) != len(texts):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+
+        if resp_encoding == "int8_base64":
+            raw_scales = payload.get("scales")
+            if not isinstance(raw_scales, list):
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            scales_list = cast(list[object], raw_scales)
+            if len(scales_list) != len(texts):
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            quantized: list[tuple[bytes, float]] = []
+            for raw_vec, raw_scale in zip(embeddings_list, scales_list, strict=True):
+                if not isinstance(raw_vec, str):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                if isinstance(raw_scale, bool) or not isinstance(raw_scale, (int, float)):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                scale_val = float(raw_scale)
+                if not math.isfinite(scale_val) or scale_val <= 0.0:
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                try:
+                    decoded = base64.b64decode(raw_vec, validate=True)
+                except (binascii.Error, ValueError):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE") from None
+                if len(decoded) != dim:
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                quantized.append((decoded, scale_val))
+            return RemoteEmbeddingsResult(
+                vector_space_id=vector_space_id,
+                dim=dim,
+                encoding="int8_base64",
+                quantized_vectors=tuple(quantized),
+            )
+
+        vectors: list[tuple[float, ...]] = []
+        for raw_vec in embeddings_list:
+            if not isinstance(raw_vec, list):
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            vec_items = cast(list[object], raw_vec)
+            if len(vec_items) != dim:
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            coords: list[float] = []
+            for coord in vec_items:
+                if isinstance(coord, bool) or not isinstance(coord, (int, float)):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                val = float(coord)
+                if not math.isfinite(val):
+                    raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+                coords.append(val)
+            vectors.append(tuple(coords))
+        return RemoteEmbeddingsResult(
+            vector_space_id=vector_space_id,
+            dim=dim,
+            encoding="float32",
+            vectors=tuple(vectors),
+        )
+
+    def get_semantic_status(self, archive_id: str) -> RemoteSemanticStatusInfo:
+        payload = self._get_json(self._archive_path(archive_id, "semantic/status"), {})
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        return RemoteSemanticStatusInfo(
+            enabled=enabled,
+            provider=self._string(payload, "provider"),
+            state=self._string(payload, "state"),
+            vector_space_id=self._optional_string(payload, "vector_space_id"),
+            last_error_code=self._optional_string(payload, "last_error_code"),
+        )
+
     def _share_path(self, archive_id: str, token: str, suffix: str) -> str:
         path = self._archive_path(archive_id, f"shares/{self._quote_identity(token)}")
         return f"{path}/{suffix}" if suffix else path
@@ -245,6 +371,10 @@ class HttpRemoteArchiveClient:
             value: object = json.loads(body)
         except urllib.error.HTTPError as error:
             code = self._stable_error_code(error)
+            if error.code == 429 and code == "SEMANTIC_BUSY":
+                raise RemoteSemanticBusyError(
+                    retry_after=self._retry_after_seconds(error)
+                ) from None
             if code is not None:
                 raise RemoteArchiveError(code) from None
             raise self._http_error(error.code) from None
@@ -903,8 +1033,19 @@ class HttpRemoteArchiveClient:
             raise RemoteArchiveError("NETWORK_UNAVAILABLE") from None
 
     # 远端会发、而桌面端要原样转述的代号族。别的代号（UNAUTHORIZED、NOT_FOUND……）
-    # 按 HTTP 状态归类就够了；这两族要逐条区分，因为界面上每一条对应不同的处置。
-    _RELAYED_CODE_PREFIXES = ("OBJECT_STORAGE_", "BACKUP_", "SHARE_")
+    # 按 HTTP 状态归类就够了；这几族要逐条区分，因为界面上每一条对应不同的处置。
+    _RELAYED_CODE_PREFIXES = ("OBJECT_STORAGE_", "BACKUP_", "SHARE_", "SEMANTIC_")
+
+    @staticmethod
+    def _retry_after_seconds(error: urllib.error.HTTPError, *, default: int = 2) -> int:
+        raw = error.headers.get("Retry-After")
+        if raw is None:
+            return default
+        try:
+            parsed = int(str(raw).strip())
+        except ValueError:
+            return default
+        return max(1, min(300, parsed))
 
     @classmethod
     def _stable_error_code(cls, error: urllib.error.HTTPError) -> str | None:
@@ -934,6 +1075,8 @@ class HttpRemoteArchiveClient:
         payload: Mapping[str, object],
         *,
         replay_safe: bool = False,
+        timeout_seconds: float | None = None,
+        enforce_total_deadline: bool = False,
     ) -> Mapping[str, object]:
         request = urllib.request.Request(
             f"{self._base_url}{path}",
@@ -948,12 +1091,25 @@ class HttpRemoteArchiveClient:
         )
         if replay_safe:
             setattr(request, "_chat_archive_replay_safe", True)
+        request_timeout = (
+            self._timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
+        if enforce_total_deadline:
+            setattr(
+                request,
+                "_chat_archive_total_deadline",
+                time.monotonic() + request_timeout,
+            )
         try:
-            with self._opener(request, self._timeout_seconds) as response:
+            with self._opener(request, request_timeout) as response:
                 body = self._read_limited_json_body(response)
             value: object = json.loads(body)
         except urllib.error.HTTPError as error:
             code = self._stable_error_code(error)
+            if error.code == 429 and code == "SEMANTIC_BUSY":
+                raise RemoteSemanticBusyError(
+                    retry_after=self._retry_after_seconds(error)
+                ) from None
             if code is not None:
                 raise RemoteArchiveError(code) from None
             raise self._http_error(error.code) from None

@@ -20,6 +20,7 @@ class ErrorCode(str, Enum):
     KEY_ACQUISITION_TIMED_OUT = "KEY_ACQUISITION_TIMED_OUT"
     KEY_METHOD_UNAVAILABLE = "KEY_METHOD_UNAVAILABLE"
     KEY_ACQUISITION_FAILED = "KEY_ACQUISITION_FAILED"
+    KEY_COMPATIBILITY_FAILED = "KEY_COMPATIBILITY_FAILED"
     KEY_PROTECTION_UNAVAILABLE = "KEY_PROTECTION_UNAVAILABLE"
     KEY_DISPLAY_UNAVAILABLE = "KEY_DISPLAY_UNAVAILABLE"
     KEY_DISPLAY_CANCELLED = "KEY_DISPLAY_CANCELLED"
@@ -187,6 +188,7 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.KEY_ACQUISITION_CANCELLED: 409,
     ErrorCode.KEY_ACQUISITION_TIMED_OUT: 503,
     ErrorCode.KEY_ACQUISITION_FAILED: 503,
+    ErrorCode.KEY_COMPATIBILITY_FAILED: 503,
     ErrorCode.KEY_PROTECTION_UNAVAILABLE: 503,
     ErrorCode.KEY_DISPLAY_UNAVAILABLE: 409,
     ErrorCode.KEY_DISPLAY_CANCELLED: 409,
@@ -321,6 +323,9 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.KEY_ACQUISITION_TIMED_OUT: "等待安全助手超时，请确认已在微信窗口登录，再重试",
     ErrorCode.KEY_METHOD_UNAVAILABLE: "该获取方式当前不可用，请确认微信正在运行后重新检测",
     ErrorCode.KEY_ACQUISITION_FAILED: "取钥未完成，请确认微信已恢复运行并检查系统权限后重试",
+    ErrorCode.KEY_COMPATIBILITY_FAILED: (
+        "兼容模式取钥未成功，可能是当前微信版本尚未适配。请确认微信已恢复运行，或等待聊记更新。"
+    ),
     ErrorCode.KEY_PROTECTION_UNAVAILABLE: "系统凭据保护暂不可用，请先解锁或允许访问系统钥匙串后重试",
     ErrorCode.KEY_DISPLAY_UNAVAILABLE: "本机桌面身份验证暂不可用，密钥仍已隐藏。",
     ErrorCode.KEY_DISPLAY_CANCELLED: "身份验证未通过，密钥仍已隐藏。",

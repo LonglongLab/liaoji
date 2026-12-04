@@ -12,7 +12,10 @@ import { installNativeWindowVisibility } from "./lib/nativeWindowVisibility";
 import { browserReauthChannel } from "./lib/reauthChannel";
 import { installReauthSync } from "./lib/reauthSync";
 import { installWorkspaceGuard, router } from "./router";
+import { isShareWorkspace } from "./lib/workspaceRouting";
 import { useCapabilityStore } from "./stores/capabilities";
+import { useThemeStore } from "./stores/theme";
+import "./styles/themes.css";
 import "../../backend/src/chat_archive/transcript.css";
 import "./styles/main.css";
 import "./styles/actionControls.css";
@@ -45,7 +48,10 @@ const isDynamicImportError = (error: unknown): boolean => {
 };
 
 const app = createApp(App);
-app.use(createPinia());
+const pinia = createPinia();
+app.use(pinia);
+const themeStore = useThemeStore(pinia);
+themeStore.initialize();
 app.use(PrimeVue, uiOptions);
 installNativeWindowVisibility();
 const queryClient = new QueryClient({
@@ -81,7 +87,9 @@ router.onError((error, to) => {
     recoverStaleChunkNavigation(to.fullPath);
   }
 });
-router.afterEach(() => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return;
+  themeStore.setShareLightLock(isShareWorkspace(to.meta.workspace));
   try {
     window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
   } catch {

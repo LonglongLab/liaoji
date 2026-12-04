@@ -131,6 +131,20 @@ const workspace = useWorkspaceRoute({
       sidebarFilter.write(value);
     },
   },
+  externalReturn: {
+    current: () =>
+      remoteUi.searchReturn?.semantic === true &&
+      remoteUi.searchReturn.conversationId !== undefined
+        ? { conversationId: remoteUi.searchReturn.conversationId }
+        : null,
+    goBack: () => {
+      if (workspace.canNavigateBack()) router.back();
+      else void router.replace({ name: "remote-search" });
+    },
+    clear: () => {
+      if (remoteUi.searchReturn?.semantic === true) remoteUi.consumeSearchReturn();
+    },
+  },
   externalHighlightQuery: (conversationId, messageId) => {
     if (
       (semanticOrigin.value !== null &&

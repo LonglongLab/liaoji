@@ -515,7 +515,7 @@ watch(workspace.identity, () => {
 .analysis-rank-name { min-width: 0; overflow-wrap: anywhere; }
 .analysis-rank-name small { border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; color: var(--ink-faint); }
 .analysis-track { display: block; height: 6px; background: var(--track); border-radius: 4px; overflow: hidden; margin-top: 6px; }
-.analysis-track > span { display: block; height: 100%; background: #80ad76; border-radius: 4px; }
+.analysis-track > span { display: block; height: 100%; background: var(--chart-2); border-radius: 4px; }
 .analysis-type { display: grid; grid-template-columns: 65px 1fr 70px; gap: 12px; align-items: center; margin-top: 16px; font-size: 13px; }
 .analysis-type > span:last-child { text-align: right; }
 .analysis-type small { display: block; color: var(--ink-faint); }

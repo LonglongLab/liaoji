@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
   scrollbar-gutter: stable;
   padding: 24px max(16px, calc((100% - 728px) / 2));
   padding-bottom: max(24px, env(safe-area-inset-bottom));
-  background: var(--canvas, var(--surface));
+  background: var(--chat-canvas, var(--paper));
 }
 
 .public-share-head h1 {
@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
   margin-top: 24px;
   padding: 16px 0 0;
   border-top: 1px solid var(--rule-soft);
-  background: var(--surface);
+  background: transparent;
   color: var(--ink-soft);
   font-size: 12.5px;
   text-align: center;

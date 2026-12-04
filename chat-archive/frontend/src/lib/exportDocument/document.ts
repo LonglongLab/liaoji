@@ -6,6 +6,7 @@
  * 和「渲染之后的那份 DOM 上」。真正要挂节点、等字节的那一段在 `render.ts`。
  */
 
+import { getThemeDefinition, type ColorScheme, type ThemeId } from "../theme";
 import { createLimiter, EXPORT_CONCURRENCY } from "./limit";
 import { VIEWER_SCRIPT, VIEWER_STYLE } from "./viewerScript";
 
@@ -26,11 +27,33 @@ const escapeHtml = (value: string): string =>
  * 跨域的表读 `cssRules` 会抛 SecurityError。**吞掉继续**：少一张表的产物是
  * 少了些样式，而抛出去的话是整个导出失败——后者明显更糟。
  */
-export const collectStyleText = (sheets: Iterable<CSSStyleSheet>): string => {
+const DATA_THEME_SELECTOR_RE = /\[data-theme\s*=\s*["']?([a-z0-9-]+)["']?\]/gi;
+
+const keepRuleForTheme = (rule: CSSRule, activeTheme: ThemeId | undefined): boolean => {
+  if (activeTheme === undefined) return true;
+  const cssText = rule.cssText;
+  const braceIndex = cssText.indexOf("{");
+  const selectorPart =
+    "selectorText" in rule && typeof (rule as CSSStyleRule).selectorText === "string"
+      ? (rule as CSSStyleRule).selectorText
+      : braceIndex >= 0
+        ? cssText.slice(0, braceIndex)
+        : "";
+  const matchedThemes = [...selectorPart.matchAll(DATA_THEME_SELECTOR_RE)].map((match) => match[1]);
+  if (matchedThemes.length === 0) return true;
+  return matchedThemes.includes(activeTheme);
+};
+
+export const collectStyleText = (
+  sheets: Iterable<CSSStyleSheet>,
+  activeTheme?: ThemeId,
+): string => {
   const chunks: string[] = [];
   for (const sheet of sheets) {
     try {
-      for (const rule of sheet.cssRules) chunks.push(rule.cssText);
+      for (const rule of sheet.cssRules) {
+        if (keepRuleForTheme(rule, activeTheme)) chunks.push(rule.cssText);
+      }
     } catch {
       continue;
     }
@@ -138,6 +161,9 @@ export interface StandaloneHtmlOptions {
    * `probe` 是那个探针文件的相对地址。不给就是不带脚本的单文件（长图等仍用它）。
    */
   bundle?: { probe: string } | undefined;
+  /** 导出时固化的主题 ID；传入后写进 `<html>` 属性，离线打开即还原当前外观。 */
+  theme?: ThemeId | undefined;
+  colorScheme?: ColorScheme | undefined;
 }
 
 /**
@@ -147,18 +173,19 @@ export interface StandaloneHtmlOptions {
  * 第三条是给 PSU-2.170 的 `window.print()` 回退路径留的：打印对话框默认
  * 不印背景，气泡底色会全白。Edge 的 `--print-to-pdf` 实测会印，加这一行不影响它。
  */
-const ARTIFACT_STYLE = `
-:root { color-scheme: light; }
+const artifactStyle = (colorScheme: ColorScheme): string => `
+:root { color-scheme: ${colorScheme}; }
 html, body {
   margin: 0; padding: 0;
-  background: var(--paper, #fcf5eb);
+  background: var(--chat-canvas, var(--paper, #f1f0eb));
+  color: var(--ink, #18181b);
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
 .export-doc { padding: 20px 16px 28px; }
 img[data-export-missing] {
   display: inline-block; min-width: 96px; min-height: 64px;
-  border: 1px dashed var(--rule, #ddd3bf); border-radius: 6px;
+  border: 1px dashed var(--rule, #dfdcd3); border-radius: 6px;
 }
 @page { margin: 14mm; }
 `;
@@ -166,14 +193,21 @@ img[data-export-missing] {
 export const buildStandaloneHtml = (options: StandaloneHtmlOptions): string => {
   const title = escapeHtml(options.title.trim() === "" ? "聊天记录" : options.title);
   const stamp = escapeHtml(formatStamp(options.generatedAt));
+  const resolvedScheme: ColorScheme =
+    options.colorScheme ??
+    (options.theme === undefined ? "light" : getThemeDefinition(options.theme).scheme);
+  const htmlAttributes =
+    options.theme === undefined && options.colorScheme === undefined
+      ? 'lang="zh-CN"'
+      : `lang="zh-CN"${options.theme === undefined ? "" : ` data-theme="${escapeHtml(options.theme)}"`} data-color-scheme="${resolvedScheme}"`;
   return `<!doctype html>
-<html lang="zh-CN">
+<html ${htmlAttributes}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <style>${options.styleText}</style>
-<style>${ARTIFACT_STYLE}</style>
+<style>${artifactStyle(resolvedScheme)}</style>
 ${options.bundle === undefined ? "" : `<style>${VIEWER_STYLE}</style>\n`}</head>
 <body${options.bundle === undefined ? "" : ` data-bundle-probe="${escapeHtml(options.bundle.probe)}"`}>
 ${options.bundle === undefined ? "" : `<p class="bundle-unzipped">请先把压缩包整个解压，再打开这个网页；否则图片、语音、视频和文件都找不到。</p>\n`}<div class="export-doc">

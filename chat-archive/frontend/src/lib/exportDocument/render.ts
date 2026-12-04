@@ -1,4 +1,11 @@
 import {
+  currentDocumentTheme,
+  getThemeDefinition,
+  isThemeId,
+  type ColorScheme,
+  type ThemeId,
+} from "../theme";
+import {
   buildStandaloneHtml,
   collectStyleText,
   inlineImages,
@@ -139,11 +146,21 @@ export interface SerializeOptions {
    * 并让产物带上查看脚本。不给就是原来的单文件行为。
    */
   bundle?: { rewrite: (clone: HTMLElement) => void; probe: string } | undefined;
+  /** 导出时固化的主题；默认自动读取当前页面根节点上的 `data-theme`。 */
+  theme?: ThemeId | undefined;
+  colorScheme?: ColorScheme | undefined;
 }
 
 export const serializeExportDocument = async (
   options: SerializeOptions,
 ): Promise<string> => {
+  // 在任何异步嵌图开始前先冻结主题快照，避免导出中途跨标签或系统深浅切换导致主题漂移。
+  const nodeTheme = options.node.dataset.theme;
+  const theme =
+    options.theme ??
+    (isThemeId(nodeTheme) ? nodeTheme : currentDocumentTheme(options.node.ownerDocument));
+  const colorScheme = options.colorScheme ?? getThemeDefinition(theme).scheme;
+
   // **改克隆，不改原件。** 原节点还挂在页面上（屏外，但确实在文档里），
   // 动它等于在导出过程中改用户正在看的那棵树；出问题也只会毁掉克隆。
   // 先量再克隆：克隆没有布局，之后就再也问不出「这张图画多宽」了。
@@ -153,6 +170,8 @@ export const serializeExportDocument = async (
     options.canvasToDataUrl ?? canvasFrameDataUrl,
   );
   const clone = options.node.cloneNode(true) as HTMLElement;
+  delete clone.dataset.theme;
+  delete clone.dataset.colorScheme;
   // 先换画布再摘东西：两边的 <canvas> 靠文档顺序一一对上，先摘的话顺序就错了位。
   const stills = canvasesToImages(clone, frames);
   for (const dead of clone.querySelectorAll(DROP_IN_ARTIFACT)) dead.remove();
@@ -168,11 +187,13 @@ export const serializeExportDocument = async (
 
   return buildStandaloneHtml({
     title: options.title,
-    styleText: collectStyleText(options.styleSheets),
+    styleText: collectStyleText(options.styleSheets, theme),
     bodyHtml: clone.outerHTML,
     messageCount: options.messageCount,
     generatedAt: options.generatedAt,
     bundle: options.bundle === undefined ? undefined : { probe: options.bundle.probe },
+    theme,
+    colorScheme,
   });
 };
 

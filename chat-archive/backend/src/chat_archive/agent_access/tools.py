@@ -25,6 +25,7 @@ from chat_archive.search import normalize_search_text
 
 Source = Literal["local", "remote"]
 SearchKind = Literal["message", "conversation", "person", "file"]
+SearchMode = Literal["literal", "semantic", "hybrid"]
 PrepareMode = Literal["none", "preview", "original"]
 Document = dict[str, object]
 TokenPayload = TypeAdapter(list[object])
@@ -84,6 +85,22 @@ class Search(Arguments):
         le=30,
         description="Maximum number of matches to return per page (1-30, default 15).",
     )
+    mode: SearchMode = Field(
+        default="literal",
+        description=(
+            "Search mode for kind='message': 'literal' (default exact/FTS keyword match), "
+            "'semantic' (vector meaning search when local semantic indexing is enabled), "
+            "or 'hybrid' (literal matches plus deduplicated semantic supplements)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def check_mode(self) -> Search:
+        if self.mode != "literal" and self.kind != "message":
+            raise ValueError("Semantic and hybrid search modes require kind='message'")
+        if self.mode == "semantic" and self.cursor is not None:
+            raise ValueError("Semantic search mode does not support pagination cursors")
+        return self
 
 
 class MessageRef(Arguments):
@@ -253,6 +270,11 @@ class SearchPage:
     items: list[Document]
     next_position: str | None = None
     status: str = "ready"
+    semantic_items: list[Document] | None = None
+    semantic_status: str | None = None
+    indexed_ratio: float | None = None
+    covered_until: int | None = None
+    semantic_error_code: str | None = None
 
 
 class ArchiveReader(Protocol):
@@ -288,6 +310,12 @@ class ConversationSyncReader(Protocol):
         *,
         is_authorized: Callable[[], bool] | None = None,
     ) -> Document: ...
+
+
+@runtime_checkable
+class SemanticSearchReader(Protocol):
+    @property
+    def supports_semantic_search(self) -> bool: ...
 
 
 def _is_composing_unit(ch: str) -> bool:
@@ -867,6 +895,9 @@ class QueryTools:
     def _can_sync_conversation(self) -> bool:
         return isinstance(self.reader, ConversationSyncReader) and self.reader.supports_conversation_sync is True
 
+    def _can_semantic_search(self) -> bool:
+        return isinstance(self.reader, SemanticSearchReader) and self.reader.supports_semantic_search is True
+
     def available_tools(self) -> dict[str, Tool]:
         if self._can_sync_conversation():
             return {**TOOLS, SYNC_CONVERSATION_TOOL_NAME: SYNC_CONVERSATION_TOOL}
@@ -1133,6 +1164,7 @@ class QueryTools:
                 "capabilities": {
                     "conversation_sync": self._can_sync_conversation(),
                     "on_demand_media_prepare": self._can_prepare_media(),
+                    "semantic_search": self._can_semantic_search(),
                 },
                 "download_authentication": "bearer", "file_preview": ["utf-8", "png", "jpeg"],
                 "file_text_page_bytes": TEXT_LIMIT, "file_text_max_bytes": TEXT_FILE_LIMIT,
@@ -1150,7 +1182,21 @@ class QueryTools:
             if args.date_from is not None and args.date_to is not None and args.date_from > args.date_to:
                 raise ToolError("invalid_date_range")
             if args.conversation_id is not None and not _permitted(grant, args.conversation_id):
-                return {"items": [], "cursor": None, "status": "ready"}, None
+                empty_doc: Document = {"items": [], "cursor": None, "status": "ready"}
+                if args.mode != "literal":
+                    empty_doc["semantic_status"] = (
+                        "ready" if self._can_semantic_search() else "disabled"
+                    )
+                    if args.mode == "hybrid":
+                        empty_doc["semantic_items"] = []
+                return empty_doc, None
+            if args.mode == "semantic" and not isinstance(self.reader, SemanticSearchReader):
+                return {
+                    "items": [],
+                    "cursor": None,
+                    "status": "ready",
+                    "semantic_status": "unsupported",
+                }, None
             binding = hashlib.sha256(args.model_dump_json(exclude={"cursor"}).encode()).hexdigest()
             position = None
             if args.cursor is not None:
@@ -1166,7 +1212,22 @@ class QueryTools:
                 page = SearchPage([], status="query_budget_exceeded")
             cursor = (self._seal(binding, connection_id, grant, page.next_position)
                       if page.next_position is not None else None)
-            return {"items": page.items, "cursor": cursor, "status": page.status}, None
+            response: Document = {"items": page.items, "cursor": cursor, "status": page.status}
+            if args.mode == "hybrid" and not isinstance(self.reader, SemanticSearchReader):
+                response["semantic_items"] = []
+                response["semantic_status"] = "unsupported"
+            else:
+                if page.semantic_items is not None:
+                    response["semantic_items"] = page.semantic_items
+                if page.semantic_status is not None:
+                    response["semantic_status"] = page.semantic_status
+                if page.indexed_ratio is not None:
+                    response["indexed_ratio"] = page.indexed_ratio
+                if page.covered_until is not None:
+                    response["covered_until"] = page.covered_until
+                if page.semantic_error_code is not None:
+                    response["semantic_error_code"] = page.semantic_error_code
+            return response, None
         if isinstance(args, Messages):
             position = None
             if args.cursor is not None:

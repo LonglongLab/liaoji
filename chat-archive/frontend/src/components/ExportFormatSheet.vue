@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, useId } from "vue";
 import ButtonProgress from "@/components/ui/ButtonProgress.vue";
 
 import type { BundleKind, BundlePlan } from "@/lib/exportDocument/bundle";
@@ -42,6 +42,22 @@ const emit = defineEmits<{
 
 /** 超过这么大加一句黄色提醒，但不拦（用户在原型上没有反对这条）。 */
 const LARGE_BUNDLE_BYTES = 200 * 1024 * 1024;
+
+const formatGroupRef = ref<HTMLElement | null>(null);
+const bundleDescId = useId();
+const imageDescId = useId();
+const FORMAT_ORDER: readonly ExportFormat[] = ["bundle", "image"];
+
+const onFormatKeydown = (event: KeyboardEvent, current: ExportFormat): void => {
+  if (props.busy) return;
+  if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const nextIndex = (FORMAT_ORDER.indexOf(current) + 1) % FORMAT_ORDER.length;
+  const next = FORMAT_ORDER[nextIndex];
+  if (next === undefined) return;
+  emit("update:format", next);
+  formatGroupRef.value?.querySelectorAll<HTMLButtonElement>(".export-format")[nextIndex]?.focus();
+};
 
 const originalsNote = computed(() =>
   props.imageCount === 0
@@ -129,32 +145,57 @@ const unavailableNote = computed(() => {
       </button>
     </header>
 
-    <div class="export-sheet-formats">
-      <button
-        type="button"
-        class="export-format"
-        :disabled="busy"
-        :class="{ 'is-on': format === 'bundle' }"
-        :aria-pressed="format === 'bundle'"
-        @click="emit('update:format', 'bundle')"
+    <div
+      ref="formatGroupRef"
+      class="export-sheet-formats"
+      role="group"
+      aria-label="导出格式"
+    >
+      <div
+        class="export-format-card"
+        :class="{ 'is-on': format === 'bundle', 'is-disabled': busy }"
       >
-        <span class="export-format-name">网页（压缩包）</span>
-        <small>解压后双击网页就能看。图片能放大，语音、视频能播，文件能打开，断网也行</small>
-      </button>
-      <button
-        type="button"
-        class="export-format"
-        :disabled="busy"
-        :class="{ 'is-on': format === 'image' }"
-        :aria-pressed="format === 'image'"
-        @click="emit('update:format', 'image')"
+        <button
+          type="button"
+          class="export-format"
+          :disabled="busy"
+          :class="{ 'is-on': format === 'bundle' }"
+          :aria-pressed="format === 'bundle'"
+          :aria-describedby="bundleDescId"
+          @click="emit('update:format', 'bundle')"
+          @keydown="onFormatKeydown($event, 'bundle')"
+        >
+          <span class="export-format-name">网页（压缩包）</span>
+        </button>
+        <small
+          :id="bundleDescId"
+          class="export-format-desc"
+        >解压后双击网页就能看。图片能放大，语音、视频能播，文件能打开，断网也行</small>
+      </div>
+      <div
+        class="export-format-card"
+        :class="{ 'is-on': format === 'image', 'is-disabled': busy }"
       >
-        <span class="export-format-name">图片（长图）</span>
-        <small>
+        <button
+          type="button"
+          class="export-format"
+          :disabled="busy"
+          :class="{ 'is-on': format === 'image' }"
+          :aria-pressed="format === 'image'"
+          :aria-describedby="imageDescId"
+          @click="emit('update:format', 'image')"
+          @keydown="onFormatKeydown($event, 'image')"
+        >
+          <span class="export-format-name">图片（长图）</span>
+        </button>
+        <small
+          :id="imageDescId"
+          class="export-format-desc"
+        >
           发给人看；太长的话会按消息之间的空隙切成多张，打包成一个 zip。
           嵌套的聊天记录就地展开，语音、视频只留样子
         </small>
-      </button>
+      </div>
     </div>
 
     <div
@@ -289,7 +330,7 @@ const unavailableNote = computed(() => {
   height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-btn);
   background: none;
   color: var(--ink-faint);
   font: inherit;
@@ -307,21 +348,53 @@ const unavailableNote = computed(() => {
   gap: 8px;
 }
 
-.export-format {
-  display: block;
+.export-format-card {
+  position: relative;
   padding: 10px 12px;
   border: 1.5px solid var(--rule-soft);
   border-radius: var(--radius-btn);
   background: var(--surface-pop);
+  color: var(--ink);
+}
+
+.export-format-card.is-on {
+  border-color: var(--accent-solid);
+  background: var(--safe-bg);
+}
+
+.export-format-card.is-disabled {
+  opacity: 0.6;
+}
+
+.export-format {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: transparent;
   color: var(--ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.export-format.is-on {
-  border-color: var(--accent-solid);
-  background: var(--safe-bg);
+.export-format::after {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-btn);
+  content: "";
+}
+
+.export-format:focus-visible {
+  outline: none;
+  color: var(--accent-ink);
+}
+
+.export-format:focus-visible::after {
+  background: var(--focus-glow);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .export-format-name {
@@ -330,7 +403,9 @@ const unavailableNote = computed(() => {
   font-weight: 600;
 }
 
-.export-format small {
+.export-format-desc {
+  display: block;
+  margin-top: 2px;
   color: var(--ink-soft);
 }
 
@@ -357,30 +432,43 @@ const unavailableNote = computed(() => {
 
 .export-switch {
   position: relative;
-  width: 42px;
-  height: 24px;
+  width: 44px;
+  height: 44px;
   flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  cursor: pointer;
+}
+
+.export-switch::before {
+  position: absolute;
+  top: 9px;
+  right: 1px;
+  left: 1px;
+  height: 24px;
   border: 1px solid var(--rule);
   border-radius: var(--radius-pill);
   background: var(--track);
-  cursor: pointer;
-  transition: background 0.15s;
+  content: "";
+  transition: background-color 0.15s, border-color 0.15s;
 }
 
 .export-switch::after {
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 12px;
+  left: 4px;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  background: var(--on-accent);
+  box-shadow: var(--shadow-sm);
   content: "";
   transition: transform 0.15s;
 }
 
-.export-switch.is-on {
+.export-switch.is-on::before {
   border-color: var(--accent-solid);
   background: var(--accent-solid);
 }
@@ -391,7 +479,12 @@ const unavailableNote = computed(() => {
 
 .export-switch:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.42;
+}
+
+.export-switch:disabled::before {
+  border-style: dashed;
+  background: var(--surface-sunken);
 }
 
 .export-sheet-note {
@@ -407,7 +500,7 @@ const unavailableNote = computed(() => {
   border: 0;
   border-radius: var(--radius-btn);
   background: var(--accent-solid);
-  color: #fff;
+  color: var(--on-accent);
   font: inherit;
   font-size: 15px;
   font-weight: 600;
