@@ -8,11 +8,13 @@
 
 把电脑上的聊天记录，变成自己的可搜索档案。<br />在自己的服务器保存，在浏览器里重读，把想分享的部分单独留下。
 
-[![官方网站](https://img.shields.io/badge/官网-liaoji.gcdev.dev-245b3f)](https://liaoji.gcdev.dev/) [![部署方式](https://img.shields.io/badge/部署-自托管-137a3d)](#快速开始) [![运行时](https://img.shields.io/badge/运行时-Python-3178c6)](#选择运行时) [![授权](https://img.shields.io/badge/授权-源码可查看与自构建-6b7280)](SOURCE-LICENSE.txt)
+*Local-first WeChat chat archive, full-text search, offline HTML export, self-hosted web archive, and **scoped MCP Server (Streamable HTTP + OAuth)** for Claude Code, Cursor, and Codex.*
+
+[![官方网站](https://img.shields.io/badge/官网-liaoji.gcdev.dev-245b3f)](https://liaoji.gcdev.dev/) [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20OAuth-1f6feb)](#mcp-server-claude-code--cursor--codex) [![部署方式](https://img.shields.io/badge/部署-自托管-137a3d)](#快速开始) [![运行时](https://img.shields.io/badge/运行时-Python-3178c6)](#选择运行时) [![授权](https://img.shields.io/badge/授权-源码可查看与自构建-6b7280)](SOURCE-LICENSE.txt)
 
 [官方网站](https://liaoji.gcdev.dev/) · [下载桌面端（Windows / Mac）](https://liaoji.gcdev.dev/download/) · [完整操作手册](https://liaoji.gcdev.dev/docs/) · [微信记录接入 MCP](https://liaoji.gcdev.dev/docs/wechat-mcp/) · [Docker 一键部署](https://liaoji.gcdev.dev/docs/wechat-self-hosted/)
 
-[为什么用聊记](#为什么用聊记) · [功能亮点](#功能亮点) · [快速开始](#快速开始) · [构建指南](BUILD.md)
+[为什么用聊记](#为什么用聊记) · [功能亮点](#功能亮点) · [MCP Server](#mcp-server-claude-code--cursor--codex) · [快速开始](#快速开始) · [构建指南](BUILD.md)
 
 </div>
 
@@ -67,6 +69,68 @@ flowchart LR
 ```
 
 **原始微信数据的解析留在本地。** 远程保存已解析档案；本地状态变化不会通过同步触发远程删除。分享只读取选定内容的快照，每个链接都有独立的访问边界。
+
+## MCP Server (Claude Code / Cursor / Codex)
+
+**Liaoji (聊记)** ships a built-in **Streamable HTTP MCP Server** with **per-chat scoped authorization** (up to 500 selected chats per grant, revocable and rotatable anytime) instead of exposing an entire chat database to an LLM:
+
+- **Local Desktop MCP** (Windows x64 & Apple Silicon macOS): `http://127.0.0.1:8000/mcp` with Bearer token authentication — exposes 6 read-only tools + 1 local on-demand sync tool.
+- **Self-Hosted Remote MCP** (this repository, SQLite mode): `https://<your-domain>/mcp` with standard **OAuth** — exposes 6 strictly read-only tools over HTTPS for cross-device AI clients.
+- **Full MCP Setup Guide**: [https://liaoji.gcdev.dev/docs/wechat-mcp/](https://liaoji.gcdev.dev/docs/wechat-mcp/)
+
+### Exposed MCP Tools
+
+| Tool | Scope | Description |
+| --- | --- | --- |
+| `liaoji_get_access_context` | Local & Remote | Inspect currently authorized WeChat chats, capabilities, and archive sync freshness. |
+| `liaoji_search` | Local & Remote | Search authorized messages (including voice transcripts), conversations, contacts, or filenames. |
+| `liaoji_get_context` | Local & Remote | Read a bounded chronological window before and after an anchor message ID or timestamp. |
+| `liaoji_get_messages` | Local & Remote | Paginate messages within a specific authorized conversation. |
+| `liaoji_read_file` | Local & Remote | Read authorized attachment text content or file metadata. |
+| `liaoji_get_downloads` | Local & Remote | Retrieve download index metadata for authorized chat attachments. |
+| `liaoji_sync_conversation` | Local Only | Trigger incremental sync for one authorized conversation on the local desktop app. |
+
+### Client Configuration Examples
+
+**Cursor (`~/.cursor/mcp.json`) — Local Desktop MCP (Bearer Token):**
+
+```json
+{
+  "mcpServers": {
+    "liaoji_local": {
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_GRANT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+**Cursor (`~/.cursor/mcp.json`) — Self-Hosted Remote MCP (OAuth):**
+
+```json
+{
+  "mcpServers": {
+    "liaoji_remote": {
+      "url": "https://archive.example.com/mcp",
+      "auth": {
+        "CLIENT_ID": "cursor"
+      }
+    }
+  }
+}
+```
+
+**Claude Code CLI:**
+
+```sh
+# Local Desktop MCP
+claude mcp add --transport http --scope user liaoji_local "http://127.0.0.1:8000/mcp" --header "Authorization: Bearer YOUR_GRANT_TOKEN"
+
+# Self-Hosted Remote MCP (OAuth)
+claude mcp add --transport http --scope user --client-id claude-code --callback-port 43120 liaoji_remote "https://archive.example.com/mcp"
+```
 
 ## 快速开始
 
