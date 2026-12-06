@@ -78,7 +78,10 @@ class NumpyScopeScorer:
                 self._cached = cached
         vec = np.frombuffer(query, dtype=np.int8)
         dot = np.einsum("ij,j->i", cached.matrix, vec, dtype=np.int32)
-        scores = dot / (cached.lengths * math.sqrt(int(np.einsum("i,i->", vec, vec, dtype=np.int32))))
+        q_norm = math.sqrt(int(np.einsum("i,i->", vec, vec, dtype=np.int32)))
+        denom = cached.lengths * q_norm
+        scores = np.zeros(dot.shape, dtype=np.float64)
+        np.divide(dot, denom, out=scores, where=denom > 0.0)
         np.clip(scores, -1.0, 1.0, out=scores)
         winners = np.argsort(-scores, kind="stable")[:limit]
         ranked = [(cached.row_ids[int(i)], float(scores[i])) for i in winners if scores[i] >= min_score]

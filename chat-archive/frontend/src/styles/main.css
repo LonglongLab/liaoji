@@ -133,17 +133,21 @@ a:hover {
 .skip-link {
   position: fixed;
   z-index: 100;
-  top: 0;
-  left: 16px;
-  padding: 10px 16px;
-  border-radius: 0 0 var(--radius-btn) var(--radius-btn);
-  translate: 0 -120%;
-  background: var(--ink);
-  color: var(--on-ink);
+  top: 8px;
+  left: 14px;
+  padding: 7px 14px;
+  border: 1px solid var(--accent-solid);
+  border-radius: var(--radius-pill);
+  translate: 0 -160%;
+  background: var(--surface-pop);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink-strong);
+  font-size: 13px;
+  font-weight: 600;
   text-decoration: none;
 }
 
-.skip-link:focus {
+.skip-link:focus-visible {
   translate: 0 0;
 }
 
@@ -3841,6 +3845,39 @@ a:hover {
 .msg-bubble.has-sticker .attachment-row {
   padding: 0;
   border-bottom: 0;
+}
+
+/* 纯图片/视频消息本体直接呈圆角画面，不再套一层己方/对方文字气泡的底色、空白边距与尖角（PSU-2.302）。 */
+.msg-bubble.has-media-only,
+.msg-row.is-self .msg-bubble.has-media-only {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.msg-bubble.has-media-only.has-tail::before {
+  display: none;
+}
+
+.msg-bubble.has-media-only .attachment-list {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.msg-bubble.has-media-only .attachment-row {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.msg-row.is-self .msg-bubble.has-media-only .attachment-row.is-inline-media {
+  align-items: flex-end;
+}
+
+.msg-bubble.has-media-only .attachment-media-button {
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-bubble);
+  box-shadow: var(--bubble-other-shadow);
 }
 
 .transfer-card {
@@ -12281,94 +12318,281 @@ html.is-swipe-back-locked body {
   font-size: 12px;
 }
 
-/* 后台长任务的常驻横幅。原来是 `ImportProgressBanner.vue` 里的 scoped 块，
-   PSU-2.107 加了同步横幅之后搬到这里——scoped 样式带着组件自己的 data 属性，
-   第二个组件套同一套类名会一条规则都吃不到（真机截图里那条挤成一行的横幅就是它）。
-   类名保留 `import-banner`：改名要动一批用例，而这只是个名字。 */
-.import-banner {
-  display: flex;
-  flex: none;
+/* 后台导入与同步的顶栏状态胶囊与悬浮详情卡（PSU-2.302）。
+   桌面端嵌在顶栏 .topbar-end 内，全程 0 px 布局位移、不打断一体化壳层；
+   窄屏端自动切为底栏上方右对齐悬浮胶囊组，浮层向上展开。 */
+.topbar-task-slot {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink-strong);
-  font-size: 13px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.import-banner.is-active {
-  background: var(--surface);
-  color: var(--ink-strong);
+.task-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
-.import-banner.is-paused {
-  border-bottom-color: var(--amber-border);
+.task-pill-trigger,
+.task-pill-static {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--safe-border);
+  border-radius: 999px;
+  background: var(--safe-bg);
+  color: var(--safe-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.task-pill-trigger {
+  overflow: hidden;
+  cursor: pointer;
+  transition: filter 120ms ease, border-color 120ms ease;
+}
+
+.task-pill-trigger:hover {
+  filter: brightness(0.97);
+}
+
+.task-pill-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.task-pill-trigger.is-paused {
+  border-color: var(--amber-border);
   background: var(--amber-bg);
   color: var(--amber-text);
 }
 
-.import-banner.is-failed {
-  border-bottom-color: var(--danger-border);
+.task-pill-trigger.is-failed {
+  border-color: var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger);
 }
 
-.import-banner.is-completed {
-  border-bottom-color: var(--safe-border);
-  background: var(--safe-bg);
-  color: var(--safe-strong);
+.task-pill-static.is-completed {
+  gap: 8px;
+  padding-right: 10px;
 }
 
-.import-banner.is-collapsed {
-  position: fixed;
-  z-index: 30;
-  right: 16px;
-  bottom: 72px;
-  display: inline-flex;
-  min-height: 44px;
-  padding: 8px 14px;
+.task-pill-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.task-pill-chevron {
+  flex: none;
+  opacity: 0.78;
+  transition: transform 140ms ease;
+}
+
+.task-pill-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.task-pill-dismiss {
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.task-pill-track {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: var(--track);
+  pointer-events: none;
+}
+
+.task-pill-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-solid);
+  transition: width 240ms ease;
+}
+
+.task-pill-fill.is-indeterminate,
+.task-popover-fill.is-indeterminate {
+  width: 38%;
+  animation: task-progress-indeterminate 1.4s ease-in-out infinite;
+}
+
+.task-pill-popover {
+  position: absolute;
+  z-index: 80;
+  top: calc(100% + 8px);
+  right: 0;
+  display: flex;
+  width: min(320px, calc(100vw - 24px));
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
   border: 1px solid var(--rule);
-  border-radius: 999px;
+  border-radius: var(--radius-card);
   background: var(--surface-pop);
-  color: var(--ink-strong);
   box-shadow: var(--shadow-pop);
-  cursor: pointer;
+  color: var(--ink-strong);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
 }
 
-/* 导入与同步可以同时在跑（PSU-2.106 特意没做跨种类互斥），而两个小徽标本来钉在
-   同一个坐标上——后一个正好把前一个盖住。相邻兄弟里的第二个抬一层（PSU-2.109）：
-   只在真的重叠时才动，单独折叠的那一个仍然贴着原来的位置。 */
-.import-banner.is-collapsed ~ .import-banner.is-collapsed {
-  bottom: 112px;
+.task-pill-popover.is-paused {
+  border-color: var(--amber-border);
 }
 
-.import-banner-copy {
+.task-pill-popover.is-failed {
+  border-color: var(--danger-border);
+}
+
+.task-popover-head {
   display: flex;
-  flex: 1;
-  gap: 12px;
   align-items: baseline;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.import-banner-actions {
+.task-popover-head strong {
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+
+.task-pill-popover.is-paused .task-popover-head strong {
+  color: var(--amber-text);
+}
+
+.task-pill-popover.is-failed .task-popover-head strong {
+  color: var(--danger);
+}
+
+.task-popover-percent {
+  flex: none;
+  color: var(--safe-strong);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-popover-track {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.task-popover-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  transition: width 240ms ease;
+}
+
+.task-popover-meta {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-popover-account {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.task-popover-note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.task-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  flex-shrink: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule-soft);
+}
+
+.task-popover-actions .text-action {
+  min-height: 32px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 47.99rem) {
+  .topbar-task-slot {
+    position: fixed;
+    z-index: 35;
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(66px + env(safe-area-inset-bottom));
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .topbar-task-slot > * {
+    pointer-events: auto;
+  }
+
+  .task-pill-trigger,
+  .task-pill-static {
+    min-height: 36px;
+    box-shadow: var(--shadow-pop);
+  }
+
+  .task-pill-popover {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
 }
 
 .import-banner-spinner {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-  border-radius: 50%;
   border: 2px solid currentcolor;
   border-top-color: transparent;
+  border-radius: 50%;
   animation: import-banner-spin 0.9s linear infinite;
 }
 
 @keyframes import-banner-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes task-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .import-banner-spinner,
+  .task-pill-fill.is-indeterminate,
+  .task-popover-fill.is-indeterminate {
+    animation: none;
   }
 }
 

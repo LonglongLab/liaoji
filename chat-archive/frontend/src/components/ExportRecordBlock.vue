@@ -51,13 +51,24 @@ const title = (): string => mergedForwardTitle(props.card);
           :expanded="expanded"
           :depth="depth + 1"
         />
-        <p
+        <div
           v-else
-          data-feedback-mask="message-body"
-          class="export-record-line"
+          class="export-record-entry"
         >
-          {{ mergedForwardItemSummary(item) }}
-        </p>
+          <p
+            data-feedback-mask="message-body"
+            class="export-record-line"
+          >
+            {{ mergedForwardItemSummary(item) }}
+          </p>
+          <p
+            v-if="item.reply?.subtitle"
+            data-feedback-mask="message-body"
+            class="export-record-reply"
+          >
+            引用：{{ item.reply.subtitle }}
+          </p>
+        </div>
       </template>
       <p
         v-if="card.items.length < card.item_total"

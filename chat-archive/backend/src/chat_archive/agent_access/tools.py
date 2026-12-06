@@ -8,7 +8,7 @@ import json
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
@@ -19,9 +19,14 @@ from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from chat_archive.agent_access.policy import Grant, Identifier
+from chat_archive.agent_access.policy import (
+    MAX_SELECTION_MESSAGES,
+    Grant,
+    Identifier,
+    SelectionHandoff,
+)
 from chat_archive.domain.app_card import AppCard
-from chat_archive.search import normalize_search_text
+from chat_archive.search import normalize_search_text, parse_search_terms
 
 Source = Literal["local", "remote"]
 SearchKind = Literal["message", "conversation", "person", "file"]
@@ -223,6 +228,21 @@ class SyncConversation(Arguments):
     )
 
 
+class GetSelection(Arguments):
+    selection_id: str = Field(
+        min_length=5,
+        max_length=64,
+        pattern=r"^sel_[A-Za-z0-9]+$",
+        description="Short-lived selection handoff ID (e.g. sel_k9m2p4x7q8ab) generated from selected messages.",
+    )
+    cursor: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4096,
+        description="Opaque pagination cursor returned by a previous liaoji_get_selection call.",
+    )
+
+
 @dataclass(frozen=True)
 class File:
     ref: FileRef
@@ -318,6 +338,42 @@ class SemanticSearchReader(Protocol):
     def supports_semantic_search(self) -> bool: ...
 
 
+@dataclass(frozen=True)
+class SelectionSummary:
+    message_count: int
+    media_count: int
+    start_at: int | None
+    end_at: int | None
+
+
+class SelectionNotFoundError(LookupError):
+    """Raised when the target account, conversation, or any selected message is missing."""
+
+
+@runtime_checkable
+class SelectionValidationReader(Protocol):
+    def validate_selection(
+        self,
+        archive_id: str,
+        account_id: str,
+        conversation_id: str,
+        message_ids: Sequence[str],
+    ) -> SelectionSummary: ...
+
+
+@runtime_checkable
+class SelectionStore(Protocol):
+    def get_selection(
+        self,
+        selection_id: str,
+        *,
+        archive_id: str,
+        account_id: str,
+        is_conversation_allowed: Callable[[str], bool],
+        now: int | None = None,
+    ) -> SelectionHandoff | None: ...
+
+
 def _is_composing_unit(ch: str) -> bool:
     if unicodedata.combining(ch) != 0:
         return True
@@ -378,7 +434,20 @@ def transcript_search_excerpt(
     cleaned = " ".join(text.split())
     if len(cleaned) <= limit:
         return cleaned, False
-    span = _find_normalized_span(cleaned, query)
+    terms = parse_search_terms(query)
+    span: tuple[int, int] | None = None
+    if len(terms) > 1:
+        span = _find_normalized_span(cleaned, " ".join(terms))
+    if span is None and terms:
+        candidates = [
+            found
+            for term in terms
+            if (found := _find_normalized_span(cleaned, term)) is not None
+        ]
+        if candidates:
+            span = min(candidates, key=lambda item: (item[0], -(item[1] - item[0])))
+    elif span is None:
+        span = _find_normalized_span(cleaned, query)
     if span is not None:
         match_start, match_end = span
         match_len = max(1, match_end - match_start)
@@ -764,7 +833,17 @@ TOOLS = {
         Downloads,
         title="获取附件原件下载链接 (Get Attachment Downloads)",
     ),
+    "liaoji_get_selection": Tool(
+        "Read user-selected WeChat (微信) messages referenced by a short-lived selection_id "
+        "(sel_*) from Liaoji (聊记), verifying real-time grant scope and returning up to 20 "
+        "messages per page with full text, voice transcripts, replies, forwarded cards, and "
+        "attachment references. If has_more is true, call again with selection_id and next_cursor.",
+        GetSelection,
+        title="读取用户多选消息 (Get Selected Messages)",
+    ),
 }
+
+SELECTION_PAGE_SIZE = 20
 
 SYNC_CONVERSATION_TOOL_NAME = "liaoji_sync_conversation"
 SYNC_CONVERSATION_TOOL = Tool(
@@ -850,11 +929,14 @@ def _make_review_ticket_cache(cipher: Fernet) -> Callable[[str, int, tuple[str, 
 
 class QueryTools:
     def __init__(
-        self, reader: ArchiveReader,
+        self,
+        reader: ArchiveReader,
         additions: Callable[[Grant, tuple[str, ...]], tuple[str, ...]],
+        selections: SelectionStore | None = None,
     ) -> None:
         self.reader = reader
         self.additions = additions
+        self.selections = selections
         self._cipher = Fernet(Fernet.generate_key())
         self._cached_review_ticket = _make_review_ticket_cache(self._cipher)
 
@@ -1295,4 +1377,73 @@ class QueryTools:
             return self.reader.sync_conversation(
                 grant, args.conversation_id, is_authorized=is_authorized,
             ), None
+        if isinstance(args, GetSelection):
+            return self._get_selection(args, connection_id, grant), None
         raise ToolError("unknown_tool")
+
+    def _get_selection(self, args: GetSelection, connection_id: str, grant: Grant) -> Document:
+        if self.selections is None:
+            raise ToolError("unavailable")
+        offset = 0
+        if args.cursor is not None:
+            raw = self._unseal(args.cursor, "selection", connection_id, grant)
+            if not isinstance(raw, dict):
+                raise ToolError("invalid_or_stale_reference")
+            raw_dict = cast(dict[str, object], raw)
+            cursor_selection_id = raw_dict.get("selection_id")
+            cursor_offset = raw_dict.get("offset")
+            if (
+                cursor_selection_id != args.selection_id
+                or isinstance(cursor_offset, bool)
+                or not isinstance(cursor_offset, int)
+                or cursor_offset < 0
+                or cursor_offset >= MAX_SELECTION_MESSAGES
+            ):
+                raise ToolError("invalid_or_stale_reference")
+            offset = cursor_offset
+        handoff = self.selections.get_selection(
+            args.selection_id,
+            archive_id=grant.archive_id,
+            account_id=grant.account_id,
+            is_conversation_allowed=lambda cid: _permitted(grant, cid),
+        )
+        if (
+            handoff is None
+            or handoff.archive_id != grant.archive_id
+            or handoff.account_id != grant.account_id
+            or not _permitted(grant, handoff.conversation_id)
+            or offset >= len(handoff.message_ids)
+        ):
+            raise ToolError("invalid_or_stale_reference")
+        page_ids = handoff.message_ids[offset : offset + SELECTION_PAGE_SIZE]
+        items: list[Document] = []
+        unavailable_ids: list[str] = []
+        for msg_id in page_ids:
+            ref = MessageRef(conversation_id=handoff.conversation_id, message_id=msg_id)
+            message = self.reader.message(grant, ref)
+            if message is None:
+                unavailable_ids.append(msg_id)
+            else:
+                items.append(self._message_page(message, connection_id, grant))
+        next_offset = offset + len(page_ids)
+        has_more = next_offset < len(handoff.message_ids)
+        next_cursor = (
+            self._seal(
+                "selection",
+                connection_id,
+                grant,
+                {"selection_id": args.selection_id, "offset": next_offset},
+            )
+            if has_more
+            else None
+        )
+        return {
+            "selection_id": handoff.selection_id,
+            "conversation_id": handoff.conversation_id,
+            "total_count": len(handoff.message_ids),
+            "returned_count": len(items),
+            "items": items,
+            "unavailable_ids": unavailable_ids,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }

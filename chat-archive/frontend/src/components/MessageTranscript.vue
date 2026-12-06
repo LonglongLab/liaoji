@@ -4,7 +4,26 @@ import { pruneMessageMeasurements } from "@/lib/messageWindow";
 import Menu from "primevue/menu";
 import Popover from "primevue/popover";
 import type { MenuItem, MenuItemCommandEvent } from "primevue/menuitem";
-import { ChevronDown, Download, Images, Info, ListChecks, MessageCircle, RefreshCw, Search } from "@lucide/vue";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileText,
+  Images,
+  Info,
+  ListChecks,
+  MessageCircle,
+  Plug,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+} from "@lucide/vue";
 import { freezeShareMessages } from "@/lib/archiveFreshness";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import {
@@ -19,18 +38,34 @@ import {
   type ComponentPublicInstance,
   type Component,
 } from "vue";
+import { routerKey } from "vue-router";
 
-import { ArchiveApiError, type AttachmentSummary } from "@/api/archiveApi";
+import {
+  ArchiveApiError,
+  type AgentAccessStatus,
+  type AttachmentSummary,
+} from "@/api/archiveApi";
 import { archiveApiKey } from "@/api/injection";
 import ExportDocument from "@/components/ExportDocument.vue";
 import ExportFormatSheet from "@/components/ExportFormatSheet.vue";
 import FilePreviewViewer from "@/components/FilePreviewViewer.vue";
 import MediaViewer from "@/components/MediaViewer.vue";
 import MessageTypeRenderer from "@/components/MessageTypeRenderer.vue";
+import ServerManagementFields from "@/components/ServerManagementFields.vue";
+import type { ServerManagementHandle } from "@/components/serverManagement";
 import TranscriptTouchActions from "@/components/TranscriptTouchActions.vue";
 import ShareSheet from "@/components/ShareSheet.vue";
 import TranscriptSelectionDock from "@/components/TranscriptSelectionDock.vue";
 import TranscriptTaskSheet from "@/components/TranscriptTaskSheet.vue";
+import ButtonProgress from "@/components/ui/ButtonProgress.vue";
+import {
+  formatAgentSelectionPrompt,
+  hasSeenAiMcpGuide,
+  isConversationAuthorized,
+  markAiMcpGuideSeen,
+  MAX_AI_SELECTION_MESSAGES,
+  planGrantForConversation,
+} from "@/lib/aiHandoff";
 import {
   describeMissing,
   fetchBundle,
@@ -42,6 +77,7 @@ import {
 import { rewriteForBundle } from "@/lib/exportDocument/bundleDom";
 import { exportFileBaseName } from "@/lib/exportDocument/document";
 import type { ExportFormat } from "@/lib/exportDocument/format";
+import { exportMarkdownArchive } from "@/lib/exportDocument/markdown";
 import {
   expectedInlineMedia,
   preloadAttachments,
@@ -102,6 +138,7 @@ import {
 } from "@/lib/messageTranscriptScroll";
 
 const props = withDefaults(defineProps<{
+  accountId?: string | null;
   conversation: RenderConversation | null;
   rows: TranscriptRow[];
   messagesById: ReadonlyMap<string, RenderMessage>;
@@ -177,6 +214,7 @@ const props = withDefaults(defineProps<{
   infoAvailable: true,
   exportAvailable: true,
   showSenderNames: null,
+  accountId: null,
   windowHasNewer: false,
   windowFetchingNewer: false,
   anchorRange: null,
@@ -1131,9 +1169,16 @@ watch(selectionScope, () => {
   rowMenu.value = null;
   sheetOpen.value = false;
   shareSheetOpen.value = false;
+  aiRequestSeq += 1;
+  aiBusy.value = false;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
   selection.exit();
 });
 onBeforeUnmount(() => {
+  aiRequestSeq += 1;
   cancelRowPress();
   selection.exit();
 });
@@ -1334,6 +1379,7 @@ const onRowClickCapture = (event: MouseEvent, messageId: string): void => {
   if (!selection.active) return;
   event.stopPropagation();
   event.preventDefault();
+  if (exportBusy.value || shareBusy.value || aiBusy.value) return;
   if (!selectableIds.value.has(messageId)) return;
   // Shift+点击：从上一次点的那条连选到这一条（交互第二版）。
   if (event.shiftKey) selection.extendTo(messageId, loadedOrder.value, selectableIds.value);
@@ -1403,7 +1449,17 @@ const onKeydown = (event: KeyboardEvent): void => {
     closeRowMenu(true);
     return;
   }
-  if (!selection.active || sheetOpen.value || shareSheetOpen.value) return;
+  if (
+    !selection.active ||
+    sheetOpen.value ||
+    shareSheetOpen.value ||
+    aiSheetOpen.value ||
+    exportBusy.value ||
+    shareBusy.value ||
+    aiBusy.value
+  ) {
+    return;
+  }
   const target = event.target;
   if (
     target instanceof HTMLElement &&
@@ -1450,7 +1506,7 @@ const includeVideos = ref(true);
 const exportProgress = ref<string | null>(null);
 /** 压缩包的清单：面板靠它把个数与大小说在前面，导出也照它取字节。 */
 const bundlePlan = computed<BundlePlan | null>(() =>
-  exportFormat.value === "bundle"
+  exportFormat.value === "bundle" || exportFormat.value === "markdown"
     ? planBundle(pickedMessages.value, {
         includeVideos: includeVideos.value,
         useOriginals: useOriginals.value,
@@ -1485,6 +1541,7 @@ interface TranscriptNotice {
   tone: "info" | "warn";
 }
 const warnNotice = (text: string): TranscriptNotice => ({ text, tone: "warn" });
+const infoNotice = (text: string): TranscriptNotice => ({ text, tone: "info" });
 const exportNotice = ref<TranscriptNotice | null>(null);
 /**
  * 导出结果那句话浮在转录区下沿，8 秒自己走、悬停暂停、✕ 立刻关（交互第二版，
@@ -1508,7 +1565,40 @@ const exportLoader = (attachmentId: string): Promise<Blob> => {
 // ——— 在线分享（PSU-2.182）———
 // API 可选注入：转录组件在很多用例里单独挂载，没有 API 就没有「分享」这件事。
 const shareApi = inject(archiveApiKey, null);
+const router = inject(routerKey, null);
 const capabilities = useCapabilityStore();
+const agentAccessState = computed(() =>
+  capabilityState(capabilities.deployment, capabilities.states, "agent-access"),
+);
+const agentAccessAvailable = computed(() => agentAccessState.value === "available");
+const selectionHasMedia = computed(() =>
+  pickedMessages.value.some((message) => message.attachments.length > 0),
+);
+const aiSheetOpen = ref(false);
+const aiSheetMode = ref<"unauthorized" | "disabled" | "first-copied">("disabled");
+const aiGuideDontShowAgain = ref(false);
+const aiBusy = ref(false);
+const aiError = ref<string | null>(null);
+const aiStatus = ref<AgentAccessStatus | null>(null);
+const aiNeedsReauth = ref(false);
+const aiReauthFields = ref<ServerManagementHandle | null>(null);
+let pendingAiOperationId: string | null = null;
+let aiRequestSeq = 0;
+const aiGrantPlan = computed(() => {
+  const accountId = props.accountId;
+  const conv = props.conversation;
+  if (accountId === null || accountId === "" || conv === null) return null;
+  return planGrantForConversation(aiStatus.value?.grants ?? [], accountId, conv.id);
+});
+const aiChatTargetLabel = computed(() =>
+  props.conversation?.is_group === true ? "本群" : "该会话",
+);
+const aiBlockedMessage = computed<string | null>(() => {
+  if (aiGrantPlan.value?.kind !== "blocked") return null;
+  return aiGrantPlan.value.reason === "limit_reached"
+    ? "已达 500 个聊天授权上限，请先去设置调整。"
+    : "已有授权存在冲突或待同步，请先去设置处理。";
+});
 const shareState = computed(() =>
   capabilityState(capabilities.deployment, capabilities.states, "share"),
 );
@@ -1550,8 +1640,12 @@ const sharePlan = computed(() =>
 );
 
 const openShareSheet = (): void => {
-  if (exportBusy.value || shareBusy.value) return;
+  if (exportBusy.value || shareBusy.value || aiBusy.value) return;
   sheetOpen.value = false;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
   shareError.value = null;
   shareResult.value = null;
   shareSnapshot.value = freezeShareMessages(pickedMessages.value);
@@ -1568,15 +1662,320 @@ const closeShareSheet = (): void => {
   shareResult.value = null;
 };
 
+const closeAiSheet = (): void => {
+  if (aiBusy.value) return;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
+  aiReauthFields.value?.clear();
+};
+
 const openExportSheet = (): void => {
-  if (exportBusy.value || shareBusy.value) return;
+  if (exportBusy.value || shareBusy.value || aiBusy.value) return;
   shareSheetOpen.value = false;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
   sheetOpen.value = true;
 };
 const closeTaskSheet = (): void => {
-  if (exportBusy.value || shareBusy.value) return;
+  if (exportBusy.value || shareBusy.value || aiBusy.value) return;
   if (shareSheetOpen.value) closeShareSheet();
+  else if (aiSheetOpen.value) closeAiSheet();
   else sheetOpen.value = false;
+};
+
+const isAiRequestCurrent = (
+  seq: number,
+  accountId: string,
+  convId: string,
+): boolean =>
+  seq === aiRequestSeq &&
+  props.accountId === accountId &&
+  props.conversation?.id === convId &&
+  selection.active;
+
+type AiHandoffCopyOutcome = "guide" | "copied" | "disabled" | "failed";
+
+const createAndCopyAiHandoff = async (
+  accountId: string,
+  conv: RenderConversation,
+  selectedSnapshot: readonly RenderMessage[],
+  seq: number,
+): Promise<AiHandoffCopyOutcome> => {
+  if (!isAiRequestCurrent(seq, accountId, conv.id)) return "failed";
+  if (shareApi?.createAgentSelectionHandoff === undefined) {
+    openAiSheet("disabled");
+    return "disabled";
+  }
+  const handoff = await shareApi.createAgentSelectionHandoff({
+    account_id: accountId,
+    conversation_id: conv.id,
+    message_ids: selectedSnapshot.map((message) => message.id),
+  });
+  if (!isAiRequestCurrent(seq, accountId, conv.id)) return "failed";
+  const prompt = formatAgentSelectionPrompt({
+    handoff,
+    displayName: conv.display_name,
+    messages: selectedSnapshot,
+  });
+  const copied = await copyText(prompt);
+  if (!isAiRequestCurrent(seq, accountId, conv.id)) return "failed";
+  if (!copied) {
+    exportNotice.value = warnNotice("这个环境不让复制到剪贴板。");
+    return "failed";
+  }
+  if (!hasSeenAiMcpGuide()) {
+    exportNotice.value = null;
+    openAiSheet("first-copied");
+    return "guide";
+  }
+  exportNotice.value = infoNotice("已复制引用，可直接粘贴给 AI");
+  return "copied";
+};
+
+const openAiSheet = (mode: "unauthorized" | "disabled" | "first-copied"): void => {
+  sheetOpen.value = false;
+  shareSheetOpen.value = false;
+  aiSheetMode.value = mode;
+  if (mode === "first-copied") aiGuideDontShowAgain.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
+  aiSheetOpen.value = true;
+};
+
+const acknowledgeAiMcpGuide = (): void => {
+  if (aiBusy.value) return;
+  if (aiGuideDontShowAgain.value) {
+    markAiMcpGuideSeen();
+  }
+  closeAiSheet();
+  exportNotice.value = infoNotice("已复制引用，可直接粘贴给 AI");
+};
+
+const isAgentAccessUnavailableError = (error: unknown): boolean =>
+  error instanceof ArchiveApiError &&
+  (error.code === "NOT_FOUND" ||
+    error.code === "AGENT_ACCESS_NOT_CONFIGURED" ||
+    error.code === "FEATURE_UNSUPPORTED");
+
+const runCopyForAi = async (): Promise<void> => {
+  const selectedSnapshot = [...pickedMessages.value];
+  if (aiBusy.value || exportBusy.value || shareBusy.value || selectedSnapshot.length === 0) {
+    return;
+  }
+  if (selectedSnapshot.length > MAX_AI_SELECTION_MESSAGES) {
+    exportNotice.value = warnNotice("一次最多引用 500 条消息");
+    return;
+  }
+  const conv = props.conversation;
+  if (conv === null) return;
+  if (!agentAccessAvailable.value || shareApi === null) {
+    aiError.value = null;
+    openAiSheet("disabled");
+    return;
+  }
+  const accountId = props.accountId;
+  if (accountId === null || accountId === "") {
+    exportNotice.value = warnNotice("尚未选择账号，暂时无法使用 AI 引用。");
+    return;
+  }
+  const seq = ++aiRequestSeq;
+  aiBusy.value = true;
+  exportNotice.value = null;
+  aiError.value = null;
+  try {
+    const status = await shareApi.getAgentAccess();
+    if (!isAiRequestCurrent(seq, accountId, conv.id)) return;
+    aiStatus.value = status;
+    if (!status.enabled) {
+      openAiSheet("disabled");
+      return;
+    }
+    if (isConversationAuthorized(status.grants, accountId, conv.id)) {
+      await createAndCopyAiHandoff(accountId, conv, selectedSnapshot, seq);
+      return;
+    }
+    openAiSheet("unauthorized");
+  } catch (error: unknown) {
+    if (!isAiRequestCurrent(seq, accountId, conv.id)) return;
+    if (isAgentAccessUnavailableError(error)) {
+      openAiSheet("disabled");
+      return;
+    }
+    exportNotice.value = warnNotice(
+      error instanceof ArchiveApiError ? error.message : "暂时无法读取 MCP 状态，请稍后再试。",
+    );
+  } finally {
+    if (seq === aiRequestSeq) aiBusy.value = false;
+  }
+};
+
+const submitGrantForConversation = async (
+  plan: Exclude<ReturnType<typeof planGrantForConversation>, { kind: "blocked" }>,
+  accountId: string,
+  conversationId: string,
+  operationId: string,
+): Promise<void> => {
+  if (shareApi === null) return;
+  if (plan.kind === "create") {
+    await shareApi.createAgentGrant(
+      accountId,
+      { mode: "selected", conversation_ids: [conversationId] },
+      operationId,
+    );
+    return;
+  }
+  await shareApi.updateAgentGrant(
+    plan.grant.id,
+    plan.grant.version,
+    operationId,
+    plan.scope,
+  );
+};
+
+const retryAfterGrantConflict = async (
+  accountId: string,
+  conv: RenderConversation,
+  selectedSnapshot: readonly RenderMessage[],
+  seq: number,
+): Promise<"closed" | "keep-open" | "none"> => {
+  if (shareApi === null) return "none";
+  try {
+    const refreshed = await shareApi.getAgentAccess();
+    if (!isAiRequestCurrent(seq, accountId, conv.id)) return "none";
+    aiStatus.value = refreshed;
+    if (!isConversationAuthorized(refreshed.grants, accountId, conv.id)) return "none";
+    const outcome = await createAndCopyAiHandoff(accountId, conv, selectedSnapshot, seq);
+    return outcome === "guide" || outcome === "disabled" ? "keep-open" : "closed";
+  } catch {
+    return "none";
+  }
+};
+
+const handleAuthorizeError = async (
+  error: unknown,
+  accountId: string,
+  conv: RenderConversation,
+  selectedSnapshot: readonly RenderMessage[],
+  seq: number,
+): Promise<"closed" | "keep-open" | "none"> => {
+  if (!isAiRequestCurrent(seq, accountId, conv.id)) return "none";
+  if (error instanceof ArchiveApiError && error.code === "REMOTE_REAUTH_FRESH_REQUIRED") {
+    aiNeedsReauth.value = true;
+    return "none";
+  }
+  if (error instanceof ArchiveApiError && error.code === "POLICY_CONFLICT") {
+    const recovered = await retryAfterGrantConflict(accountId, conv, selectedSnapshot, seq);
+    if (recovered !== "none") return recovered;
+  }
+  if (!isAiRequestCurrent(seq, accountId, conv.id)) return "none";
+  aiError.value =
+    error instanceof ArchiveApiError ? error.message : `授权${aiChatTargetLabel.value}失败，请稍后重试。`;
+  return "none";
+};
+
+const finishAiSheetSuccess = (): void => {
+  pendingAiOperationId = null;
+  aiNeedsReauth.value = false;
+  aiSheetOpen.value = false;
+};
+
+const ensureAiReauthReady = async (
+  seq: number,
+  accountId: string,
+  convId: string,
+): Promise<boolean> => {
+  if (!aiNeedsReauth.value) return true;
+  const verified = await aiReauthFields.value?.authorize();
+  if (!isAiRequestCurrent(seq, accountId, convId) || !aiSheetOpen.value) return false;
+  if (!verified) return false;
+  aiNeedsReauth.value = false;
+  aiReauthFields.value?.clear();
+  return true;
+};
+
+const executeAuthorizeGrantAndCopy = async (
+  plan: Exclude<ReturnType<typeof planGrantForConversation>, { kind: "blocked" }>,
+  accountId: string,
+  conv: RenderConversation,
+  selectedSnapshot: readonly RenderMessage[],
+  seq: number,
+): Promise<void> => {
+  if (!(await ensureAiReauthReady(seq, accountId, conv.id))) return;
+  const operationId = pendingAiOperationId ?? globalThis.crypto.randomUUID();
+  pendingAiOperationId = operationId;
+  await submitGrantForConversation(plan, accountId, conv.id, operationId);
+  if (!isAiRequestCurrent(seq, accountId, conv.id) || !aiSheetOpen.value) return;
+  const outcome = await createAndCopyAiHandoff(accountId, conv, selectedSnapshot, seq);
+  if (
+    isAiRequestCurrent(seq, accountId, conv.id) &&
+    outcome !== "guide" &&
+    outcome !== "disabled"
+  ) {
+    finishAiSheetSuccess();
+  }
+};
+
+const authorizeConversationAndCopyAi = async (): Promise<void> => {
+  const accountId = props.accountId;
+  const conv = props.conversation;
+  const selectedSnapshot = [...pickedMessages.value];
+  if (shareApi === null || !accountId || conv === null || selectedSnapshot.length === 0) return;
+  if (aiBusy.value || exportBusy.value || shareBusy.value) return;
+  const plan = planGrantForConversation(aiStatus.value?.grants ?? [], accountId, conv.id);
+  if (plan.kind === "blocked") return;
+  const seq = ++aiRequestSeq;
+  aiBusy.value = true;
+  aiError.value = null;
+  try {
+    await executeAuthorizeGrantAndCopy(plan, accountId, conv, selectedSnapshot, seq);
+  } catch (error: unknown) {
+    const recovered = await handleAuthorizeError(error, accountId, conv, selectedSnapshot, seq);
+    if (recovered === "closed" && isAiRequestCurrent(seq, accountId, conv.id)) {
+      finishAiSheetSuccess();
+    }
+  } finally {
+    if (seq === aiRequestSeq) aiBusy.value = false;
+  }
+};
+
+const switchAiToMarkdownExport = (): void => {
+  if (aiBusy.value || exportBusy.value || shareBusy.value) return;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
+  shareSheetOpen.value = false;
+  exportFormat.value = "markdown";
+  exportError.value = null;
+  sheetOpen.value = true;
+};
+
+const copyPlainTextFromAiGuide = async (): Promise<void> => {
+  if (aiBusy.value) return;
+  await copySelection();
+  if (exportNotice.value === null) {
+    exportNotice.value = infoNotice("已复制纯文本");
+  }
+  aiSheetOpen.value = false;
+};
+
+const goToAgentAccessSettings = async (): Promise<void> => {
+  if (aiBusy.value) return;
+  aiSheetOpen.value = false;
+  aiNeedsReauth.value = false;
+  aiError.value = null;
+  pendingAiOperationId = null;
+  await nextTick();
+  if (router === null) return;
+  await router.push({
+    name: capabilities.deployment === "remote" ? "remote-settings" : "settings",
+    hash: "#agent-access",
+  });
 };
 
 const runShareNow = async (): Promise<void> => {
@@ -1619,16 +2018,41 @@ const runShareNow = async (): Promise<void> => {
 
 const runExport = async (): Promise<void> => {
   const messages = pickedMessages.value;
-  if (messages.length === 0 || exportBusy.value || shareBusy.value) return;
+  if (messages.length === 0 || exportBusy.value || shareBusy.value || aiBusy.value) return;
   const format = exportFormat.value;
   const keepOriginals = useOriginals.value;
-  // 导出开始瞬间冻结主题快照，防止异步取附件或逐片光栅化期间跨标签/系统切主题导致高度偏移或样式分裂。
-  const snapshotTheme = currentDocumentTheme();
-  const snapshotScheme = getThemeDefinition(snapshotTheme).scheme;
   exportBusy.value = true;
   exportError.value = null;
   exportNotice.value = null;
   try {
+    if (format === "markdown") {
+      const result = await exportMarkdownArchive({
+        conversationName: props.conversation?.display_name ?? "",
+        messages,
+        messagesById: props.messagesById,
+        loaders: {
+          loadAttachment: props.loadAttachment,
+          loadThumbnail: props.loadThumbnail,
+          loadVoiceMp3: props.loadVoiceMp3,
+        },
+        includeVideos: includeVideos.value,
+        useOriginals: keepOriginals,
+        voiceExtension: props.loadVoiceMp3 === undefined ? "wav" : "mp3",
+        onProgress: (text) => {
+          exportProgress.value = text;
+        },
+      });
+      exportNotice.value =
+        result.missingSummary === null
+          ? null
+          : warnNotice(`已导出，但有 ${result.missingSummary}没能带上。`);
+      sheetOpen.value = false;
+      selection.exit();
+      return;
+    }
+    // 导出开始瞬间冻结主题快照，防止异步取附件或逐片光栅化期间跨标签/系统切主题导致高度偏移或样式分裂。
+    const snapshotTheme = currentDocumentTheme();
+    const snapshotScheme = getThemeDefinition(snapshotTheme).scheme;
     // 先解字节再挂：组件内部是异步取图的，没有「渲染完了」这个信号。
     exportCache.value = await preloadAttachments(messages, {
       loadAttachment: props.loadAttachment,
@@ -1785,7 +2209,7 @@ const exportAsImages = async (
   return sliced === null ? lacking : { text: `${sliced}${lacking.text}`, tone: "warn" };
 };
 
-const canMergeLiveUpdates = (): boolean => !selection.active && !sheetOpen.value && !shareSheetOpen.value
+const canMergeLiveUpdates = (): boolean => !selection.active && !sheetOpen.value && !shareSheetOpen.value && !aiSheetOpen.value
   && !mediaViewerOpen.value && props.activeFileId === null && props.activeZoom === null
   && props.windowItems === null && followingLatest;
 type ConversationAction = { id: string; label: string; description: string; icon: Component; group: string; disabled: boolean; run: (event: Event) => void };
@@ -2198,7 +2622,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       <!-- 与提示同一个取法：零高度的一层钉在滚动区底边，多选底栏出来时按钮浮在底栏上方，
            不会压在「复制」上。 -->
       <div
-        v-if="windowItems === null && (showScrollToBottom || hasNewer || latestLoading || latestError !== null) && !sheetOpen && !shareSheetOpen"
+        v-if="windowItems === null && (showScrollToBottom || hasNewer || latestLoading || latestError !== null) && !sheetOpen && !shareSheetOpen && !aiSheetOpen"
         class="scroll-to-bottom-layer"
       >
         <button
@@ -2219,9 +2643,17 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       </div>
     </template>
     <TranscriptTaskSheet
-      v-if="selection.active && (sheetOpen || shareSheetOpen)"
-      :label="shareSheetOpen ? '分享选中的消息' : '选择导出格式'"
-      :busy="exportBusy || shareBusy"
+      v-if="selection.active && (sheetOpen || shareSheetOpen || aiSheetOpen)"
+      :label="
+        shareSheetOpen
+          ? '分享选中的消息'
+          : aiSheetOpen
+            ? aiSheetMode === 'first-copied'
+              ? '已复制 AI 引用'
+              : '复制给 AI'
+            : '选择导出格式'
+      "
+      :busy="exportBusy || shareBusy || aiBusy"
       :fallback-focus="transcriptRoot"
       @close="closeTaskSheet"
     >
@@ -2246,7 +2678,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
           @close="close"
         />
         <ShareSheet
-          v-if="shareSheetOpen"
+          v-else-if="shareSheetOpen"
           :count="shareMessages.length"
           :freshness-note="shareSourceNote"
           :conversation-name="conversation?.display_name ?? ''"
@@ -2267,6 +2699,407 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
           @confirm="runShareNow"
           @close="close"
         />
+        <section
+          v-else-if="aiSheetOpen"
+          class="ai-sheet"
+          role="region"
+          :aria-label="aiSheetMode === 'first-copied' ? '已复制 AI 引用' : '复制给 AI'"
+          :aria-busy="aiBusy"
+        >
+          <header class="ai-sheet-head">
+            <span
+              class="ai-sheet-badge"
+              :class="{ 'is-safe': aiSheetMode === 'first-copied' }"
+              aria-hidden="true"
+            >
+              <Check
+                v-if="aiSheetMode === 'first-copied'"
+                :size="15"
+                :stroke-width="2.4"
+              />
+              <ShieldCheck
+                v-else-if="aiSheetMode === 'unauthorized'"
+                :size="15"
+              />
+              <Plug
+                v-else
+                :size="15"
+              />
+            </span>
+            <div class="ai-sheet-title">
+              <strong>{{ aiSheetMode === "first-copied" ? "已复制 AI 引用" : "复制给 AI" }}</strong>
+              <span
+                class="ai-sheet-conv"
+                data-feedback-mask="conversation-name"
+              >{{ conversation?.display_name ?? "" }}</span>
+            </div>
+            <button
+              type="button"
+              class="ai-sheet-close"
+              aria-label="关闭面板"
+              :disabled="aiBusy"
+              @click="close"
+            >
+              ✕
+            </button>
+          </header>
+          <template v-if="aiSheetMode === 'first-copied'">
+            <div
+              class="ai-guide-stage"
+              data-testid="ai-first-guide-visual"
+            >
+              <div class="ai-guide-window">
+                <div class="ai-guide-chrome">
+                  <span class="ai-guide-chrome-left">
+                    <span
+                      class="ai-guide-dots"
+                      aria-hidden="true"
+                    >
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span class="ai-guide-app">Codex · Claude · Cursor</span>
+                  </span>
+                  <span class="ai-guide-mcp-badge">
+                    <span
+                      class="ai-guide-dot"
+                      aria-hidden="true"
+                    />
+                    <Plug
+                      :size="12"
+                      aria-hidden="true"
+                    />
+                    <span>需绑定聊记 MCP</span>
+                  </span>
+                </div>
+                <div class="ai-guide-canvas">
+                  <div class="ai-guide-composer">
+                    <div class="ai-guide-composer-body">
+                      <span class="ai-guide-step-tag">
+                        <ClipboardPaste
+                          :size="12"
+                          aria-hidden="true"
+                        />
+                        <span>粘贴引用并补充要求</span>
+                      </span>
+                      <div class="ai-guide-pasted">
+                        <div class="ai-guide-ref-line">
+                          <span>已选消息引用</span>
+                          <code class="ai-guide-id-chip">selection_id</code>
+                        </div>
+                        <div class="ai-guide-prompt-line">
+                          <span>按我的要求处理：</span>
+                          <strong class="ai-guide-typed">帮我总结讨论结论</strong>
+                          <span
+                            class="ai-guide-caret"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      class="ai-guide-send-icon"
+                      aria-hidden="true"
+                    >
+                      <ArrowUp :size="14" />
+                    </span>
+                  </div>
+                  <div
+                    class="ai-guide-connector"
+                    aria-hidden="true"
+                  >
+                    <ArrowDown :size="13" />
+                  </div>
+                  <div class="ai-guide-mcp-result">
+                    <Sparkles
+                      :size="13"
+                      aria-hidden="true"
+                    />
+                    <span>AI 通过聊记 MCP 自动读取选中消息</span>
+                    <Check
+                      :size="13"
+                      :stroke-width="2.4"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ai-guide-cards">
+              <button
+                data-feedback-action="前往设置开启 MCP"
+                type="button"
+                class="ai-option-card"
+                data-testid="ai-first-guide-settings-btn"
+                :disabled="aiBusy"
+                @click="goToAgentAccessSettings"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <Plug :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <strong>还没绑定 MCP？</strong>
+                  <small>去设置接入</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                data-feedback-action="改用 Markdown 导出"
+                type="button"
+                class="ai-option-card"
+                data-testid="ai-first-guide-export-btn"
+                :disabled="aiBusy"
+                @click="switchAiToMarkdownExport"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <FileText :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <strong>不支持 MCP？</strong>
+                  <small>导出 Markdown</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+            <footer class="ai-guide-footer">
+              <label class="ai-guide-remember">
+                <input
+                  v-model="aiGuideDontShowAgain"
+                  type="checkbox"
+                  data-testid="ai-first-guide-remember"
+                >
+                <span>下次直接复制，不再提示</span>
+              </label>
+              <button
+                data-feedback-action="确认不再提示 AI 引用指引"
+                type="button"
+                class="ai-sheet-go ai-guide-done"
+                data-testid="ai-first-guide-ack-btn"
+                :disabled="aiBusy"
+                @click="acknowledgeAiMcpGuide"
+              >
+                知道了
+              </button>
+            </footer>
+          </template>
+          <template v-else-if="aiSheetMode === 'unauthorized'">
+            <div class="ai-sheet-status">
+              <ShieldCheck
+                :size="15"
+                aria-hidden="true"
+              />
+              <span>该会话尚未授权给 AI 工具</span>
+            </div>
+            <ServerManagementFields
+              v-if="aiNeedsReauth"
+              ref="aiReauthFields"
+              :disabled="aiBusy"
+              autofocus
+              :description="`授权${aiChatTargetLabel}前需先确认身份。`"
+              @submit="authorizeConversationAndCopyAi"
+            />
+            <p
+              v-if="aiBlockedMessage !== null"
+              class="ai-sheet-error"
+              role="alert"
+              data-testid="ai-blocked-reason"
+            >
+              {{ aiBlockedMessage }}
+            </p>
+            <p
+              v-else-if="aiError !== null"
+              class="ai-sheet-error"
+              role="alert"
+            >
+              {{ aiError }}
+            </p>
+            <div class="ai-sheet-actions">
+              <button
+                v-if="aiGrantPlan?.kind === 'blocked'"
+                data-feedback-action="前往设置开启 MCP"
+                type="button"
+                class="ai-option-card is-primary"
+                data-testid="ai-blocked-settings-btn"
+                :disabled="aiBusy"
+                @click="goToAgentAccessSettings"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <Plug :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <strong>前往设置处理</strong>
+                  <small>调整授权状态后再试</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                v-else
+                data-feedback-action="授权并复制 AI 引用"
+                type="button"
+                class="ai-option-card is-primary"
+                data-testid="ai-authorize-copy-btn"
+                :disabled="aiBusy"
+                :aria-busy="aiBusy"
+                @click="authorizeConversationAndCopyAi"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <Sparkles :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <ButtonProgress :busy="aiBusy">
+                    <strong>{{ aiNeedsReauth ? `确认身份并授权${aiChatTargetLabel}` : `授权${aiChatTargetLabel}并复制 AI 引用` }}</strong>
+                  </ButtonProgress>
+                  <small>授权后即可一键复制引用</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                data-feedback-action="改用多选导出"
+                type="button"
+                class="ai-option-card"
+                data-testid="ai-fallback-export-btn"
+                :disabled="aiBusy"
+                @click="switchAiToMarkdownExport"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <FileText :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <strong>不授权，改用多选导出</strong>
+                  <small>仅导出当前选中的消息</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="ai-sheet-status">
+              <Plug
+                :size="15"
+                aria-hidden="true"
+              />
+              <span>{{ agentAccessAvailable ? "MCP 尚未开启" : "当前后端暂不支持 MCP" }}</span>
+            </div>
+            <div class="ai-sheet-actions">
+              <button
+                data-feedback-action="改用 Markdown 导出"
+                type="button"
+                class="ai-option-card is-primary"
+                data-testid="ai-markdown-export-btn"
+                :disabled="aiBusy"
+                @click="switchAiToMarkdownExport"
+              >
+                <span
+                  class="ai-option-icon"
+                  aria-hidden="true"
+                >
+                  <FileText :size="16" />
+                </span>
+                <span class="ai-option-copy">
+                  <strong>改用 Markdown 导出</strong>
+                  <small>适配 AI / Obsidian，不写导出历史</small>
+                </span>
+                <ChevronRight
+                  class="ai-option-chevron"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </button>
+              <div
+                v-if="!selectionHasMedia || agentAccessAvailable"
+                class="ai-guide-cards"
+                :class="{ 'is-single': selectionHasMedia || !agentAccessAvailable }"
+              >
+                <button
+                  v-if="!selectionHasMedia"
+                  data-feedback-action="直接复制纯文本"
+                  type="button"
+                  class="ai-option-card"
+                  data-testid="ai-plain-copy-btn"
+                  :disabled="aiBusy"
+                  @click="copyPlainTextFromAiGuide"
+                >
+                  <span
+                    class="ai-option-icon"
+                    aria-hidden="true"
+                  >
+                    <Copy :size="16" />
+                  </span>
+                  <span class="ai-option-copy">
+                    <strong>直接复制纯文本</strong>
+                    <small>粘贴到任意对话框</small>
+                  </span>
+                  <ChevronRight
+                    class="ai-option-chevron"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  v-if="agentAccessAvailable"
+                  data-feedback-action="前往设置开启 MCP"
+                  type="button"
+                  class="ai-option-card"
+                  data-testid="ai-open-settings-btn"
+                  :disabled="aiBusy"
+                  @click="goToAgentAccessSettings"
+                >
+                  <span
+                    class="ai-option-icon"
+                    aria-hidden="true"
+                  >
+                    <Plug :size="16" />
+                  </span>
+                  <span class="ai-option-copy">
+                    <strong>前往设置开启 MCP</strong>
+                    <small>开启后支持引用读取</small>
+                  </span>
+                  <ChevronRight
+                    class="ai-option-chevron"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </div>
+          </template>
+        </section>
       </template>
     </TranscriptTaskSheet>
     <!-- 零高度的一层：提示浮在它上面，底栏在时浮在底栏上方，不在时浮在转录底边上方。 -->
@@ -2297,10 +3130,11 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       :count="pickedMessages.length"
       :has-media="saveMediaReady"
       :show-save-media="saveMediaReady"
-      :busy="exportBusy || shareBusy"
+      :busy="exportBusy || shareBusy || aiBusy"
       :can-share="canShare"
       @export="openExportSheet"
       @share="openShareSheet"
+      @copy-ai="runCopyForAi"
       @copy="copySelection"
       @range="selection.selectRange(loadedOrder, selectableIds)"
       @exit="selection.exit()"
@@ -2382,3 +3216,487 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
     />
   </section>
 </template>
+
+<style scoped>
+.ai-sheet {
+  padding: 20px 24px 22px;
+  background: var(--surface);
+}
+
+.ai-sheet-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 44px;
+}
+
+.ai-sheet-badge {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+}
+
+.ai-sheet-badge.is-safe {
+  border-color: var(--safe-border);
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+}
+
+.ai-sheet-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ai-sheet-title strong {
+  flex: none;
+  color: var(--ink-strong);
+  font-size: 16px;
+}
+
+.ai-sheet-conv {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-sheet-close {
+  position: absolute;
+  top: 50%;
+  right: -6px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: none;
+  color: var(--ink-faint);
+  font: inherit;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.ai-sheet-close:hover {
+  background: var(--hover-tint);
+  color: var(--ink);
+}
+
+.ai-sheet-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 6px 11px;
+  border: 1px solid var(--rule-soft);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ai-sheet-error {
+  margin: 10px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.ai-guide-stage {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-sunken);
+}
+
+.ai-guide-window {
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--surface-pop);
+  box-shadow: var(--shadow-sm);
+}
+
+.ai-guide-chrome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule-soft);
+  background: var(--surface);
+}
+
+.ai-guide-chrome-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-guide-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.ai-guide-dots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--rule-strong);
+}
+
+.ai-guide-app {
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.ai-guide-mcp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--safe-border);
+  border-radius: 999px;
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ai-guide-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.ai-guide-canvas {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+.ai-guide-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.ai-guide-composer-body {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-guide-step-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
+.ai-guide-pasted {
+  display: grid;
+  gap: 4px;
+  padding: 7px 10px;
+  border-left: 2.5px solid var(--accent-solid);
+  border-radius: 0 6px 6px 0;
+  background: var(--picked-bg);
+}
+
+.ai-guide-ref-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+
+.ai-guide-id-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--surface-pop);
+  color: var(--accent-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.ai-guide-prompt-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ai-guide-typed {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.ai-guide-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 1px;
+  background: var(--accent-solid);
+  animation: ai-caret-blink 1.2s steps(2, start) infinite;
+}
+
+@keyframes ai-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ai-guide-send-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  color: var(--on-accent);
+}
+
+.ai-guide-connector {
+  display: grid;
+  place-items: center;
+  margin: -2px 0;
+  color: var(--ink-faint);
+}
+
+.ai-guide-mcp-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px dashed var(--safe-border);
+  border-radius: 8px;
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-sheet-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.ai-guide-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.ai-sheet-actions .ai-guide-cards {
+  margin-top: 0;
+}
+
+.ai-guide-cards.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ai-option-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-btn);
+  background: var(--surface-pop);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.ai-option-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.ai-option-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ai-option-card:hover:not(:disabled) {
+  border-color: var(--rule-strong);
+  background: var(--hover-tint);
+}
+
+.ai-option-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+}
+
+.ai-option-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-option-copy strong {
+  color: var(--ink-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ai-option-copy small {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.ai-option-chevron {
+  margin-left: auto;
+  flex: none;
+  color: var(--ink-faint);
+}
+
+.ai-option-card.is-primary {
+  border-color: var(--accent-solid);
+  background: var(--accent-solid);
+  color: var(--on-accent);
+}
+
+.ai-option-card.is-primary:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+
+.ai-option-card.is-primary .ai-option-icon {
+  background: rgb(255 255 255 / 0.16);
+  color: var(--on-accent);
+}
+
+.ai-option-card.is-primary .ai-option-copy strong {
+  color: var(--on-accent);
+}
+
+.ai-option-card.is-primary .ai-option-copy small {
+  color: var(--on-accent);
+  opacity: 0.88;
+}
+
+.ai-option-card.is-primary .ai-option-chevron {
+  color: var(--on-accent);
+  opacity: 0.85;
+}
+
+.ai-guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule-soft);
+}
+
+.ai-guide-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ai-guide-remember input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-solid);
+  cursor: pointer;
+}
+
+.ai-sheet-go {
+  min-height: 44px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--accent-solid);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-sheet-go:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ai-sheet-go:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.ai-guide-done {
+  min-width: 108px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-guide-caret {
+    animation: none;
+  }
+}
+
+@media (max-width: 34rem) {
+  .ai-sheet {
+    padding: 16px 16px 18px;
+  }
+
+  .ai-guide-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

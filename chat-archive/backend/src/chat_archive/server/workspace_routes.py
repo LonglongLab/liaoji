@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from chat_archive.domain.errors import ArchiveError, ErrorCode
 from chat_archive.domain.models import JobStatus
-from chat_archive.export import ExportFormat
+from chat_archive.export import ExportFormat, export_download_filename
 from chat_archive.export_delete import delete_export as purge_export
 from chat_archive.ports.jobs import JobStateError
 from chat_archive.server.browser_routes import BrowserGate
@@ -85,7 +85,12 @@ def register_workspace_routes(
         records = service.list_history(account_id, repository=ctx.history)
         return {
             "items": [
-                {**export_view(record), "bundle_available": service.bundle_available(record), "deletion_pending": service.deletion_pending(record.id)}
+                {
+                    **export_view(record),
+                    "bundle_available": service.bundle_available(record),
+                    "deletion_pending": service.deletion_pending(record.id),
+                    "report": service.read_report(record),
+                }
                 for record in records
             ]
         }
@@ -95,7 +100,12 @@ def register_workspace_routes(
         service = ctx.service()
         for item in service.list_history(account_id, repository=ctx.history):
             if item.id == export_id:
-                return {**export_view(item), "bundle_available": service.bundle_available(item), "deletion_pending": service.deletion_pending(item.id)}
+                return {
+                    **export_view(item),
+                    "bundle_available": service.bundle_available(item),
+                    "deletion_pending": service.deletion_pending(item.id),
+                    "report": service.read_report(item),
+                }
         raise ArchiveError(ErrorCode.SOURCE_NOT_FOUND)
 
     @app.get("/api/v1/exports/{export_id}")
@@ -125,7 +135,7 @@ def register_workspace_routes(
         return FileResponse(
             directory / "archive.zip",
             media_type="application/zip",
-            filename="聊天记录.zip",
+            filename=export_download_filename(directory),
             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
         )
 

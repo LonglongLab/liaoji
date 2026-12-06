@@ -43,33 +43,111 @@ const spansToParts = (text: string, spans: readonly MatchSpan[]): HighlightPart[
   return parts;
 };
 
-const findNormalizedSpans = (text: string, target: string): MatchSpan[] => {
-  const fullNorm = normalizeForMatch(text);
-  const firstMatch = fullNorm.indexOf(target);
-  if (firstMatch < 0) return [];
-
-  const { normalized, starts, ends } = buildNormalizedIndex(text, fullNorm);
-  const spans: MatchSpan[] = [];
-  let origCursor = 0;
-  let normCursor = firstMatch;
-  while (normCursor < normalized.length && origCursor < text.length) {
-    const matchAt = normalized.indexOf(target, normCursor);
-    if (matchAt < 0) break;
-    const origStart = starts[matchAt] ?? origCursor;
-    const origEnd = ends[matchAt + target.length - 1] ?? text.length;
-    if (origStart < origCursor) {
-      normCursor = matchAt + 1;
-      continue;
+/**
+ * 对齐后端 `parse_search_terms` 的多词拆分：
+ * - 先做整串 NFKC + Unicode 大小写折叠（`normalizeForMatch`）；
+ * - 空白分隔多个 AND 词条，词边界上的配对双引号 `"..."` 保留精确短语；
+ * - 未闭合/空引号/词内引号按字面字符保留，去重保序。
+ */
+export const parseSearchTerms = (query: string | null | undefined): string[] => {
+  const raw = normalizeForMatch(query ?? "").trim();
+  if (raw === "") return [];
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const isSpace = (ch: string): boolean => /\s/.test(ch);
+  let index = 0;
+  while (index < raw.length) {
+    while (index < raw.length && isSpace(raw[index] ?? "")) {
+      index += 1;
     }
-    spans.push({ start: origStart, end: origEnd });
-    origCursor = origEnd;
-    normCursor = matchAt + target.length;
-    while (normCursor < starts.length && (starts[normCursor] ?? origCursor) < origCursor) {
-      normCursor += 1;
+    if (index >= raw.length) break;
+    if (raw[index] === '"') {
+      const close = raw.indexOf('"', index + 1);
+      if (
+        close > index + 1 &&
+        (close + 1 === raw.length || isSpace(raw[close + 1] ?? ""))
+      ) {
+        const phrase = raw.slice(index + 1, close);
+        if (!seen.has(phrase)) {
+          seen.add(phrase);
+          terms.push(phrase);
+        }
+        index = close + 1;
+        continue;
+      }
+    }
+    let end = index;
+    while (end < raw.length && !isSpace(raw[end] ?? "")) {
+      end += 1;
+    }
+    const token = raw.slice(index, end);
+    if (token !== "" && !seen.has(token)) {
+      seen.add(token);
+      terms.push(token);
+    }
+    index = end;
+  }
+  return terms;
+};
+
+const mergeSpans = (spans: MatchSpan[]): MatchSpan[] => {
+  if (spans.length <= 1) return spans;
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: MatchSpan[] = [];
+  for (const span of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev !== undefined && span.start < prev.end) {
+      prev.end = Math.max(prev.end, span.end);
+    } else {
+      merged.push({ start: span.start, end: span.end });
     }
   }
-  return spans;
+  return merged;
 };
+
+const findNormalizedSpansForTerms = (
+  text: string,
+  targets: readonly string[],
+): MatchSpan[] => {
+  if (targets.length === 0 || text === "") return [];
+  const fullNorm = normalizeForMatch(text);
+  const active: Array<{ target: string; firstMatch: number }> = [];
+  for (const target of targets) {
+    if (target === "") continue;
+    const firstMatch = fullNorm.indexOf(target);
+    if (firstMatch >= 0) {
+      active.push({ target, firstMatch });
+    }
+  }
+  if (active.length === 0) return [];
+
+  const { normalized, starts, ends } = buildNormalizedIndex(text, fullNorm);
+  const rawSpans: MatchSpan[] = [];
+  for (const { target, firstMatch } of active) {
+    let origCursor = 0;
+    let normCursor = firstMatch;
+    while (normCursor < normalized.length && origCursor < text.length) {
+      const matchAt = normalized.indexOf(target, normCursor);
+      if (matchAt < 0) break;
+      const origStart = starts[matchAt] ?? origCursor;
+      const origEnd = ends[matchAt + target.length - 1] ?? text.length;
+      if (origStart < origCursor) {
+        normCursor = matchAt + 1;
+        continue;
+      }
+      rawSpans.push({ start: origStart, end: origEnd });
+      origCursor = origEnd;
+      normCursor = matchAt + target.length;
+      while (normCursor < starts.length && (starts[normCursor] ?? origCursor) < origCursor) {
+        normCursor += 1;
+      }
+    }
+  }
+  return mergeSpans(rawSpans);
+};
+
+const findNormalizedSpans = (text: string, target: string): MatchSpan[] =>
+  target === "" ? [] : findNormalizedSpansForTerms(text, [target]);
 
 const isSubsequenceText = (text: string, needle: string): boolean => {
   let pos = 0;
@@ -115,10 +193,10 @@ export const highlightParts = (
   query: string | null | undefined,
 ): HighlightPart[] => {
   const whole: HighlightPart[] = [{ text, matched: false }];
-  const target = normalizeForMatch((query ?? "").trim());
-  if (target === "" || text === "") return whole;
+  const terms = parseSearchTerms(query);
+  if (terms.length === 0 || text === "") return whole;
 
-  const spans = findNormalizedSpans(text, target);
+  const spans = findNormalizedSpansForTerms(text, terms);
   return spansToParts(text, spans);
 };
 
@@ -133,7 +211,11 @@ export const highlightDirectoryParts = (
   text: string,
   query: string | null | undefined,
 ): HighlightPart[] => {
-  const literal = highlightParts(text, query);
+  const target = normalizeForMatch((query ?? "").trim());
+  const literal =
+    target === "" || text === ""
+      ? [{ text, matched: false }]
+      : spansToParts(text, findNormalizedSpans(text, target));
   if (literal.some((part) => part.matched)) return literal;
 
   const pinyinSpan = matchPinyinSpan(text, query);
@@ -144,7 +226,6 @@ export const highlightDirectoryParts = (
     }
   }
 
-  const target = normalizeForMatch((query ?? "").trim());
   if (target === "" || text === "") return literal;
   const subseqSpans = findSubsequenceSpans(text, target);
   return subseqSpans.length > 0 ? spansToParts(text, subseqSpans) : literal;
@@ -164,10 +245,18 @@ export const excerptAroundQuery = (
 ): string => {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (normalized === "") return "";
-  const target = normalizeForMatch((query ?? "").replace(/\s+/g, " ").trim());
-  if (target === "") return normalized;
+  const collapsedTerms = parseSearchTerms(query)
+    .map((term) => term.replace(/\s+/g, " ").trim())
+    .filter((term) => term !== "");
+  if (collapsedTerms.length === 0) return normalized;
 
-  const spans = findNormalizedSpans(normalized, target);
+  let spans: MatchSpan[] = [];
+  if (collapsedTerms.length > 1) {
+    spans = findNormalizedSpans(normalized, collapsedTerms.join(" "));
+  }
+  if (spans.length === 0) {
+    spans = findNormalizedSpansForTerms(normalized, collapsedTerms);
+  }
   const first = spans[0];
   if (first === undefined) return normalized;
 

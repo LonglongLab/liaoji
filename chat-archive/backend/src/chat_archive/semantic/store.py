@@ -169,6 +169,7 @@ class SemanticStore:
         if require_vec and self._vec_module is None:
             raise RuntimeError("sqlite-vec is required but not installed")
         self._has_vec_extension = self._vec_module is not None
+        self._has_vec_cosine = self._probe_vec_cosine()
         self._vec_table_ready = False
 
         # Fail-closed check MUST run before touching disk or creating parent dirs/sidecars.
@@ -190,6 +191,7 @@ class SemanticStore:
             migrations=(
                 (2, self._migrate_reviewed_index),
                 (3, self._migrate_short_fact_rebackfill),
+                (4, self._migrate_v2a_nontext_rebackfill),
             ),
             required_tables=(
                 "semantic_space_meta",
@@ -207,6 +209,10 @@ class SemanticStore:
     @property
     def has_vec_extension(self) -> bool:
         return self._has_vec_extension
+
+    @property
+    def has_vec_cosine(self) -> bool:
+        return self._has_vec_cosine
 
     def storage_bytes(self) -> int:
         """Total bytes on disk used by `semantic.sqlite` and its WAL/SHM sidecars."""
@@ -258,6 +264,22 @@ class SemanticStore:
             finally:
                 conn.enable_load_extension(False)
 
+    def _probe_vec_cosine(self) -> bool:
+        """Probe `vec_distance_cosine` on an in-memory DB without touching disk."""
+        if self._vec_module is None:
+            return False
+        try:
+            with closing(sqlite3.connect(":memory:")) as conn:
+                self._load_extension(conn)
+                probe = struct.pack("4b", 127, 0, 0, 0)
+                row = conn.execute(
+                    "SELECT vec_distance_cosine(vec_int8(?), vec_int8(?))",
+                    (probe, probe),
+                ).fetchone()
+                return row is not None and row[0] is not None
+        except sqlite3.Error:
+            return False
+
     def _check_vec_table_exists(self) -> bool:
         if not self._has_vec_extension or not self._database_path.exists():
             return False
@@ -284,6 +306,27 @@ class SemanticStore:
         Preserves `semantic_chunks`, `semantic_vec`, `semantic_space_meta`, and
         `semantic_dirty_windows` so unchanged passages reuse existing int8 vectors
         with zero re-inference.
+        """
+        self._apply_baseline_schema(conn)
+        conn.execute(
+            """
+            UPDATE semantic_backfill_state
+            SET status = 'building',
+                cursor_created_at = NULL,
+                cursor_record_key = NULL,
+                covered_until_created_at = NULL,
+                updated_at = ?
+            """,
+            (int(time.time()),),
+        )
+
+    def _migrate_v2a_nontext_rebackfill(self, conn: sqlite3.Connection) -> None:
+        """Re-queue existing archives from newest to index V2a clean non-text carriers.
+
+        Preserves `semantic_chunks`, `semantic_vec`, `semantic_space_meta`, and
+        `semantic_dirty_windows` so unchanged `text`/`audio` passages reuse existing
+        int8 vectors with zero re-inference while newly eligible `quote`/`file`/`link`/
+        curated `app` chunks are incrementally added.
         """
         self._apply_baseline_schema(conn)
         conn.execute(
@@ -903,35 +946,105 @@ class SemanticStore:
         min_score: float,
         limit: int,
     ) -> list[StoredChunkHit]:
-        if conversation_ids_json is not None and self._vec_table_ready and self._has_vec_extension:
-            sql = """
-                WITH best AS MATERIALIZED (
-                    SELECT chunk_rowid, 1.0 - vec_distance_cosine(vec_int8(vec_int8), vec_int8(?)) AS score
-                    FROM semantic_chunks
-                    WHERE archive_id = ?
-                      AND (? IS NULL OR source_account_id = ?)
-                      AND conversation_id IN (SELECT value FROM json_each(?))
-                      AND (? IS NULL OR end_created_at >= ?)
-                      AND (? IS NULL OR start_created_at <= ?)
-                    ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
+        if self._has_vec_cosine:
+            if conversation_id is not None:
+                sql = """
+                    WITH best AS MATERIALIZED (
+                        SELECT chunk_rowid,
+                               COALESCE(
+                                   1.0 - vec_distance_cosine(vec_int8(vec_int8), vec_int8(?)),
+                                   0.0
+                               ) AS score
+                        FROM semantic_chunks
+                        WHERE archive_id = ?
+                          AND conversation_id = ?
+                          AND (? IS NULL OR source_account_id = ?)
+                          AND (? IS NULL OR end_created_at >= ?)
+                          AND (? IS NULL OR start_created_at <= ?)
+                        ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
+                    )
+                    SELECT c.*, best.score FROM best JOIN semantic_chunks c USING (chunk_rowid)
+                    WHERE best.score >= ? ORDER BY best.score DESC, c.end_created_at DESC, c.chunk_id
+                """
+                args: tuple[object, ...] = (
+                    query_q_bytes,
+                    archive_id,
+                    conversation_id,
+                    source_account_id,
+                    source_account_id,
+                    date_from,
+                    date_from,
+                    date_to,
+                    date_to,
+                    limit,
+                    min_score,
                 )
-                SELECT c.*, best.score FROM best JOIN semantic_chunks c USING (chunk_rowid)
-                WHERE best.score >= ? ORDER BY best.score DESC, c.end_created_at DESC, c.chunk_id
-            """
-            args = (
-                query_q_bytes,
-                archive_id,
-                source_account_id,
-                source_account_id,
-                conversation_ids_json,
-                date_from,
-                date_from,
-                date_to,
-                date_to,
-                limit,
-                min_score,
-            )
-            return [self._row_to_hit(row, float(row["score"])) for row in conn.execute(sql, args)]
+            elif conversation_ids_json is not None:
+                sql = """
+                    WITH best AS MATERIALIZED (
+                        SELECT chunk_rowid,
+                               COALESCE(
+                                   1.0 - vec_distance_cosine(vec_int8(vec_int8), vec_int8(?)),
+                                   0.0
+                               ) AS score
+                        FROM semantic_chunks
+                        WHERE archive_id = ?
+                          AND (? IS NULL OR source_account_id = ?)
+                          AND conversation_id IN (SELECT value FROM json_each(?))
+                          AND (? IS NULL OR end_created_at >= ?)
+                          AND (? IS NULL OR start_created_at <= ?)
+                        ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
+                    )
+                    SELECT c.*, best.score FROM best JOIN semantic_chunks c USING (chunk_rowid)
+                    WHERE best.score >= ? ORDER BY best.score DESC, c.end_created_at DESC, c.chunk_id
+                """
+                args = (
+                    query_q_bytes,
+                    archive_id,
+                    source_account_id,
+                    source_account_id,
+                    conversation_ids_json,
+                    date_from,
+                    date_from,
+                    date_to,
+                    date_to,
+                    limit,
+                    min_score,
+                )
+            else:
+                sql = """
+                    WITH best AS MATERIALIZED (
+                        SELECT chunk_rowid,
+                               COALESCE(
+                                   1.0 - vec_distance_cosine(vec_int8(vec_int8), vec_int8(?)),
+                                   0.0
+                               ) AS score
+                        FROM semantic_chunks
+                        WHERE archive_id = ?
+                          AND (? IS NULL OR source_account_id = ?)
+                          AND (? IS NULL OR end_created_at >= ?)
+                          AND (? IS NULL OR start_created_at <= ?)
+                        ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
+                    )
+                    SELECT c.*, best.score FROM best JOIN semantic_chunks c USING (chunk_rowid)
+                    WHERE best.score >= ? ORDER BY best.score DESC, c.end_created_at DESC, c.chunk_id
+                """
+                args = (
+                    query_q_bytes,
+                    archive_id,
+                    source_account_id,
+                    source_account_id,
+                    date_from,
+                    date_from,
+                    date_to,
+                    date_to,
+                    limit,
+                    min_score,
+                )
+            return [
+                self._row_to_hit(row, max(-1.0, min(1.0, float(row["score"]))))
+                for row in conn.execute(sql, args)
+            ]
 
         rows = conn.execute(
             """
@@ -1021,7 +1134,7 @@ class SemanticStore:
             )
             query_q_bytes, _ = quantize_int8(query_vector)
 
-            if eff_conv_id is not None and self._vec_table_ready and self._has_vec_extension:
+            if eff_conv_id is not None and (self._scope_scorer is not None or self._has_vec_cosine):
                 if self._scope_scorer is not None:
                     params = (
                         archive_id,
@@ -1039,33 +1152,19 @@ class SemanticStore:
                     if scored_rows is not None:
                         return [self._row_to_hit(row, score) for row, score in scored_rows]
                     self._load_extension(conn)
-                sql = """
-                    WITH best AS MATERIALIZED (
-                        SELECT chunk_rowid, 1.0 - vec_distance_cosine(vec_int8(vec_int8), vec_int8(?)) AS score
-                        FROM semantic_chunks
-                        WHERE archive_id = ? AND conversation_id = ?
-                          AND (? IS NULL OR source_account_id = ?)
-                          AND (? IS NULL OR end_created_at >= ?)
-                          AND (? IS NULL OR start_created_at <= ?)
-                        ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
+                if self._has_vec_cosine:
+                    return self._scan_filtered_rows(
+                        conn,
+                        archive_id=archive_id,
+                        source_account_id=source_account_id,
+                        conversation_id=eff_conv_id,
+                        conversation_ids_json=None,
+                        date_from=date_from,
+                        date_to=date_to,
+                        query_q_bytes=query_q_bytes,
+                        min_score=effective_min_score,
+                        limit=limit,
                     )
-                    SELECT c.*, best.score FROM best JOIN semantic_chunks c USING (chunk_rowid)
-                    WHERE best.score >= ? ORDER BY best.score DESC, c.end_created_at DESC, c.chunk_id
-                """
-                args = (
-                    query_q_bytes,
-                    archive_id,
-                    eff_conv_id,
-                    source_account_id,
-                    source_account_id,
-                    date_from,
-                    date_from,
-                    date_to,
-                    date_to,
-                    limit,
-                    effective_min_score,
-                )
-                return [self._row_to_hit(row, float(row["score"])) for row in conn.execute(sql, args)]
 
             count_row = conn.execute(
                 """

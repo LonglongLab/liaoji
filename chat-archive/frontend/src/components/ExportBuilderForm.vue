@@ -2,7 +2,7 @@
 import AppAction from "@/components/ui/AppAction.vue";
 import AppSelect from "@/components/ui/AppSelect.vue";
 import { ChevronDown, Paperclip, SlidersHorizontal, X } from "@lucide/vue";
-import { computed, nextTick, ref, useId, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, useId, watch } from "vue";
 import Tabs from "primevue/tabs";
 import TabList from "primevue/tablist";
 import Tab from "primevue/tab";
@@ -15,15 +15,17 @@ import type { ExportEstimate, MessageSummary } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import ExportDocument from "@/components/ExportDocument.vue";
 import HighlightText from "@/components/HighlightText.vue";
+import MergedForwardViewer from "@/components/MergedForwardViewer.vue";
 import SearchDirectory from "@/components/SearchDirectory.vue";
 import ExportDateRangeSheet from "@/components/ExportDateRangeSheet.vue";
-import { exportDateLabel, useExportBuilderStore, type ExportPeriod } from "@/stores/exportBuilder";
+import type { MediaLoader, MediaRequestOptions } from "@/lib/mediaRequests";
+import { exportDateLabel, sanitizeExportTitle, useExportBuilderStore, type ExportPeriod } from "@/stores/exportBuilder";
 
 const props = defineProps<{
   conversations: RenderConversation[];
   accountId: string | null;
-  attachmentLoader?: (id: string) => Promise<Blob>;
-  thumbnailLoader?: (id: string) => Promise<Blob>;
+  attachmentLoader?: MediaLoader;
+  thumbnailLoader?: MediaLoader;
   avatarFor?: (id: string) => string | null;
   estimate: ExportEstimate | null;
   preview: MessageSummary[];
@@ -61,6 +63,26 @@ const mediaOpen = ref(false);
 const mediaToggle = ref<InstanceType<typeof AppAction> | null>(null);
 const rangesOpen = ref(false);
 const rangesPanelId = useId();
+const exportTitleInputId = useId();
+const exportTitleValue = computed({
+  get: (): string => store.customTitle ?? store.defaultTitle,
+  set: (value: string): void => {
+    store.customTitle = value === store.defaultTitle ? null : value;
+  },
+});
+const hasCustomTitle = computed(() =>
+  store.customTitle !== null
+  && store.customTitle.trim() !== ""
+  && store.customTitle.trim() !== store.defaultTitle,
+);
+const normalizeExportTitleInput = (): void => {
+  if (store.customTitle === null) return;
+  const cleaned = sanitizeExportTitle(store.customTitle);
+  store.customTitle = cleaned === "" || cleaned === store.defaultTitle ? null : cleaned;
+};
+const resetExportTitle = (): void => {
+  store.customTitle = null;
+};
 const datePresets = [
   { value: "all", label: "全部时间" },
   { value: "today", label: "今天" },
@@ -219,22 +241,90 @@ const applyDates = (from: string,to: string): void => {
   }
   store.dateFromInput=from;store.dateToInput=to;store.period="custom";
 };
-const loadAttachment = (id: string): Promise<Blob> => props.accountId === null ? Promise.reject(new Error("尚未选择账号"))
-  : props.attachmentLoader?.(id) ?? api.getAttachmentContent(id,props.accountId);
-const loadThumbnail = (id: string): Promise<Blob> => props.accountId === null ? Promise.reject(new Error("尚未选择账号"))
-  : props.thumbnailLoader?.(id) ?? api.getAttachmentThumbnail(id,props.accountId);
+const loadAttachment = (id: string, options?: MediaRequestOptions): Promise<Blob> =>
+  props.accountId === null
+    ? Promise.reject(new Error("尚未选择账号"))
+    : props.attachmentLoader?.(id, options)
+      ?? (options === undefined
+        ? api.getAttachmentContent(id, props.accountId)
+        : api.getAttachmentContent(id, props.accountId, options));
+const loadThumbnail = (id: string, options?: MediaRequestOptions): Promise<Blob> =>
+  props.accountId === null
+    ? Promise.reject(new Error("尚未选择账号"))
+    : props.thumbnailLoader?.(id, options)
+      ?? (options === undefined
+        ? api.getAttachmentThumbnail(id, props.accountId)
+        : api.getAttachmentThumbnail(id, props.accountId, options));
+
+const previewReaderRef = ref<HTMLElement | null>(null);
+const setPreviewReader = (element: unknown): void => {
+  previewReaderRef.value = element instanceof HTMLElement ? element : null;
+};
+const activeRecordId = ref<string | null>(null);
+const activeRecordMessage = computed<MessageSummary | null>(() => {
+  if (activeRecordId.value === null) return null;
+  const match = props.preview.find(item => item.id === activeRecordId.value);
+  return match?.app_card?.kind === "merged_forward" ? match : null;
+});
+const highlightedPreviewId = ref<string | null>(null);
+const previewJumpHint = ref<string | null>(null);
+let highlightTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+let jumpHintTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+const clearPreviewTimers = (): void => {
+  if (highlightTimer !== undefined) {
+    globalThis.clearTimeout(highlightTimer);
+    highlightTimer = undefined;
+  }
+  if (jumpHintTimer !== undefined) {
+    globalThis.clearTimeout(jumpHintTimer);
+    jumpHintTimer = undefined;
+  }
+};
+const openPreviewRecord = (messageId: string): void => {
+  activeRecordId.value = messageId;
+};
+const closePreviewRecord = (): void => {
+  activeRecordId.value = null;
+};
+const jumpToPreviewReply = (targetId: string): void => {
+  const reader = previewReaderRef.value;
+  const rows = reader?.querySelectorAll<HTMLElement>("[data-message-id]");
+  const target = rows === undefined
+    ? null
+    : [...rows].find(node => node.dataset.messageId === targetId) ?? null;
+  clearPreviewTimers();
+  if (target === null) {
+    previewJumpHint.value = "被引用的原消息不在当前已加载的预览片段中。";
+    jumpHintTimer = globalThis.setTimeout(() => { previewJumpHint.value = null; }, 2400);
+    return;
+  }
+  previewJumpHint.value = null;
+  highlightedPreviewId.value = targetId;
+  const reduceMotion = typeof globalThis.matchMedia === "function"
+    && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
+  highlightTimer = globalThis.setTimeout(() => { highlightedPreviewId.value = null; }, 1800);
+};
+watch(() => props.previewConversationId, () => {
+  clearPreviewTimers();
+  activeRecordId.value = null;
+  highlightedPreviewId.value = null;
+  previewJumpHint.value = null;
+});
+onUnmounted(clearPreviewTimers);
+
 const submit = (): void => {
   if(store.step===3 && store.hasScope && store.validDates && props.estimate!==null && props.estimate.message_count>0
     && !busy.value) emit("start");
 };
-watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();}});
+watch(busy,value=>{if(value){datePending.value=false;closeDates();closePreviewRecord();leaveSearch();}});
 </script>
 
 <template>
   <div class="export-builder">
     <form
       class="export-form html-export-wizard"
-      :inert="dateOpen"
+      :inert="dateOpen || activeRecordMessage !== null"
       @submit.prevent="submit"
     >
       <nav
@@ -678,6 +768,42 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
                 </AppAction>
               </div>
             </div>
+            <div class="export-name-bar">
+              <label
+                :for="exportTitleInputId"
+                class="export-name-label"
+              >
+                导出名称
+              </label>
+              <div class="export-name-field">
+                <input
+                  :id="exportTitleInputId"
+                  v-model="exportTitleValue"
+                  type="text"
+                  class="export-name-input"
+                  maxlength="80"
+                  :disabled="busy"
+                  :placeholder="store.defaultTitle"
+                  aria-label="导出名称"
+                  data-feedback-mask="conversation-name"
+                  @blur="normalizeExportTitleInput"
+                >
+                <span
+                  class="export-name-ext"
+                  aria-hidden="true"
+                >.zip</span>
+              </div>
+              <AppAction
+                v-if="hasCustomTitle"
+                type="button"
+                variant="quiet"
+                class="export-name-reset"
+                :disabled="busy"
+                @click="resetExportTitle"
+              >
+                恢复默认
+              </AppAction>
+            </div>
             <p
               v-if="estimate?.message_count === 0"
               class="export-note export-preview-empty"
@@ -714,10 +840,16 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
                 >
                   <template v-if="chat.value === previewChoice">
                     <div class="export-preview-range">
-                      {{ rangeLabelFor(chat.value) }}
+                      <span>{{ rangeLabelFor(chat.value) }}</span>
+                      <small
+                        v-if="previewJumpHint !== null"
+                        class="export-preview-jump-hint"
+                        role="status"
+                      >{{ previewJumpHint }}</small>
                     </div>
                     <div
                       v-if="preview.length > 0"
+                      :ref="setPreviewReader"
                       class="wizard-reader"
                       tabindex="0"
                       aria-label="聊天预览内容"
@@ -729,6 +861,10 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
                           :load-attachment="loadAttachment"
                           :load-thumbnail="loadThumbnail"
                           :eager-media="false"
+                          :inline-records="false"
+                          :highlighted-id="highlightedPreviewId"
+                          @open-record="openPreviewRecord"
+                          @jump-to-reply="jumpToPreviewReply"
                         />
                       </div>
                       <div class="export-preview-progress">
@@ -779,6 +915,15 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();leaveSearch();
       :conversation-name="dateConversation?.name"
       @close="closeDates"
       @apply="applyDates"
+    />
+    <MergedForwardViewer
+      v-if="activeRecordMessage !== null && activeRecordMessage.app_card !== null"
+      :open="activeRecordMessage !== null"
+      :card="activeRecordMessage.app_card"
+      :attachments="activeRecordMessage.attachments"
+      :load-attachment="loadAttachment"
+      :load-thumbnail="loadThumbnail"
+      @close="closePreviewRecord"
     />
   </div>
 </template>

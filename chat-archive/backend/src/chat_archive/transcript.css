@@ -250,6 +250,15 @@
   overflow-wrap: anywhere;
 }
 
+.export-record-reply {
+  margin: 0 0 5px;
+  padding-left: 8px;
+  border-left: 2px solid var(--rule, #dfdcd3);
+  color: var(--ink-soft, #52504a);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .export-record-more {
   margin: 4px 0 0;
   color: var(--bubble-other-ink, #68645c);

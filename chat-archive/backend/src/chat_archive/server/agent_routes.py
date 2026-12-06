@@ -17,12 +17,20 @@ from starlette.concurrency import run_in_threadpool
 
 from chat_archive.agent_access.management import (
     ChangeGrant,
+    CreateSelectionHandoff,
     NewGrant,
     ResolveAddition,
     grant_document,
+    selection_handoff_document,
 )
 from chat_archive.agent_access.oauth import OAuthFailure, OAuthStore
-from chat_archive.agent_access.policy import ChatScope, Grant, Identifier, PolicyConflict
+from chat_archive.agent_access.policy import (
+    MAX_SELECTION_MESSAGES,
+    ChatScope,
+    Grant,
+    Identifier,
+    PolicyConflict,
+)
 from chat_archive.agent_access.sync import (
     BindRequest,
     LinkRequest,
@@ -30,7 +38,13 @@ from chat_archive.agent_access.sync import (
     RemoteGrant,
     RemotePolicy,
 )
-from chat_archive.agent_access.tools import Document, QueryTools, ToolError
+from chat_archive.agent_access.tools import (
+    Document,
+    QueryTools,
+    SelectionNotFoundError,
+    SelectionValidationReader,
+    ToolError,
+)
 from chat_archive.agent_access.transport import register_transport
 from chat_archive.http_body import read_bounded_body
 from chat_archive.ports.metadata import MetadataBusyError
@@ -109,7 +123,7 @@ def register_remote_routes(
         origin = request.headers.get("origin")
         return issuer if origin in {None, issuer} and request.headers.get("sec-fetch-site") != "cross-site" else None
 
-    tools = QueryTools(reader, store.additions)
+    tools = QueryTools(reader, store.additions, selections=store)
     register_transport(
         app, tools, authorize=store.authenticate, origin_for=origin_for,
         challenge=lambda issuer: f'Bearer resource_metadata="{issuer}/.well-known/oauth-protected-resource/mcp"',
@@ -261,6 +275,35 @@ def register_remote_routes(
         except OAuthFailure as exc:
             raise HTTPException(422, "Open settings at the archive HTTPS address", headers=_PRIVATE) from exc
         return settings_document(archive)
+
+    @app.post("/api/v1/agent-access/selections", status_code=201)
+    def create_selection(
+        body: CreateSelectionHandoff, request: Request, response: Response,
+    ) -> Document:
+        archive = manage(request, response)
+        if not 1 <= len(body.message_ids) <= MAX_SELECTION_MESSAGES:
+            raise HTTPException(
+                422, "Selection must contain 1 to 500 messages", headers=_PRIVATE,
+            )
+        validation_reader: SelectionValidationReader = reader
+        try:
+            summary = validation_reader.validate_selection(
+                archive,
+                body.account_id,
+                body.conversation_id,
+                body.message_ids,
+            )
+        except SelectionNotFoundError as exc:
+            raise HTTPException(
+                404, "Account, conversation, or message not found", headers=_PRIVATE,
+            ) from exc
+        handoff = store.create_selection(
+            archive,
+            body.account_id,
+            body.conversation_id,
+            body.message_ids,
+        )
+        return selection_handoff_document(handoff, summary)
 
     @app.post("/api/v1/agent-access/grants", status_code=201)
     def create(body: NewGrant, request: Request, response: Response) -> Document:

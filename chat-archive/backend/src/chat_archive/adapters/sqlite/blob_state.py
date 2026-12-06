@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -76,6 +77,12 @@ class SqliteBlobStateStore:
         # 同一把有界写锁（PSU-2.98）。这里的 9 个写入口与 metadata 那 6 个是
         # 同一个裸锁模式的第二次抄写，所以修的是模式，不是一个点。
         self._writer_lock = BoundedWriterLock(name="blob-state")
+        # 只读健康聚合缓存（PSU-2.303）：按 archive_id 缓存 storage_health 聚合结果，
+        # 避免每次 /sync-health 全表扫描数十万行 server_blob_manifests。所有写路径提交后
+        # 立即失效，epoch 守卫避免并发读写写回过期快照；read_only 实例始终直查 SQLite。
+        self._health_cache_lock = threading.Lock()
+        self._health_cache: dict[str, BlobStorageHealth] = {}
+        self._health_epoch: dict[str, int] = {}
         if read_only:
             verify_sqlite_schema_versions(
                 database_path,
@@ -138,6 +145,10 @@ class SqliteBlobStateStore:
             """
             CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_content
                 ON server_blob_manifests(archive_id, sha256, state)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS ix_server_blob_manifests_health
+                ON server_blob_manifests(archive_id, state, size)
             """,
             """
             CREATE TABLE IF NOT EXISTS server_blob_uploads (
@@ -393,14 +404,29 @@ class SqliteBlobStateStore:
             ),
         )
 
+    def _invalidate_storage_health(self, archive_id: str) -> None:
+        with self._health_cache_lock:
+            self._health_epoch[archive_id] = self._health_epoch.get(archive_id, 0) + 1
+            self._health_cache.pop(archive_id, None)
+
     def storage_health(self, archive_id: str) -> BlobStorageHealth:
         """这个归档的 blob 账，从**真的有人写**的那张表上聚合（PSU-2.57）。
 
         `pending_blob_count` 数的是尚未 `remote_ready` 的清单行，也就是「说好要
         传、还没落地」的那些。它必须来自这里：健康页从前问 metadata store 的
         同名方法，而那张 `blob_manifests` 自 blob 状态搬家之后没有任何写者。
+
+        PSU-2.303：可写单实例服务按 archive_id 缓存聚合结果，并在 5 处清单写路径
+        提交后立即失效；`read_only=True` 旁观者始终直查 SQLite。
         """
         require_remote_id(archive_id, field_name="archive_id")
+        epoch = -1
+        if not self._read_only:
+            with self._health_cache_lock:
+                cached = self._health_cache.get(archive_id)
+                if cached is not None:
+                    return cached
+                epoch = self._health_epoch.get(archive_id, 0)
         with closing(self._connect()) as connection:
             row = connection.execute(
                 """
@@ -413,11 +439,16 @@ class SqliteBlobStateStore:
                 (archive_id,),
             ).fetchone()
         assert row is not None
-        return BlobStorageHealth(
+        health = BlobStorageHealth(
             used_bytes=int(row["used_bytes"]),
             blob_count=int(row["blob_count"]),
             pending_blob_count=int(row["pending_blob_count"]),
         )
+        if not self._read_only:
+            with self._health_cache_lock:
+                if self._health_epoch.get(archive_id, 0) == epoch:
+                    self._health_cache[archive_id] = health
+        return health
 
     def list_manifests(self, archive_id: str) -> tuple[BlobManifestRecord, ...]:
         require_remote_id(archive_id, field_name="archive_id")
@@ -556,6 +587,7 @@ class SqliteBlobStateStore:
                 if persisted is None:
                     raise BlobStateConflictError("blob manifest was not persisted")
                 connection.commit()
+                self._invalidate_storage_health(archive_id)
                 return self._manifest(persisted)
             except BaseException:
                 connection.rollback()
@@ -797,6 +829,7 @@ class SqliteBlobStateStore:
                 if persisted is None:
                     raise BlobStateConflictError("blob manifest was not persisted")
                 connection.commit()
+                self._invalidate_storage_health(archive_id)
                 return self._manifest(persisted)
             except BaseException:
                 connection.rollback()
@@ -967,17 +1000,18 @@ class SqliteBlobStateStore:
                 )
                 if changed.rowcount != 1:
                     raise BlobStateConflictError("blob manifest changed during planning")
-                row = self._select_upload(
+                persisted = self._select_upload(
                     connection,
                     upload.archive_id,
                     upload.blob_id,
                     upload.session_id,
                 )
-                if row is None:
+                if persisted is None:
                     raise BlobStateConflictError("multipart upload was not persisted")
-                persisted = self._upload(connection, row)
+                result = self._upload(connection, persisted)
                 connection.commit()
-                return persisted
+                self._invalidate_storage_health(upload.archive_id)
+                return result
             except BaseException:
                 connection.rollback()
                 raise
@@ -1495,6 +1529,7 @@ class SqliteBlobStateStore:
                     raise BlobStateConflictError("multipart upload disappeared")
                 result = self._upload(connection, persisted)
                 connection.commit()
+                self._invalidate_storage_health(archive_id)
                 return result
             except BaseException:
                 connection.rollback()
@@ -1636,6 +1671,7 @@ class SqliteBlobStateStore:
                     raise BlobStateConflictError("multipart upload disappeared")
                 result = self._upload(connection, persisted)
                 connection.commit()
+                self._invalidate_storage_health(archive_id)
                 return result
             except BaseException:
                 connection.rollback()

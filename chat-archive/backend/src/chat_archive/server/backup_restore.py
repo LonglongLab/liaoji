@@ -161,6 +161,7 @@ def _scrub_restored_agent_access(target: Path) -> None:
                 ("oauth_connections", "DELETE FROM oauth_connections"),
                 ("connections", "DELETE FROM connections"),
                 ("policy_links", "DELETE FROM policy_links"),
+                ("selection_handoffs", "DELETE FROM selection_handoffs"),
             ):
                 if table in existing_tables:
                     connection.execute(delete_sql)

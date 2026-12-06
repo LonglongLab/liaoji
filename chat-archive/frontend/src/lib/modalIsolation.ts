@@ -4,9 +4,11 @@ const isolated = new WeakMap<HTMLElement, { count: number; previous: boolean }>(
 /** Keep the original inert state, including when one confirmation opens above another. */
 export const isolateModal = (root: HTMLElement): { isTop: () => boolean; release: () => void } => {
   const touched: HTMLElement[] = [];
-  let branch = root.parentElement;
-  while (branch !== null && branch !== document.body) {
-    const parent = branch.parentElement;
+  // 从弹窗根自身开始向上隔离兄弟节点，确保 Teleport 到 document.body 的直接子节点
+  // 也能将 #app（含 .skip-link）置为 inert，防止焦点穿透到遮罩底层（PSU-2.302）。
+  let branch: HTMLElement = root;
+  while (branch !== document.body) {
+    const parent: HTMLElement | null = branch.parentElement;
     if (parent === null) break;
     for (const sibling of parent.children) {
       if (!(sibling instanceof HTMLElement) || sibling === branch) continue;
@@ -31,7 +33,10 @@ export const isolateModal = (root: HTMLElement): { isTop: () => boolean; release
         const entry = isolated.get(element);
         if (entry === undefined) continue;
         entry.count -= 1;
-        if (entry.count === 0) { element.inert = entry.previous; isolated.delete(element); }
+        if (entry.count === 0) {
+          element.inert = entry.previous;
+          isolated.delete(element);
+        }
       }
     },
   };

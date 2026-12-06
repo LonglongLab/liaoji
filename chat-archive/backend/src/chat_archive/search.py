@@ -261,9 +261,78 @@ def normalize_search_text(value: str) -> str:
     return unicodedata.normalize("NFKC", value).casefold()
 
 
+def parse_search_terms(query: str) -> tuple[str, ...]:
+    """Split a literal search query into deduplicated normalized ``AND`` terms.
+
+    - Applies :func:`normalize_search_text` (NFKC + Unicode casefold) first.
+    - Whitespace separates independent ``AND`` terms (e.g. ``"mongo 扩容"`` ->
+      ``("mongo", "扩容")``).
+    - Balanced ASCII double quotes at token boundaries preserve exact phrases
+      containing spaces (e.g. ``'"hello world" 扩容'`` ->
+      ``("hello world", "扩容")``).
+    - Unmatched quotes, embedded quotes (e.g. ``foo"bar``), or empty quotes
+      (``""``) stay literal characters so punctuation-heavy queries never drop
+      tokens or turn into browse queries.
+    """
+    raw = normalize_search_text(query).strip()
+    if not raw:
+        return ()
+    terms: list[str] = []
+    seen: set[str] = set()
+    index = 0
+    length = len(raw)
+    while index < length:
+        while index < length and raw[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        if raw[index] == '"':
+            close = raw.find('"', index + 1)
+            if close > index + 1 and (close + 1 == length or raw[close + 1].isspace()):
+                phrase = raw[index + 1 : close]
+                if phrase not in seen:
+                    seen.add(phrase)
+                    terms.append(phrase)
+                index = close + 1
+                continue
+        end = index
+        while end < length and not raw[end].isspace():
+            end += 1
+        token = raw[index:end]
+        if token and token not in seen:
+            seen.add(token)
+            terms.append(token)
+        index = end
+    return tuple(terms)
+
+
+def _prune_subsumed_terms(terms: Sequence[str]) -> tuple[str, ...]:
+    """Drop redundant terms that are substrings of another term in the same AND query."""
+    if len(terms) <= 1:
+        return tuple(terms)
+    kept: list[str] = []
+    for term in terms:
+        if any(len(other) > len(term) and term in other for other in terms):
+            continue
+        kept.append(term)
+    return tuple(kept) if kept else tuple(terms)
+
+
 def escape_match_phrase(value: str) -> str:
     """Return one FTS5 phrase; embedded quotes use FTS5's doubled quote form."""
     return f'"{value.replace(chr(34), chr(34) * 2)}"'
+
+
+def escape_match_query(terms: Sequence[str]) -> str:
+    """Join one or more literal phrases with FTS5 ``AND``."""
+    return " AND ".join(escape_match_phrase(term) for term in terms)
+
+
+# Cap correlated gram EXISTS subqueries & FTS clauses per SQL statement so even
+# adversarial 100-token queries stay well below SQLite's parser/stack limits;
+# any excess terms are verified via `instr(m.normalized_content, ?) > 0`.
+_MAX_INDEXED_TERMS_PER_QUERY = 16
+_GRAM_CARDINALITY_PROBE_CAP = 256
 
 
 def escape_like(term: str) -> str:
@@ -1881,8 +1950,8 @@ class MessageSearchIndex:
                 next_after=None,
                 index_status=SearchIndexStatus.NOT_INITIALIZED,
             )
-        normalized = normalize_search_text(query).strip() if query is not None else ""
-        if not normalized:
+        terms = _prune_subsumed_terms(parse_search_terms(query)) if query is not None else ()
+        if not terms:
             slices = browse_fan_out(conversation_ids, sender_uids, message_types)
             return self._while_initializing(
                 init_state,
@@ -1922,11 +1991,11 @@ class MessageSearchIndex:
         engine = self.engine()
         if engine in (ENGINE_V2, ENGINE_REBUILDING):
             return self._while_initializing(
-                init_state, self._dispatch_v2(engine, account_id, normalized, kwargs)
+                init_state, self._dispatch_v2(engine, account_id, terms, kwargs)
             )
         try:
             return self._while_initializing(
-                init_state, self._search_page_v1(account_id, normalized, **kwargs)
+                init_state, self._search_page_v1(account_id, terms, **kwargs)
             )
         except sqlite3.OperationalError as error:
             # A backfill can flip the archive to v2 and drop the v1 tables
@@ -1935,7 +2004,7 @@ class MessageSearchIndex:
             engine = self.engine()
             if "no such table" in str(error) and engine in (ENGINE_V2, ENGINE_REBUILDING):
                 return self._while_initializing(
-                    init_state, self._dispatch_v2(engine, account_id, normalized, kwargs)
+                    init_state, self._dispatch_v2(engine, account_id, terms, kwargs)
                 )
             raise
 
@@ -1955,10 +2024,10 @@ class MessageSearchIndex:
         self,
         engine: str,
         account_id: str,
-        normalized: str,
+        terms: tuple[str, ...],
         kwargs: _SearchFilters,
     ) -> SearchPage:
-        page = self._search_page_v2(account_id, normalized, **kwargs)
+        page = self._search_page_v2(account_id, terms, **kwargs)
         if engine == ENGINE_REBUILDING:
             # v1 is gone and v2 is still being re-derived: results can be
             # incomplete, and the page must say so instead of claiming ready.
@@ -2146,10 +2215,68 @@ class MessageSearchIndex:
             tuple(docids),
         ).fetchall()
 
+    def _probe_gram_cardinality(
+        self,
+        gram: str,
+        *,
+        account_ref: int,
+        docid_min: int | None,
+        docid_max: int | None,
+    ) -> int:
+        """Bounded O(log N + cap) index-only cardinality probe on ``search_grams_v2``."""
+        conditions = ["gram = ?", "account_ref = ?"]
+        parameters: list[str | int] = [gram, account_ref]
+        if docid_max is not None:
+            conditions.append("neg_docid >= ?")
+            parameters.append(-docid_max)
+        if docid_min is not None:
+            conditions.append("neg_docid <= ?")
+            parameters.append(-docid_min)
+        row = self._connection.execute(
+            f"SELECT COUNT(*) FROM ("
+            f"SELECT 1 FROM search_grams_v2 WHERE {' AND '.join(conditions)} LIMIT ?"
+            f")",
+            (*parameters, _GRAM_CARDINALITY_PROBE_CAP),
+        ).fetchone()
+        return 0 if row is None else int(row[0])
+
+    def _pick_driving_gram(
+        self,
+        grams: Sequence[str],
+        *,
+        account_ref: int,
+        docid_min: int | None,
+        docid_max: int | None,
+    ) -> tuple[str, list[str]] | None:
+        """Pick the rarest gram as driving range, or return None on instant 0-hit short-circuit."""
+        unique = list(dict.fromkeys(grams))
+        if not unique:
+            return None
+        if len(unique) == 1:
+            return unique[0], []
+        # Check 2-char grams before 1-char grams so sparse grams win ties.
+        ordered = sorted(unique, key=lambda g: (-len(g), unique.index(g)))
+        best_gram = ordered[0]
+        best_count = _GRAM_CARDINALITY_PROBE_CAP + 1
+        for gram in ordered:
+            count = self._probe_gram_cardinality(
+                gram,
+                account_ref=account_ref,
+                docid_min=docid_min,
+                docid_max=docid_max,
+            )
+            if count == 0:
+                return None
+            if count < best_count:
+                best_count = count
+                best_gram = gram
+        others = [gram for gram in ordered if gram != best_gram]
+        return best_gram, others
+
     def _search_page_v2(
         self,
         account_id: str,
-        normalized: str,
+        terms: tuple[str, ...],
         *,
         conversation_ids: Sequence[str] | None,
         sender_uids: Sequence[str] | None,
@@ -2206,9 +2333,12 @@ class MessageSearchIndex:
             row_conditions.append(clause)
             row_parameters.extend(clause_parameters)
 
-        if len(normalized) <= 2:
+        short_terms = [term for term in terms if len(term) <= 2]
+        long_terms = [term for term in terms if len(term) >= 3]
+
+        if not long_terms:
             page = self._v2_gram_page(
-                normalized,
+                short_terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
                 docid_min=docid_min,
@@ -2221,7 +2351,8 @@ class MessageSearchIndex:
             )
         elif self.backend is SearchBackend.FTS5_TRIGRAM:
             page = self._v2_fts_page(
-                normalized,
+                long_terms,
+                short_terms=short_terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
                 docid_min=docid_min,
@@ -2234,7 +2365,7 @@ class MessageSearchIndex:
             )
         else:
             page = self._v2_fallback_page(
-                normalized,
+                terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
                 docid_min=docid_min,
@@ -2289,7 +2420,7 @@ class MessageSearchIndex:
 
     def _v2_gram_page(
         self,
-        normalized: str,
+        short_terms: Sequence[str],
         *,
         account_ref: int,
         conversation_refs: Sequence[int] | None,
@@ -2300,17 +2431,34 @@ class MessageSearchIndex:
         row_parameters: list[str | int],
         limit: int,
         sort: str = SORT_NEWEST,
+        prepicked: tuple[str, list[str]] | None = None,
     ) -> SearchPage:
-        """One index range holds the whole answer for a 1-2 character query.
+        """Answer 1-2 character single- or multi-term AND queries directly from ``search_grams_v2``.
 
-        `search_grams_v2` stores every 1..2 wide substring, so a gram hit *is*
+        ``search_grams_v2`` stores every 1..2 wide substring, so a gram hit *is*
         a body match -- no verification read. The primary key leads with
-        (gram, account_ref, neg_docid): the range arrives newest-first, a page
-        is its first `limit` entries, and the per-conversation count is one
-        sequential aggregation of the same range.
+        (gram, account_ref, neg_docid): the driving range arrives in exact time
+        order, extra short terms intersect via O(log N) PK ``EXISTS`` lookups,
+        and counts stay pure index aggregations whenever no row filters apply.
         """
+        picked = (
+            prepicked
+            if prepicked is not None
+            else self._pick_driving_gram(
+                short_terms,
+                account_ref=account_ref,
+                docid_min=docid_min,
+                docid_max=docid_max,
+            )
+        )
+        if picked is None:
+            return SearchPage(hits=[], next_after=None)
+        driving_gram, other_grams = picked
+        indexed_others = other_grams[:_MAX_INDEXED_TERMS_PER_QUERY]
+        overflow_terms = other_grams[_MAX_INDEXED_TERMS_PER_QUERY:]
+
         conditions = ["g.gram = ?", "g.account_ref = ?"]
-        parameters: list[str | int] = [normalized, account_ref]
+        parameters: list[str | int] = [driving_gram, account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("g.conversation_ref", conversation_refs)
             conditions.append(clause)
@@ -2321,11 +2469,25 @@ class MessageSearchIndex:
         if docid_min is not None:
             conditions.append("g.neg_docid <= ?")
             parameters.append(-docid_min)
+        for other in indexed_others:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM search_grams_v2 AS gx "
+                "WHERE gx.gram = ? AND gx.account_ref = g.account_ref "
+                "AND gx.neg_docid = g.neg_docid)"
+            )
+            parameters.append(other)
+
+        effective_row_conditions = list(row_conditions)
+        effective_row_parameters = list(row_parameters)
+        for extra in overflow_terms:
+            effective_row_conditions.append("instr(m.normalized_content, ?) > 0")
+            effective_row_parameters.append(extra)
+
         joined = ""
-        if row_conditions:
+        if effective_row_conditions:
             joined = " JOIN search_messages AS m ON m.docid = -g.neg_docid"
-            conditions.extend(row_conditions)
-            parameters.extend(row_parameters)
+            conditions.extend(effective_row_conditions)
+            parameters.extend(effective_row_parameters)
         where = " AND ".join(conditions)
         count_rows = self._connection.execute(
             f"""
@@ -2360,8 +2522,9 @@ class MessageSearchIndex:
 
     def _v2_fts_page(
         self,
-        normalized: str,
+        long_terms: Sequence[str],
         *,
+        short_terms: Sequence[str] = (),
         account_ref: int,
         conversation_refs: Sequence[int] | None,
         docid_min: int | None,
@@ -2374,12 +2537,81 @@ class MessageSearchIndex:
     ) -> SearchPage:
         """FTS5 doclists are stored in rowid order and rowid *is* the sort key.
 
-        `ORDER BY rowid DESC LIMIT n` therefore streams matches newest-first
-        and stops at a page -- no materialized hit set, no sort. Every column
-        the count needs rides in the index row itself.
+        ``ORDER BY rowid DESC LIMIT n`` therefore streams matches newest-first
+        and stops at a page -- no materialized hit set, no sort. Multiple
+        ``>=3``-char terms intersect natively in FTS5 via ``"t1" AND "t2"``,
+        while co-occurring ``1-2``-char terms intersect via O(log N) PK
+        ``EXISTS`` lookups into ``search_grams_v2`` without leaving the index.
         """
+        prioritized_long = sorted(
+            long_terms, key=lambda term: (-len(term), long_terms.index(term))
+        )
+        fts_safe_long = [term for term in prioritized_long if "\x00" not in term]
+        nul_long = [term for term in prioritized_long if "\x00" in term]
+        if not fts_safe_long:
+            return self._v2_fallback_page(
+                (*long_terms, *short_terms),
+                account_ref=account_ref,
+                conversation_refs=conversation_refs,
+                docid_min=docid_min,
+                docid_max=docid_max,
+                after_docid=after_docid,
+                row_conditions=row_conditions,
+                row_parameters=row_parameters,
+                limit=limit,
+                sort=sort,
+            )
+        indexed_long = fts_safe_long[:_MAX_INDEXED_TERMS_PER_QUERY]
+        overflow_long = [*fts_safe_long[_MAX_INDEXED_TERMS_PER_QUERY:], *nul_long]
+
+        prioritized_short = sorted(
+            short_terms, key=lambda term: (-len(term), short_terms.index(term))
+        )
+        indexed_short = prioritized_short[:_MAX_INDEXED_TERMS_PER_QUERY]
+        overflow_short = prioritized_short[_MAX_INDEXED_TERMS_PER_QUERY:]
+
+        # O(log N + cap) probe on short terms: short-circuit at 0 hits, and if any
+        # short term is strictly sparser than `_GRAM_CARDINALITY_PROBE_CAP` (< 256
+        # rows in scope), drive directly from that rare gram instead of scanning a
+        # potentially huge FTS5 posting list (e.g. `"2026 <rare-2char-word>"`).
+        rarest_short: str | None = None
+        rarest_short_count = _GRAM_CARDINALITY_PROBE_CAP
+        for short_term in indexed_short:
+            count = self._probe_gram_cardinality(
+                short_term,
+                account_ref=account_ref,
+                docid_min=docid_min,
+                docid_max=docid_max,
+            )
+            if count == 0:
+                return SearchPage(hits=[], next_after=None)
+            if count < rarest_short_count:
+                rarest_short_count = count
+                rarest_short = short_term
+
+        if rarest_short is not None:
+            other_shorts = [term for term in prioritized_short if term != rarest_short]
+            verify_conditions = list(row_conditions)
+            verify_parameters = list(row_parameters)
+            for long_term in prioritized_long:
+                verify_conditions.append("instr(m.normalized_content, ?) > 0")
+                verify_parameters.append(long_term)
+            return self._v2_gram_page(
+                prioritized_short,
+                account_ref=account_ref,
+                conversation_refs=conversation_refs,
+                docid_min=docid_min,
+                docid_max=docid_max,
+                after_docid=after_docid,
+                row_conditions=verify_conditions,
+                row_parameters=verify_parameters,
+                limit=limit,
+                sort=sort,
+                prepicked=(rarest_short, other_shorts),
+            )
+
         conditions = ["search_fts_v2 MATCH ?", "f.account_ref = ?"]
-        parameters: list[str | int] = [escape_match_phrase(normalized), account_ref]
+        parameters: list[str | int] = [escape_match_query(indexed_long), account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("f.conversation_ref", conversation_refs)
             conditions.append(clause)
@@ -2390,11 +2622,25 @@ class MessageSearchIndex:
         if docid_max is not None:
             conditions.append("f.rowid <= ?")
             parameters.append(docid_max)
+        for short_term in indexed_short:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM search_grams_v2 AS g "
+                "WHERE g.gram = ? AND g.account_ref = f.account_ref "
+                "AND g.neg_docid = -f.rowid)"
+            )
+            parameters.append(short_term)
+
+        effective_row_conditions = list(row_conditions)
+        effective_row_parameters = list(row_parameters)
+        for extra in (*overflow_long, *overflow_short):
+            effective_row_conditions.append("instr(m.normalized_content, ?) > 0")
+            effective_row_parameters.append(extra)
+
         joined = ""
-        if row_conditions:
+        if effective_row_conditions:
             joined = " JOIN search_messages AS m ON m.docid = f.rowid"
-            conditions.extend(row_conditions)
-            parameters.extend(row_parameters)
+            conditions.extend(effective_row_conditions)
+            parameters.extend(effective_row_parameters)
         where = " AND ".join(conditions)
         count_rows = self._connection.execute(
             f"""
@@ -2426,7 +2672,7 @@ class MessageSearchIndex:
 
     def _v2_fallback_page(
         self,
-        normalized: str,
+        terms: Sequence[str],
         *,
         account_ref: int,
         conversation_refs: Sequence[int] | None,
@@ -2438,16 +2684,40 @@ class MessageSearchIndex:
         limit: int,
         sort: str = SORT_NEWEST,
     ) -> SearchPage:
-        """No FTS5: drive from the first 2-gram, point-check the last, verify.
+        """No FTS5: drive from the rarest 2-gram, point-check the rest, verify body.
 
-        Both grams present still does not mean the query occurs contiguously,
-        so the body check stays. The scan remains newest-first and bounded by
-        the driving gram's range instead of the account's row count.
+        All required grams present still does not mean a >=3-char term occurs
+        contiguously, so ``instr`` verifies every ``>=3``-char term (and any
+        overflow short terms) on ``search_messages``. The scan remains time-
+        ordered and bounded by the rarest driving gram's range.
         """
-        head = normalized[:2]
-        tail = normalized[-2:]
+        candidate_grams: list[str] = []
+        long_terms: list[str] = []
+        short_terms: list[str] = []
+        for term in terms:
+            if len(term) <= 2:
+                short_terms.append(term)
+                candidate_grams.append(term)
+            else:
+                long_terms.append(term)
+                candidate_grams.append(term[:2])
+                candidate_grams.append(term[-2:])
+
+        picked = self._pick_driving_gram(
+            candidate_grams,
+            account_ref=account_ref,
+            docid_min=docid_min,
+            docid_max=docid_max,
+        )
+        if picked is None:
+            return SearchPage(hits=[], next_after=None)
+        driving_gram, other_grams = picked
+        indexed_others = other_grams[:_MAX_INDEXED_TERMS_PER_QUERY]
+        indexed_gram_set = {driving_gram, *indexed_others}
+        unindexed_short = [term for term in short_terms if term not in indexed_gram_set]
+
         conditions = ["g.gram = ?", "g.account_ref = ?"]
-        parameters: list[str | int] = [head, account_ref]
+        parameters: list[str | int] = [driving_gram, account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("g.conversation_ref", conversation_refs)
             conditions.append(clause)
@@ -2458,14 +2728,16 @@ class MessageSearchIndex:
         if docid_min is not None:
             conditions.append("g.neg_docid <= ?")
             parameters.append(-docid_min)
-        conditions.append(
-            "EXISTS (SELECT 1 FROM search_grams_v2 AS t "
-            "WHERE t.gram = ? AND t.account_ref = g.account_ref "
-            "AND t.neg_docid = g.neg_docid)"
-        )
-        parameters.append(tail)
-        conditions.append("instr(m.normalized_content, ?) > 0")
-        parameters.append(normalized)
+        for other in indexed_others:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM search_grams_v2 AS t "
+                "WHERE t.gram = ? AND t.account_ref = g.account_ref "
+                "AND t.neg_docid = g.neg_docid)"
+            )
+            parameters.append(other)
+        for verify_term in (*long_terms, *unindexed_short):
+            conditions.append("instr(m.normalized_content, ?) > 0")
+            parameters.append(verify_term)
         conditions.extend(row_conditions)
         parameters.extend(row_parameters)
         joined = " JOIN search_messages AS m ON m.docid = -g.neg_docid"
@@ -2538,7 +2810,7 @@ class MessageSearchIndex:
     def _search_page_v1(
         self,
         account_id: str,
-        normalized: str,
+        terms: tuple[str, ...],
         *,
         conversation_ids: Sequence[str] | None,
         sender_uids: Sequence[str] | None,
@@ -2592,16 +2864,27 @@ class MessageSearchIndex:
         where_base = " AND ".join(base_conditions)
         where_extra = " AND ".join(conditions)
 
-        if self.backend is SearchBackend.FTS5_TRIGRAM and len(normalized) >= 3:
+        long_terms = [term for term in terms if len(term) >= 3]
+        short_terms = [term for term in terms if len(term) <= 2]
+        fts_safe_long = [term for term in long_terms if "\x00" not in term]
+
+        if self.backend is SearchBackend.FTS5_TRIGRAM and fts_safe_long:
+            indexed_long = fts_safe_long[:_MAX_INDEXED_TERMS_PER_QUERY]
+            nul_long = [term for term in long_terms if "\x00" in term]
+            extra_verify = (*fts_safe_long[_MAX_INDEXED_TERMS_PER_QUERY:], *nul_long, *short_terms)
+            verify_sql = "".join(
+                " AND instr(m.normalized_content, ?) > 0" for _ in extra_verify
+            )
+            match_expr = escape_match_query(indexed_long)
             count_rows = self._connection.execute(
                 f"""
                 SELECT m.conversation_id, COUNT(*) AS hit_count
                 FROM search_messages_fts AS f
                 JOIN search_messages AS m ON m.message_id = f.message_id
-                WHERE search_messages_fts MATCH ? AND {where_base}
+                WHERE search_messages_fts MATCH ? AND {where_base}{verify_sql}
                 GROUP BY m.conversation_id
                 """,
-                (escape_match_phrase(normalized), *base_parameters),
+                (match_expr, *base_parameters, *extra_verify),
             ).fetchall()
             rows = self._connection.execute(
                 f"""
@@ -2610,18 +2893,28 @@ class MessageSearchIndex:
                        m.has_attachment, m.attachment_file_name, m.is_self{self._transcript_column_sql()}
                 FROM search_messages_fts AS f
                 JOIN search_messages AS m ON m.message_id = f.message_id
-                WHERE search_messages_fts MATCH ? AND {where_extra}
+                WHERE search_messages_fts MATCH ? AND {where_extra}{verify_sql}
                 ORDER BY m.created_at {"DESC" if newest_first else "ASC"},
                          m.message_id ASC
                 LIMIT ?
                 """,
-                (escape_match_phrase(normalized), *parameters, limit + 1),
+                (match_expr, *parameters, *extra_verify, limit + 1),
             ).fetchall()
         else:
-            grams = _grams(normalized)
+            all_grams: list[str] = []
+            seen_grams: set[str] = set()
+            for term in terms:
+                for gram in _grams(term):
+                    if gram not in seen_grams:
+                        seen_grams.add(gram)
+                        all_grams.append(gram)
+            grams = tuple(all_grams[: _MAX_INDEXED_TERMS_PER_QUERY * 2])
             if not grams:
                 return SearchPage(hits=[], next_after=None)
-            if len(grams) == 1 and self._identity_index:
+            single_exact_gram = (
+                len(terms) == 1 and len(grams) == 1 and self._identity_index
+            )
+            if single_exact_gram:
                 # 至多三个字符的查询整个就是一个 gram，而 `_index_grams` 存了正文
                 # 1..3 宽的全部子串——命中 gram 与正文包含该串完全等价。再做一次
                 # `instr` 复核不会改变结果，却逼着每个候选把整条正文读出来；
@@ -2647,11 +2940,18 @@ class MessageSearchIndex:
                     "GROUP BY message_id HAVING COUNT(*) = ?) AS c "
                     "JOIN search_messages AS m ON m.message_id = c.message_id"
                 )
-                # 四字以上只按 3 宽窗口取 gram，全中不代表连续，仍须逐条复核。
+                # 四字以上或多词查询逐条复核每个词。
                 candidate_condition = ""
                 candidate_parameters = (*grams, len(grams))
-                verify_condition = " AND instr(m.normalized_content, ?) > 0"
-                verify_parameters = (normalized,)
+                verify_terms = tuple(
+                    term
+                    for term in terms
+                    if len(term) > 3 or term not in grams
+                )
+                verify_condition = "".join(
+                    " AND instr(m.normalized_content, ?) > 0" for _ in verify_terms
+                )
+                verify_parameters = verify_terms
             gram_prefix = f"{candidate_condition} AND " if candidate_condition else ""
             count_rows = self._connection.execute(
                 f"""
@@ -2662,7 +2962,7 @@ class MessageSearchIndex:
                 """,
                 (*candidate_parameters, *base_parameters, *verify_parameters),
             ).fetchall()
-            if self._prefers_time_ordered_scan(
+            if single_exact_gram and self._prefers_time_ordered_scan(
                 grams,
                 count_rows,
                 conversation_ids=conversation_ids,
@@ -2713,59 +3013,99 @@ class MessageSearchIndex:
         return self._assemble_page(rows, limit, count_rows)
 
     def explain(self, account_id: str, query: str) -> tuple[str, ...]:
-        normalized = normalize_search_text(query).strip()
-        if not normalized:
+        terms = _prune_subsumed_terms(parse_search_terms(query))
+        if not terms:
             return ()
+        short_terms = [term for term in terms if len(term) <= 2]
+        long_terms = [term for term in terms if len(term) >= 3]
+        fts_safe_long = [term for term in long_terms if "\x00" not in term]
         if self.engine() in (ENGINE_V2, ENGINE_REBUILDING):
             account_ref = self._lookup_account_ref(account_id) or 0
-            if len(normalized) <= 2:
+            if not long_terms:
+                driving = short_terms[0]
+                extra_sql = "".join(
+                    " AND EXISTS (SELECT 1 FROM search_grams_v2 AS gx "
+                    "WHERE gx.gram = ? AND gx.account_ref = search_grams_v2.account_ref "
+                    "AND gx.neg_docid = search_grams_v2.neg_docid)"
+                    for _ in short_terms[1:_MAX_INDEXED_TERMS_PER_QUERY]
+                )
                 rows = self._connection.execute(
-                    """
+                    f"""
                     EXPLAIN QUERY PLAN
-                    SELECT conversation_ref, COUNT(*)
+                    SELECT search_grams_v2.conversation_ref, COUNT(*)
                     FROM search_grams_v2
-                    WHERE gram = ? AND account_ref = ?
-                    GROUP BY conversation_ref
+                    WHERE search_grams_v2.gram = ? AND search_grams_v2.account_ref = ?{extra_sql}
+                    GROUP BY search_grams_v2.conversation_ref
                     """,
-                    (normalized, account_ref),
+                    (driving, account_ref, *short_terms[1:_MAX_INDEXED_TERMS_PER_QUERY]),
                 ).fetchall()
-            elif self.backend is SearchBackend.FTS5_TRIGRAM:
+            elif self.backend is SearchBackend.FTS5_TRIGRAM and fts_safe_long:
+                extra_sql = "".join(
+                    " AND EXISTS (SELECT 1 FROM search_grams_v2 "
+                    "WHERE search_grams_v2.gram = ? "
+                    "AND search_grams_v2.account_ref = search_fts_v2.account_ref "
+                    "AND search_grams_v2.neg_docid = -search_fts_v2.rowid)"
+                    for _ in short_terms[:_MAX_INDEXED_TERMS_PER_QUERY]
+                )
                 rows = self._connection.execute(
-                    """
+                    f"""
                     EXPLAIN QUERY PLAN
-                    SELECT rowid FROM search_fts_v2
-                    WHERE search_fts_v2 MATCH ? AND account_ref = ?
-                    ORDER BY rowid DESC LIMIT 50
+                    SELECT search_fts_v2.rowid FROM search_fts_v2
+                    WHERE search_fts_v2 MATCH ? AND search_fts_v2.account_ref = ?{extra_sql}
+                    ORDER BY search_fts_v2.rowid DESC LIMIT 50
                     """,
-                    (escape_match_phrase(normalized), account_ref),
+                    (
+                        escape_match_query(fts_safe_long[:_MAX_INDEXED_TERMS_PER_QUERY]),
+                        account_ref,
+                        *short_terms[:_MAX_INDEXED_TERMS_PER_QUERY],
+                    ),
                 ).fetchall()
             else:
+                driving = long_terms[0][:2]
+                extra_grams = short_terms[:_MAX_INDEXED_TERMS_PER_QUERY]
+                extra_sql = "".join(
+                    " AND EXISTS (SELECT 1 FROM search_grams_v2 AS gx "
+                    "WHERE gx.gram = ? AND gx.account_ref = search_grams_v2.account_ref "
+                    "AND gx.neg_docid = search_grams_v2.neg_docid)"
+                    for _ in extra_grams
+                )
+                verify_sql = "".join(
+                    " AND instr(search_messages.normalized_content, ?) > 0"
+                    for _ in long_terms
+                )
                 rows = self._connection.execute(
-                    """
+                    f"""
                     EXPLAIN QUERY PLAN
-                    SELECT neg_docid FROM search_grams_v2
+                    SELECT search_grams_v2.neg_docid FROM search_grams_v2
                     JOIN search_messages ON search_messages.docid = -search_grams_v2.neg_docid
-                    WHERE search_grams_v2.gram = ? AND search_grams_v2.account_ref = ?
-                      AND instr(search_messages.normalized_content, ?) > 0
+                    WHERE search_grams_v2.gram = ? AND search_grams_v2.account_ref = ?{extra_sql}{verify_sql}
                     ORDER BY search_grams_v2.neg_docid ASC LIMIT 50
                     """,
-                    (normalized[:2], account_ref, normalized),
+                    (driving, account_ref, *extra_grams, *long_terms),
                 ).fetchall()
             return tuple(str(row[3]) for row in rows)
-        if self.backend is SearchBackend.FTS5_TRIGRAM and len(normalized) >= 3:
+        if self.backend is SearchBackend.FTS5_TRIGRAM and fts_safe_long:
+            verify_sql = "".join(
+                " AND instr(m.normalized_content, ?) > 0" for _ in short_terms
+            )
             rows = self._connection.execute(
-                """
+                f"""
                 EXPLAIN QUERY PLAN
                 SELECT m.message_id
-                FROM search_messages_fts AS f
-                JOIN search_messages AS m ON m.message_id = f.message_id
-                WHERE search_messages_fts MATCH ? AND m.source_account_id = ?
+                FROM search_messages_fts
+                JOIN search_messages AS m ON m.message_id = search_messages_fts.message_id
+                WHERE search_messages_fts MATCH ? AND m.source_account_id = ?{verify_sql}
                 """,
-                (escape_match_phrase(normalized), account_id),
+                (
+                    escape_match_query(fts_safe_long[:_MAX_INDEXED_TERMS_PER_QUERY]),
+                    account_id,
+                    *short_terms,
+                ),
             ).fetchall()
         else:
-            grams = _grams(normalized)
+            grams = tuple(dict.fromkeys(g for term in terms for g in _grams(term)))
             placeholders = ", ".join("?" for _ in grams)
+            verify_sql = "".join(" AND instr(m.normalized_content, ?) > 0" for _ in terms)
             rows = self._connection.execute(
                 f"""
                 EXPLAIN QUERY PLAN
@@ -2779,10 +3119,9 @@ class MessageSearchIndex:
                 SELECT m.message_id
                 FROM candidates AS c
                 JOIN search_messages AS m ON m.message_id = c.message_id
-                WHERE m.source_account_id = ?
-                  AND instr(m.normalized_content, ?) > 0
+                WHERE m.source_account_id = ?{verify_sql}
                 """,
-                (*grams, len(grams), account_id, normalized),
+                (*grams, len(grams), account_id, *terms),
             ).fetchall()
         return tuple(str(row[3]) for row in rows)
 

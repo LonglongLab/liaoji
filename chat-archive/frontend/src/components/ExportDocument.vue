@@ -3,6 +3,7 @@ import { computed } from "vue";
 
 import ExportRecordBlock from "@/components/ExportRecordBlock.vue";
 import MessageTypeRenderer from "@/components/MessageTypeRenderer.vue";
+import type { MediaRequestOptions } from "@/lib/mediaRequests";
 import {
   buildTranscriptRows,
   replyPreviewFor,
@@ -33,14 +34,22 @@ const props = withDefaults(
      * 组件内部是异步取图的，等「渲染完了」没有确定信号；先解好再挂，等的就只剩
      * 浏览器解码那一下，`waitForImages` 才等得出头。
      */
-    loadAttachment: (attachmentId: string) => Promise<Blob>;
-    loadThumbnail?: ((attachmentId: string) => Promise<Blob>) | undefined;
+    loadAttachment: (attachmentId: string, options?: MediaRequestOptions) => Promise<Blob>;
+    loadThumbnail?: ((attachmentId: string, options?: MediaRequestOptions) => Promise<Blob>) | undefined;
     /** 嵌套的聊天记录卡片是否摊开：HTML 收着，PDF / 图片摊开。 */
     expandRecords?: boolean;
+    /** 静态多选导出时在气泡下方附带可折叠明细；应用内实时预览由弹窗查看，不再重复附带。 */
+    inlineRecords?: boolean;
+    highlightedId?: string | null;
     eagerMedia?: boolean;
   }>(),
-  { loadThumbnail: undefined, expandRecords: false, eagerMedia: true },
+  { loadThumbnail: undefined, expandRecords: false, inlineRecords: true, highlightedId: null, eagerMedia: true },
 );
+
+const emit = defineEmits<{
+  "open-record": [messageId: string];
+  "jump-to-reply": [messageId: string];
+}>();
 
 const rows = computed(() => buildTranscriptRows(props.messages));
 const messagesById = computed(
@@ -78,7 +87,7 @@ const recordCard = (message: RenderMessage): NonNullable<RenderMessage["app_card
       <MessageTypeRenderer
         :message="row.message"
         :reply-preview="replyPreview(row.message.reply_to_id)"
-        :highlighted="false"
+        :highlighted="highlightedId === row.message.id"
         :show-sender-name="showSenderNames"
         :load-attachment="loadAttachment"
         :load-thumbnail="loadThumbnail"
@@ -86,11 +95,13 @@ const recordCard = (message: RenderMessage): NonNullable<RenderMessage["app_card
         :sticker-fetch-available="false"
         :member-name="memberName"
         :eager-media="eagerMedia"
+        @open-record="emit('open-record', $event)"
+        @jump-to-reply="emit('jump-to-reply', $event)"
       />
-      <!-- App 里那张卡照常显示（样式一致），内容另外摊在它下面：
-           文件里点不开，折起来等于丢内容。 -->
+      <!-- 静态导出（多选 HTML / 长图）里点不开卡片，所以将明细附在下面；
+           应用内导出预览已接入弹窗查看，传 inlineRecords=false 避免重复展示。 -->
       <ExportRecordBlock
-        v-if="recordCard(row.message) !== null"
+        v-if="inlineRecords && recordCard(row.message) !== null"
         :card="recordCard(row.message)!"
         :expanded="expandRecords"
       />

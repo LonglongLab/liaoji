@@ -1,18 +1,30 @@
 <script setup lang="ts">
+import { TriangleAlert } from "@lucide/vue";
+import { computed } from "vue";
 import AppAction from "@/components/ui/AppAction.vue";
-import type { ExportSummary } from "@/api/archiveApi";
+import SettingsTip from "@/components/SettingsTip.vue";
+import type { ExportReport, ExportSummary } from "@/api/archiveApi";
 import { formatByteSize } from "@/utils/format";
 import { formatRelativeTime } from "@/utils/time";
 
-defineProps<{
+const props = defineProps<{
   items: ExportSummary[];
   busy?: boolean;
   allowFolder?: boolean;
   loading: boolean;
   errorText: string | null;
+  fallbackReports?: Record<string, ExportReport>;
+  fallbackReportLoading?: Record<string, boolean>;
+  fallbackReportErrors?: Record<string, string>;
 }>();
 
-const emit = defineEmits<{ retry: []; download: [id: string]; folder: [id: string]; report: [id: string]; delete: [id: string] }>();
+const emit = defineEmits<{
+  retry: [];
+  download: [id: string];
+  folder: [id: string];
+  retryReport: [id: string];
+  delete: [id: string];
+}>();
 
 const statusLabels: Record<ExportSummary["status"], string> = {
   running: "进行中",
@@ -40,6 +52,36 @@ const formatLabels: Record<ExportSummary["format"], string> = {
 
 const sizeOf = (bytes: number | null): string =>
   formatByteSize(bytes, { minUnit: "KB", maxUnit: "MB" }) ?? "—";
+
+const verdictText = (report: ExportReport): string => {
+  if (report.missing > 0) {
+    return `有 ${report.missing.toLocaleString("zh-CN")} 个附件没能带上，相关消息仍已保留。`;
+  }
+  if (report.included === 0 && report.excluded === 0) {
+    return "本次范围无附件，消息正文已全部保存。";
+  }
+  return "已选择的可用附件均已带上。";
+};
+
+const entries = computed(() =>
+  props.items.map((item) => {
+    const eligible =
+      item.status === "ready"
+      && item.format === "html"
+      && item.bundle_available === true
+      && !item.deletion_pending;
+    const inlineReport = item.report ?? props.fallbackReports?.[item.id] ?? null;
+    const reportLoading = eligible && inlineReport === null && Boolean(props.fallbackReportLoading?.[item.id]);
+    const reportError = eligible && inlineReport === null ? (props.fallbackReportErrors?.[item.id] ?? null) : null;
+    return {
+      item,
+      report: eligible ? inlineReport : null,
+      reportLoading,
+      reportError,
+      showReport: eligible && (inlineReport !== null || reportLoading || reportError !== null),
+    };
+  }),
+);
 </script>
 
 <template>
@@ -79,79 +121,131 @@ const sizeOf = (bytes: number | null): string =>
       v-else
       class="list-stack"
     >
-      <div
-        v-for="item in items"
-        :key="item.id"
+      <article
+        v-for="entry in entries"
+        :key="entry.item.id"
         class="export-history-row"
       >
         <div class="job-row-head">
-          <strong data-feedback-mask="conversation-name">{{ typeof item.scope.title === "string" ? item.scope.title : formatLabels[item.format] }}</strong>
+          <strong data-feedback-mask="conversation-name">{{ typeof entry.item.scope.title === "string" ? entry.item.scope.title : formatLabels[entry.item.format] }}</strong>
           <span
             class="job-status status-badge"
-            :class="item.deletion_pending ? 'is-warning' : statusTone(item.status)"
-          >{{ item.deletion_pending ? '待清理' : statusLabels[item.status] }}</span>
+            :class="entry.item.deletion_pending ? 'is-warning' : statusTone(entry.item.status)"
+          >{{ entry.item.deletion_pending ? '待清理' : statusLabels[entry.item.status] }}</span>
         </div>
-        <small>
-          {{ item.record_count?.toLocaleString("zh-CN") ?? "—" }} 条 · {{ sizeOf(item.size_bytes) }} ·
-          {{ formatRelativeTime(item.created_at) }}
-          <template v-if="item.status === 'missing'">
-            · 文件已被移动或删除
-          </template>
-          <template v-else-if="item.error_code !== null">
-            · {{ item.error_code }}
-          </template>
-        </small>
-        <div
-          class="button-row"
-        >
+        <div class="export-history-meta-row">
+          <small class="export-history-meta">
+            {{ entry.item.record_count?.toLocaleString("zh-CN") ?? "—" }} 条 · {{ sizeOf(entry.item.size_bytes) }} ·
+            {{ formatRelativeTime(entry.item.created_at) }}
+            <template v-if="entry.item.status === 'missing'">
+              · 文件已被移动或删除
+            </template>
+            <template v-else-if="entry.item.error_code !== null">
+              · {{ entry.item.error_code }}
+            </template>
+          </small>
+          <span
+            v-if="entry.showReport"
+            class="export-history-report"
+            aria-label="导出报告汇总"
+          >
+            <template v-if="entry.report !== null">
+              <span class="export-history-metric">
+                附件已带上 <em :class="{ 'is-zero': entry.report.included === 0 }">{{ entry.report.included.toLocaleString("zh-CN") }}</em>
+              </span>
+              <span
+                class="export-history-sep"
+                aria-hidden="true"
+              >·</span>
+              <span
+                class="export-history-metric"
+                :class="{ 'is-missing': entry.report.missing > 0 }"
+              >
+                <TriangleAlert
+                  v-if="entry.report.missing > 0"
+                  :size="13"
+                  :stroke-width="2"
+                  aria-hidden="true"
+                />
+                没能带上 <em :class="{ 'is-zero': entry.report.missing === 0 }">{{ entry.report.missing.toLocaleString("zh-CN") }}</em>
+              </span>
+              <span
+                class="export-history-sep"
+                aria-hidden="true"
+              >·</span>
+              <span class="export-history-metric">
+                没有选择 <em :class="{ 'is-zero': entry.report.excluded === 0 }">{{ entry.report.excluded.toLocaleString("zh-CN") }}</em>
+              </span>
+              <SettingsTip label="查看附件统计说明">
+                <span class="export-tip-verdict">{{ verdictText(entry.report) }}</span>
+                <span class="export-tip-detail">没能带上：已选择保存，但未能取得附件。没有选择：你没有勾选这一类附件，不算缺失。</span>
+              </SettingsTip>
+            </template>
+            <span
+              v-else-if="entry.reportLoading"
+              role="status"
+              class="export-history-report-state"
+            >
+              正在读取这份记录的报告…
+            </span>
+            <span
+              v-else-if="entry.reportError !== null"
+              role="alert"
+              class="export-history-report-state is-error"
+            >
+              报告暂时无法加载
+              <AppAction
+                type="button"
+                variant="inline"
+                class="export-history-report-retry"
+                aria-label="重新加载导出报告"
+                @click="emit('retryReport', entry.item.id)"
+              >
+                重新加载
+              </AppAction>
+            </span>
+          </span>
+        </div>
+
+        <div class="button-row">
           <AppAction
-            v-if="allowFolder !== false && item.status === 'ready' && item.format === 'html' && !item.deletion_pending"
+            v-if="allowFolder !== false && entry.item.status === 'ready' && entry.item.format === 'html' && !entry.item.deletion_pending"
             class="button secondary"
             variant="secondary"
             type="button"
             :disabled="busy"
-            @click="emit('folder', item.id)"
+            @click="emit('folder', entry.item.id)"
           >
             打开保存目录
           </AppAction>
           <AppAction
-            v-if="item.status === 'ready' && item.format === 'html' && item.bundle_available && !item.deletion_pending"
+            v-if="entry.item.status === 'ready' && entry.item.format === 'html' && entry.item.bundle_available && !entry.item.deletion_pending"
             class="button secondary"
             variant="secondary"
             type="button"
             :disabled="busy"
-            @click="emit('download', item.id)"
+            @click="emit('download', entry.item.id)"
           >
             下载网页包
-          </AppAction>
-          <AppAction
-            v-if="item.status === 'ready' && item.format === 'html' && item.bundle_available && !item.deletion_pending"
-            class="button secondary"
-            variant="secondary"
-            type="button"
-            :disabled="busy"
-            @click="emit('report', item.id)"
-          >
-            查看导出报告
           </AppAction>
           <AppAction
             class="button secondary export-delete-action"
             variant="secondary"
             type="button"
-            :disabled="busy || item.status === 'running'"
-            :title="item.status === 'running' ? '先取消任务，等待结束后再删除' : undefined"
-            @click="emit('delete', item.id)"
+            :disabled="busy || entry.item.status === 'running'"
+            :title="entry.item.status === 'running' ? '先取消任务，等待结束后再删除' : undefined"
+            @click="emit('delete', entry.item.id)"
           >
-            {{ item.deletion_pending ? '重试删除' : '删除' }}
+            {{ entry.item.deletion_pending ? '重试删除' : '删除' }}
           </AppAction>
         </div>
         <p
-          v-if="item.status === 'running'"
+          v-if="entry.item.status === 'running'"
           class="export-note"
         >
           先取消任务，等待结束后再删除。
         </p>
-      </div>
+      </article>
     </div>
   </div>
 </template>

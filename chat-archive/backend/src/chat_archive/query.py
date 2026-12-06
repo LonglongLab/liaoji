@@ -1034,7 +1034,13 @@ class ArchiveQueryService:
             next_cursor = _encode_message_anchor(rows[limit - 1])
         return MessagePage(items=items, next_cursor=next_cursor)
 
-    def export_preview_messages(self, account_id: str, ids: tuple[str, ...]) -> tuple[MessageView, ...]:
+    def export_preview_messages(
+        self,
+        account_id: str,
+        ids: tuple[str, ...],
+        *,
+        include_reply_previews: bool = False,
+    ) -> tuple[MessageView, ...]:
         if not ids:
             return ()
         placeholders = ",".join("?" for _ in ids)
@@ -1054,8 +1060,11 @@ class ArchiveQueryService:
                 (account_id, *ids),
             ).fetchall()
             by_id = {str(row["id"]): row for row in rows}
-            return self._message_views(connection, [by_id[id_] for id_ in ids if id_ in by_id],
-                                       include_reply_previews=False)
+            return self._message_views(
+                connection,
+                [by_id[id_] for id_ in ids if id_ in by_id],
+                include_reply_previews=include_reply_previews,
+            )
 
     def message_window(
         self,

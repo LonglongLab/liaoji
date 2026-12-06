@@ -389,6 +389,39 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AgentSharedGrant" }
+  /api/v1/agent-access/selections:
+    x-chat-archive-deployments: [local, remote]
+    x-chat-archive-remote-profiles: [self_hosted_sqlite]
+    post:
+      operationId: createAgentSelectionHandoff
+      summary: 为多选消息创建短期 AI 引用句柄
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAgentSelectionHandoffRequest" }
+      responses:
+        default: { $ref: "#/components/responses/ErrorResponse" }
+        "201":
+          description: 短期选区句柄已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentSelectionHandoff" }
+        "401":
+          description: 远程浏览器会话未登录或已失效
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: 当前后端未配置 AI 访问，或账号、会话及所选消息不存在
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: 所选消息数量不在 1 至 500 条有效范围内
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /api/v1/remote/backup/config/policy:
     x-chat-archive-deployments: [remote]
     put:
@@ -4509,6 +4542,11 @@ components:
         error_code: { type: [string, "null"] }
         created_at: { type: integer }
         finished_at: { type: [integer, "null"] }
+        report:
+          oneOf:
+            - $ref: "#/components/schemas/ExportReport"
+            - type: "null"
+          description: 导出汇总报告（附件已带上 / 没能带上 / 没有选择）；未就绪或旧记录为 null
     ExportPage:
       type: object
       additionalProperties: false
@@ -5205,6 +5243,33 @@ components:
         grants:
           type: array
           items: { $ref: "#/components/schemas/AgentAccessGrant" }
+    CreateAgentSelectionHandoffRequest:
+      type: object
+      additionalProperties: false
+      required: [account_id, conversation_id, message_ids]
+      properties:
+        account_id: { type: string, minLength: 1, maxLength: 512 }
+        conversation_id: { type: string, minLength: 1, maxLength: 512 }
+        message_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { type: string, minLength: 1, maxLength: 512 }
+    AgentSelectionHandoff:
+      type: object
+      additionalProperties: false
+      required: [selection_id, account_id, conversation_id, message_count, media_count, expires_at]
+      properties:
+        selection_id:
+          type: string
+          pattern: "^sel_[A-Za-z0-9]{12,32}$"
+        account_id: { type: string, minLength: 1, maxLength: 512 }
+        conversation_id: { type: string, minLength: 1, maxLength: 512 }
+        message_count: { type: integer, minimum: 1, maximum: 500 }
+        media_count: { type: integer, minimum: 0 }
+        start_at: { type: [integer, "null"] }
+        end_at: { type: [integer, "null"] }
+        expires_at: { type: integer }
     DeploymentCapabilities:
       type: object
       additionalProperties: false

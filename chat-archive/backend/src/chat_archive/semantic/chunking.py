@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 
+from chat_archive.domain.app_card import CARD_LABELS, AppCard, AppCardItem, card_from_json
 from chat_archive.ports.metadata import StoredRecord
 from chat_archive.semantic.models import ChunkMessage, SemanticChunk
 from chat_archive.semantic.snippet import is_greeting_or_filler
@@ -17,6 +18,8 @@ CHUNK_MAX_MESSAGES = 12
 CHUNK_OVERLAP_MESSAGES = 2
 CHUNK_MIN_EFFECTIVE_CHARS = 15
 CHUNK_MIN_SHORT_FACT_CHARS = 5
+QUOTE_CONTEXT_MAX_CHARS = 200
+MERGED_FORWARD_MAX_CHARS = 300
 
 _SEGMENT_SPLIT_RE = re.compile(r"[\s。！？!?~.…、，,：:;；]+")
 _QUESTION_END_RE = re.compile(r"[?？]\s*$")
@@ -103,20 +106,605 @@ def is_noise_or_emoji_only(text: str, *, message_type: str | None = None) -> boo
     return not _has_meaningful_alnum(without_known_tokens)
 
 
-def extract_message_text(record: StoredRecord) -> str | None:
-    """Extract searchable message/transcript text, or None if ineligible."""
-    if record.message_type not in (None, "text", "audio"):
-        return None
-    if record.message_type == "audio" or (record.message_type is None and record.transcript is not None):
-        combined = _clean_raw_text(record.transcript.text) if record.transcript is not None else ""
-    elif record.message_type is None and (record.attachment_refs or record.app_card_json):
-        return None
-    else:
-        combined = _clean_raw_text(record.content_text or "")
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_SOURCE_LINE_RE = re.compile(r"^来源[：:]")
+_SPEAKER_DISALLOWED_PUNCT_RE = re.compile(r"[。！？!?，,；;\n\r]")
+_MERGED_FORWARD_GENERIC_TITLE_RE = re.compile(r"^(?:群聊的聊天记录|.+?的聊天记录|聊天记录|\d+条(?:消息)?)$")
+_LEGACY_FILE_META_SUFFIX_RE = re.compile(r"\s*\|\s*(?:md5|sha\d*|size)\s*:.*$", re.IGNORECASE)
+_LEGACY_CARD_TYPE_PREFIX_RE = re.compile(r"^type\s*=\s*\d+(?:\s*[：:]\s*|\s*$)", re.IGNORECASE)
+_QUOTE_PREFIX_RE = re.compile(r"^\[引用\](?:\s*)")
+_QUOTE_BRACKET_BODY_RE = re.compile(r"^\[引用[：:]\s*([^\]]+)\]\s*(.*)$")
+_QUOTE_BRACKET_SPEAKER_RE = re.compile(r"^\[引用\s+([^\]：:]+?)[：:]\s*([^\]]+)\]\s*(.*)$")
+_QUOTE_BRACKET_BARE_SPEAKER_RE = re.compile(r"^\[引用\s+([^\]：:]+?)\]\s*(.*)$")
+_FILE_PREFIX_RE = re.compile(r"^\[文件\](?:[：:]|\s)*")
+_FILE_BRACKET_RE = re.compile(r"^\[文件(?:[：:]\s*|\s+)([^\]]+)\]\s*(.*)$")
+_LINK_PREFIX_RE = re.compile(r"^\[链接\](?:[：:]|\s)*")
+_LINK_BRACKET_RE = re.compile(r"^\[链接(?:[：:]\s*|\s+)([^\]]+)\]\s*(.*)$")
+_FORWARD_PREFIX_RE = re.compile(r"^\[聊天记录\](?:[：:]|\s)*")
+_FORWARD_BRACKET_RE = re.compile(r"^\[聊天记录(?:[：:]\s*|\s+)([^\]]+)\]\s*(.*)$")
+_CURATED_APP_PREFIX_RE = re.compile(r"^\[(小程序|卡片|视频号|位置)\](?:[：:]|\s)*")
+_CURATED_APP_BRACKET_RE = re.compile(r"^\[(小程序|卡片|视频号|位置)(?:[：:]\s*|\s+)([^\]]+)\]\s*(.*)$")
+_NOISE_APP_PREFIX_RE = re.compile(
+    r"^\[(?:通话|红包|群收款|转账|名片|拍一拍|图片|语音|视频|应用消息|未知消息)(?:\]|[：:\s][^\]]*\])"
+)
+_NOISE_APP_KINDS = frozenset(
+    {
+        "voip",
+        "redpacket",
+        "group_payment",
+        "transfer",
+        "business_card",
+        "pat",
+        "image",
+        "voice",
+        "video",
+    }
+)
+_CURATED_SIMPLE_APP_KINDS = frozenset({"miniprogram", "card", "channel", "location"})
+_NONTEXT_PLACEHOLDER_TOKENS = _EXACT_PLACEHOLDER_TOKENS | frozenset(
+    {
+        "[消息]",
+        "[通话]",
+        "[群收款]",
+        "[小程序]",
+        "[视频号]",
+        "[卡片]",
+        "[聊天记录]",
+        "[引用]",
+    }
+)
+_GENERIC_CARD_TITLES = frozenset(CARD_LABELS.values()) | frozenset(
+    {"应用消息", "未知消息", "消息"}
+)
+_EXCLUDED_REPLY_PREVIEW_TYPES = frozenset(
+    {"image", "video", "audio", "emoji", "system", "contact", "unknown"}
+)
 
-    if not combined or is_noise_or_emoji_only(combined, message_type=record.message_type):
+
+def _strip_urls(text: str) -> str:
+    return _URL_RE.sub(" ", text)
+
+
+def _clean_nontext_fragment(text: str, *, strip_urls: bool = True) -> str:
+    raw = _strip_urls(text) if strip_urls else text
+    cleaned = _WHITESPACE_RE.sub(" ", _clean_raw_text(raw)).strip()
+    if not cleaned:
+        return ""
+    if (
+        cleaned in _NONTEXT_PLACEHOLDER_TOKENS
+        or _NOISE_APP_PREFIX_RE.match(cleaned) is not None
+        or is_noise_or_emoji_only(cleaned)
+    ):
+        return ""
+    return cleaned
+
+
+def _truncate_clean(text: str, max_chars: int) -> str:
+    cleaned = _WHITESPACE_RE.sub(" ", _clean_raw_text(text)).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars].rstrip()
+
+
+def _strip_leading_speaker(line: str, *, allow_ascii_colon: bool = False) -> str:
+    """Strip a WeChat `speaker：body` prefix without leaking nicknames into embeddings."""
+    sep: str | None = None
+    if "：" in line:
+        sep = "："
+    elif allow_ascii_colon and ":" in line:
+        colon_idx = line.find(":")
+        # Avoid splitting `http://`, `https://`, or clock timestamps like `10:30`.
+        head_probe = line[:colon_idx].strip()
+        if (
+            not line[colon_idx:].startswith("://")
+            and head_probe
+            and not head_probe.isdigit()
+        ):
+            sep = ":"
+    if sep is None:
+        return _clean_nontext_fragment(line)
+    head, tail = line.split(sep, 1)
+    head_clean = _clean_raw_text(head)
+    tail_clean = _clean_raw_text(tail)
+    # If the quoted/forwarded target is pure media/placeholder noise, drop the entire line
+    # instead of falling back to the speaker nickname.
+    if (
+        not tail_clean
+        or tail_clean in _NONTEXT_PLACEHOLDER_TOKENS
+        or _NOISE_APP_PREFIX_RE.match(tail_clean) is not None
+        or is_noise_or_emoji_only(tail_clean)
+    ):
+        return ""
+    if (
+        head_clean
+        and len(head_clean) <= 32
+        and _SPEAKER_DISALLOWED_PUNCT_RE.search(head_clean) is None
+    ):
+        return _clean_nontext_fragment(tail_clean)
+    return _clean_nontext_fragment(line)
+
+
+def _strip_file_wrapper(raw: str) -> str:
+    candidate = raw.strip()
+    bracket_match = _FILE_BRACKET_RE.match(candidate)
+    if bracket_match is not None:
+        inner = bracket_match.group(1).strip()
+        tail = bracket_match.group(2).strip()
+        candidate = f"{inner} {tail}".strip() if tail else inner
+    else:
+        candidate = _FILE_PREFIX_RE.sub("", candidate).strip()
+    return _LEGACY_FILE_META_SUFFIX_RE.sub("", candidate).strip()
+
+
+def _strip_link_wrapper(line: str) -> str:
+    candidate = line.strip()
+    bracket_match = _LINK_BRACKET_RE.match(candidate)
+    if bracket_match is not None:
+        inner = bracket_match.group(1).strip()
+        tail = bracket_match.group(2).strip()
+        return f"{inner} {tail}".strip() if tail else inner
+    return _LINK_PREFIX_RE.sub("", candidate).strip()
+
+
+def _strip_curated_app_wrapper(line: str) -> tuple[bool, str]:
+    candidate = line.strip()
+    if _CURATED_APP_PREFIX_RE.match(candidate) is not None:
+        return True, _CURATED_APP_PREFIX_RE.sub("", candidate).strip()
+    bracket_match = _CURATED_APP_BRACKET_RE.match(candidate)
+    if bracket_match is not None:
+        kind_label = bracket_match.group(1)
+        inner = bracket_match.group(2).strip()
+        tail = bracket_match.group(3).strip()
+        if kind_label == "卡片":
+            inner = _LEGACY_CARD_TYPE_PREFIX_RE.sub("", inner).strip()
+        combined = f"{inner} {tail}".strip() if (inner and tail) else (inner or tail)
+        return True, combined
+    return False, candidate
+
+
+def _clean_card_title(title: str | None, *, kind: str) -> str:
+    cleaned = _clean_nontext_fragment(title or "")
+    if not cleaned:
+        return ""
+    label = CARD_LABELS.get(kind)
+    if cleaned == label or cleaned in _GENERIC_CARD_TITLES:
+        return ""
+    return cleaned
+
+
+def _extract_file_text(card: AppCard | None, record: StoredRecord | None) -> str | None:
+    if card is not None and card.kind == "file":
+        title = _clean_card_title(card.title, kind="file")
+        if title:
+            return title
+    if record is None:
+        return None
+    if record.attachment_file_name:
+        fname = _clean_nontext_fragment(record.attachment_file_name, strip_urls=False)
+        if fname and fname not in _GENERIC_CARD_TITLES:
+            return fname
+    raw = _clean_raw_text(record.content_text or "")
+    if raw:
+        stripped = _strip_file_wrapper(raw)
+        cleaned = _clean_nontext_fragment(stripped, strip_urls=False)
+        if cleaned and cleaned not in _GENERIC_CARD_TITLES:
+            return cleaned
+    return None
+
+
+def _extract_link_raw_text(raw: str) -> str | None:
+    parts: list[str] = []
+    for idx, line in enumerate(raw.splitlines()):
+        candidate = _strip_link_wrapper(line) if idx == 0 else line.strip()
+        if not candidate or _SOURCE_LINE_RE.match(candidate) is not None:
+            continue
+        cleaned = _clean_nontext_fragment(candidate)
+        if cleaned and cleaned not in _GENERIC_CARD_TITLES and cleaned not in parts:
+            parts.append(cleaned)
+    combined = "\n".join(parts)
+    if not combined or is_noise_or_emoji_only(combined):
         return None
     return combined
+
+
+def _extract_link_text(card: AppCard | None, record: StoredRecord | None) -> str | None:
+    if card is not None and card.kind == "link":
+        parts: list[str] = []
+        title = _clean_card_title(card.title, kind="link")
+        if title:
+            parts.append(title)
+        subtitle = _clean_nontext_fragment(card.subtitle or "")
+        if subtitle and subtitle not in parts:
+            parts.append(subtitle)
+        combined = "\n".join(parts)
+        if not combined or is_noise_or_emoji_only(combined):
+            return None
+        return combined
+    if record is not None:
+        return _extract_link_raw_text(_clean_raw_text(record.content_text or ""))
+    return None
+
+
+def _collect_forward_parts(items: Sequence[AppCardItem], *, depth: int = 0) -> list[str]:
+    if depth > 2:
+        return []
+    parts: list[str] = []
+    for item in items:
+        if item.nested is not None and item.nested.items:
+            nested_title = _clean_nontext_fragment(item.nested.title or "")
+            if (
+                nested_title
+                and nested_title not in _GENERIC_CARD_TITLES
+                and _MERGED_FORWARD_GENERIC_TITLE_RE.match(nested_title) is None
+            ):
+                parts.append(nested_title)
+            parts.extend(_collect_forward_parts(item.nested.items, depth=depth + 1))
+            continue
+        if item.kind == "record":
+            if item.text:
+                for digest_line in _clean_raw_text(item.text).splitlines():
+                    cleaned_line = _strip_leading_speaker(
+                        digest_line.strip(), allow_ascii_colon=True
+                    )
+                    if cleaned_line and cleaned_line not in _GENERIC_CARD_TITLES:
+                        parts.append(cleaned_line)
+            continue
+        if item.kind == "file":
+            candidate = _clean_nontext_fragment(
+                _strip_file_wrapper(item.file_name or item.text or ""),
+                strip_urls=False,
+            )
+            if candidate and candidate not in _GENERIC_CARD_TITLES:
+                parts.append(candidate)
+        elif item.kind in ("image", "video", "voice", "sticker"):
+            continue
+        else:
+            if item.text:
+                cleaned = _clean_nontext_fragment(item.text)
+                if cleaned and cleaned not in _GENERIC_CARD_TITLES:
+                    parts.append(cleaned)
+    return parts
+
+
+def _cap_joined_parts(parts: Sequence[str], max_chars: int) -> str:
+    kept: list[str] = []
+    seen: set[str] = set()
+    used = 0
+    for part in parts:
+        if not part or part in seen:
+            continue
+        sep = 1 if kept else 0
+        remaining = max_chars - used - sep
+        if remaining <= 0:
+            break
+        if len(part) <= remaining:
+            kept.append(part)
+            seen.add(part)
+            used += sep + len(part)
+        else:
+            clipped = part[:remaining].rstrip()
+            if clipped and not is_noise_or_emoji_only(clipped):
+                kept.append(clipped)
+            break
+    return "\n".join(kept)
+
+
+def _extract_merged_forward_text(card: AppCard) -> str | None:
+    parts: list[str] = []
+    title = _clean_nontext_fragment(card.title or "")
+    if (
+        title
+        and title not in _GENERIC_CARD_TITLES
+        and _MERGED_FORWARD_GENERIC_TITLE_RE.match(title) is None
+    ):
+        parts.append(title)
+    parts.extend(_collect_forward_parts(card.items))
+    combined = _cap_joined_parts(parts, MERGED_FORWARD_MAX_CHARS)
+    if not combined or is_noise_or_emoji_only(combined):
+        return None
+    return combined
+
+
+def _extract_merged_forward_raw_text(raw: str, *, max_chars: int = MERGED_FORWARD_MAX_CHARS) -> str | None:
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if not lines:
+        return None
+    parts: list[str] = []
+    first = lines[0]
+    bracket_match = _FORWARD_BRACKET_RE.match(first)
+    if bracket_match is not None:
+        head = bracket_match.group(1).strip()
+        tail = bracket_match.group(2).strip()
+        head = f"{head} {tail}".strip() if tail else head
+    else:
+        head = _FORWARD_PREFIX_RE.sub("", first).strip()
+    head = re.sub(r"\s*·\s*\d+条\s*$", "", head).strip()
+    head_clean = _clean_nontext_fragment(head)
+    if (
+        head_clean
+        and head_clean not in _GENERIC_CARD_TITLES
+        and _MERGED_FORWARD_GENERIC_TITLE_RE.match(head_clean) is None
+    ):
+        parts.append(head_clean)
+    for item_line in lines[1:]:
+        if item_line.startswith("引用："):
+            cleaned_item = _strip_leading_speaker(item_line[len("引用：") :].strip())
+        else:
+            cleaned_item = _strip_leading_speaker(item_line)
+        if cleaned_item:
+            parts.append(cleaned_item)
+    combined = _cap_joined_parts(parts, max_chars)
+    if not combined or is_noise_or_emoji_only(combined):
+        return None
+    return combined
+
+
+def _extract_curated_app_raw_text(raw: str) -> str | None:
+    parts: list[str] = []
+    for idx, line in enumerate(raw.splitlines()):
+        if idx == 0:
+            matched, candidate = _strip_curated_app_wrapper(line)
+            if not matched:
+                return None
+        else:
+            candidate = line.strip()
+        if not candidate or _SOURCE_LINE_RE.match(candidate) is not None:
+            continue
+        cleaned = _clean_nontext_fragment(candidate)
+        if cleaned and cleaned not in _GENERIC_CARD_TITLES and cleaned not in parts:
+            parts.append(cleaned)
+    combined = "\n".join(parts)
+    if not combined or is_noise_or_emoji_only(combined):
+        return None
+    return combined
+
+
+def _extract_quote_raw_parts(raw: str) -> tuple[str, str]:
+    """Parse raw `[引用...]` text into `(reply_body, quoted_context)` without speakers."""
+    raw_lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if not raw_lines:
+        return "", ""
+    reply_body = ""
+    quoted_parts: list[str] = []
+    first_line = raw_lines[0]
+    m_speaker = _QUOTE_BRACKET_SPEAKER_RE.match(first_line)
+    m_body = _QUOTE_BRACKET_BODY_RE.match(first_line)
+    m_bare_speaker = _QUOTE_BRACKET_BARE_SPEAKER_RE.match(first_line)
+    if _QUOTE_PREFIX_RE.match(first_line) is not None:
+        first = _QUOTE_PREFIX_RE.sub("", first_line).strip()
+        if first and first not in _GENERIC_CARD_TITLES:
+            reply_body = _clean_nontext_fragment(first)
+    elif m_speaker is not None:
+        quoted_clean = _clean_nontext_fragment(m_speaker.group(2))
+        if quoted_clean and quoted_clean not in _GENERIC_CARD_TITLES:
+            quoted_parts.append(quoted_clean)
+        tail = m_speaker.group(3).strip()
+        if tail and tail not in _GENERIC_CARD_TITLES:
+            reply_body = _clean_nontext_fragment(tail)
+    elif m_body is not None:
+        inner = _clean_nontext_fragment(m_body.group(1))
+        tail = m_body.group(2).strip()
+        if tail:
+            reply_body = _clean_nontext_fragment(tail)
+            if inner and inner not in _GENERIC_CARD_TITLES:
+                quoted_parts.append(inner)
+        elif inner and inner not in _GENERIC_CARD_TITLES:
+            reply_body = inner
+    elif m_bare_speaker is not None:
+        # Legacy `[引用 张三] 回复` has only speaker inside brackets; keep only trailing reply.
+        tail = m_bare_speaker.group(2).strip()
+        if tail and tail not in _GENERIC_CARD_TITLES:
+            reply_body = _clean_nontext_fragment(tail)
+    else:
+        if first_line not in _GENERIC_CARD_TITLES:
+            reply_body = _clean_nontext_fragment(first_line)
+
+    for extra in raw_lines[1:]:
+        if _SOURCE_LINE_RE.match(extra) is not None:
+            continue
+        cleaned_extra = _strip_leading_speaker(extra)
+        if cleaned_extra:
+            quoted_parts.append(cleaned_extra)
+    quoted_context = (
+        _truncate_clean(" ".join(quoted_parts), QUOTE_CONTEXT_MAX_CHARS)
+        if quoted_parts
+        else ""
+    )
+    return reply_body, quoted_context
+
+
+def _extract_curated_card_text(
+    card: AppCard,
+    record: StoredRecord | None,
+    *,
+    allow_quote: bool = True,
+) -> str | None:
+    if card.kind in _NOISE_APP_KINDS:
+        return None
+    if card.kind == "quote":
+        if not allow_quote or record is None:
+            return _clean_card_title(card.title, kind="quote") or None
+        return _extract_quote_text(card, record)
+    if card.kind == "file":
+        return _extract_file_text(card, record)
+    if card.kind == "link":
+        return _extract_link_text(card, record)
+    if card.kind == "merged_forward":
+        return _extract_merged_forward_text(card)
+    if card.kind in _CURATED_SIMPLE_APP_KINDS:
+        parts: list[str] = []
+        title = _clean_card_title(card.title, kind=card.kind)
+        if title:
+            parts.append(title)
+        subtitle = _clean_nontext_fragment(card.subtitle or "")
+        if subtitle and subtitle not in parts:
+            parts.append(subtitle)
+        combined = "\n".join(parts)
+        if not combined or is_noise_or_emoji_only(combined):
+            return None
+        return combined
+    return None
+
+
+def _extract_reply_preview_context(record: StoredRecord) -> str:
+    preview = record.reply_preview
+    if preview is None:
+        return ""
+    if preview.message_type in _EXCLUDED_REPLY_PREVIEW_TYPES:
+        return ""
+    raw = _clean_raw_text(preview.content_text or "")
+    if not raw or _NOISE_APP_PREFIX_RE.match(raw) is not None:
+        return ""
+    if raw.startswith("[聊天记录"):
+        fwd = _extract_merged_forward_raw_text(raw, max_chars=QUOTE_CONTEXT_MAX_CHARS)
+        return _truncate_clean(fwd.replace("\n", " "), QUOTE_CONTEXT_MAX_CHARS) if fwd else ""
+    if preview.message_type == "quote" or raw.startswith("[引用"):
+        reply_body, quoted_ctx = _extract_quote_raw_parts(raw)
+        pieces = [p for p in (reply_body, quoted_ctx) if p]
+        return _truncate_clean(" ".join(pieces), QUOTE_CONTEXT_MAX_CHARS) if pieces else ""
+    if preview.message_type == "file" or raw.startswith("[文件"):
+        fname = _clean_nontext_fragment(_strip_file_wrapper(raw), strip_urls=False)
+        if not fname or fname in _GENERIC_CARD_TITLES:
+            return ""
+        return _truncate_clean(fname, QUOTE_CONTEXT_MAX_CHARS)
+    if preview.message_type == "link" or raw.startswith("[链接"):
+        link_txt = _extract_link_raw_text(raw)
+        return _truncate_clean(link_txt.replace("\n", " "), QUOTE_CONTEXT_MAX_CHARS) if link_txt else ""
+    if (
+        _CURATED_APP_PREFIX_RE.match(raw) is not None
+        or _CURATED_APP_BRACKET_RE.match(raw) is not None
+    ):
+        app_txt = _extract_curated_app_raw_text(raw)
+        return _truncate_clean(app_txt.replace("\n", " "), QUOTE_CONTEXT_MAX_CHARS) if app_txt else ""
+    if preview.message_type == "app":
+        # Untagged/unknown app preview (e.g. legacy pat text without brackets): stay safe and skip.
+        return ""
+    lines: list[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or _SOURCE_LINE_RE.match(stripped) is not None:
+            continue
+        cleaned = _clean_nontext_fragment(stripped)
+        if cleaned and cleaned not in _GENERIC_CARD_TITLES:
+            lines.append(cleaned)
+    return _truncate_clean(" ".join(lines), QUOTE_CONTEXT_MAX_CHARS)
+
+
+def _extract_quote_text(card: AppCard | None, record: StoredRecord) -> str | None:
+    reply_body = ""
+    quoted_context = ""
+    quoted_suppressed = False
+
+    if card is not None and card.kind == "quote":
+        reply_body = _clean_card_title(card.title, kind="quote")
+        if card.quoted is not None:
+            if card.quoted.kind in _NOISE_APP_KINDS:
+                quoted_suppressed = True
+            else:
+                nested_text = _extract_curated_card_text(card.quoted, None, allow_quote=False)
+                if nested_text:
+                    quoted_context = _truncate_clean(nested_text, QUOTE_CONTEXT_MAX_CHARS)
+        elif card.subtitle:
+            sub = _clean_raw_text(card.subtitle)
+            if "：" in sub:
+                cleaned_sub = _strip_leading_speaker(sub)
+                if cleaned_sub:
+                    quoted_context = _truncate_clean(cleaned_sub, QUOTE_CONTEXT_MAX_CHARS)
+                else:
+                    # Quoted target was pure placeholder/noise (e.g. `张三：[图片]`).
+                    quoted_suppressed = True
+            else:
+                # `appmsg._quote` emits a colon-free `subtitle` when `quoted` is None
+                # (revoked/unreadable original -> `subtitle = speaker`). Prefer DB
+                # `reply_preview`, and never leak a short bare speaker nickname.
+                preview_ctx = _extract_reply_preview_context(record)
+                if preview_ctx:
+                    quoted_context = preview_ctx
+                elif record.reply_to_key is None and (
+                    len(sub) > 24 or _SPEAKER_DISALLOWED_PUNCT_RE.search(sub) is not None
+                ):
+                    cleaned_sub = _clean_nontext_fragment(sub)
+                    if cleaned_sub:
+                        quoted_context = _truncate_clean(cleaned_sub, QUOTE_CONTEXT_MAX_CHARS)
+    else:
+        raw = _clean_raw_text(record.content_text or "")
+        reply_body, quoted_context = _extract_quote_raw_parts(raw)
+
+    if not quoted_context and not quoted_suppressed:
+        quoted_context = _extract_reply_preview_context(record)
+
+    parts: list[str] = []
+    if reply_body:
+        parts.append(reply_body)
+    if quoted_context and quoted_context != reply_body:
+        parts.append(quoted_context)
+    combined = "\n".join(parts)
+    if not combined or is_noise_or_emoji_only(combined):
+        return None
+    return combined
+
+
+def _extract_app_text(record: StoredRecord) -> str | None:
+    if record.app_card_json:
+        card = card_from_json(record.app_card_json)
+        if card is not None:
+            return _extract_curated_card_text(card, record)
+
+    raw = _clean_raw_text(record.content_text or "")
+    if not raw or _NOISE_APP_PREFIX_RE.match(raw) is not None:
+        return None
+    if raw.startswith("[引用"):
+        return _extract_quote_text(None, record)
+    if raw.startswith("[文件"):
+        return _extract_file_text(None, record)
+    if raw.startswith("[链接"):
+        return _extract_link_text(None, record)
+    if raw.startswith("[聊天记录"):
+        return _extract_merged_forward_raw_text(raw)
+    if (
+        _CURATED_APP_PREFIX_RE.match(raw) is not None
+        or _CURATED_APP_BRACKET_RE.match(raw) is not None
+    ):
+        return _extract_curated_app_raw_text(raw)
+    return None
+
+
+def extract_message_text(record: StoredRecord) -> str | None:
+    """Extract clean V2a searchable text, or None if ineligible.
+
+    - `text`, `audio` (transcribed), and legacy `None`: unchanged from V1 so
+      unchanged passages preserve exact `chunk_id`/text hashes for zero-reembed reuse.
+    - `quote`: reply body + truncated quoted context (<= 200 chars), speaker-free.
+    - `file`: clean filename without `[文件]` boilerplate.
+    - `link`: clean title + summary with URLs and `来源：` stripped.
+    - `app`: curated `merged_forward` summary (speaker-free), `miniprogram`, `card`,
+      `channel`, and `location`; skips `voip`/`redpacket`/`group_payment`/`transfer`/
+      `business_card`/`pat`/media template noise.
+    - Never injects `[conversation name]` or speaker nicknames into embedding text.
+    """
+    msg_type = record.message_type
+    if msg_type in (None, "text", "audio"):
+        if msg_type == "audio" or (msg_type is None and record.transcript is not None):
+            combined = _clean_raw_text(record.transcript.text) if record.transcript is not None else ""
+        elif msg_type is None and (record.attachment_refs or record.app_card_json):
+            return None
+        else:
+            combined = _clean_raw_text(record.content_text or "")
+
+        if not combined or is_noise_or_emoji_only(combined, message_type=msg_type):
+            return None
+        return combined
+
+    card = card_from_json(record.app_card_json) if record.app_card_json else None
+    if msg_type == "quote":
+        return _extract_quote_text(card, record)
+    if msg_type == "file":
+        return _extract_file_text(card, record)
+    if msg_type == "link":
+        return _extract_link_text(card, record)
+    if msg_type == "app":
+        return _extract_app_text(record)
+    return None
 
 
 def effective_char_count(text: str) -> int:

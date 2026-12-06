@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, onUnmounted, ref, watch, toRef } from "vue";
+import { computed, onUnmounted, provide, ref, watch, toRef } from "vue";
 
 import type { ExportEstimate, ExportReport, MessageSummary, ExportSummary } from "@/api/archiveApi";
 import { downloadBlob } from "@/utils/download";
@@ -12,19 +12,20 @@ import AppShell from "@/components/AppShell.vue";
 import ExportBuilderForm from "@/components/ExportBuilderForm.vue";
 import ExportHistoryList from "@/components/ExportHistoryList.vue";
 import ExportJobCard from "@/components/ExportJobCard.vue";
-import ExportReportSheet from "@/components/ExportReportSheet.vue";
 import ExportDeleteSheet from "@/components/ExportDeleteSheet.vue";
 import { useExportViewport } from "@/composables/useExportViewport";
 import "@/styles/export.css";
 import { useExportConversations } from "@/composables/workspaceModules";
 import { useJobFollower } from "@/composables/useJobFollower";
 import { useActiveJobs } from "@/composables/activeJobs";
-import { useExportBuilderStore } from "@/stores/exportBuilder";
+import { sanitizeExportTitle, useExportBuilderStore } from "@/stores/exportBuilder";
 import { useWorkspaceModuleScope } from "@/composables/workspaceModules";
+import { workspaceKey } from "@/lib/workspaceContext";
 
 const api = useArchiveApi();
 const queryClient = useQueryClient();
 const props = withDefaults(defineProps<{ mode?: "local" | "remote" }>(), { mode: "local" });
+provide(workspaceKey, props.mode);
 const workspace = useWorkspaceModuleScope(toRef(props, "mode"));
 const { accountId, accountName } = workspace;
 const store = useExportBuilderStore();
@@ -32,19 +33,24 @@ const follower = useJobFollower(api);
 const viewport = useExportViewport();
 const pageTab = ref<"new" | "history">("new");
 const searchFocused = ref(false);
+const dismissJob = (): void => {
+  follower.stop();
+  follower.job.value = null;
+  store.clearFollowing();
+};
 const openNewExport = (): void => {
   pageTab.value = "new";
   searchFocused.value = false;
+  deletionNotice.value = null;
   const status = follower.job.value?.status;
   if (status === "completed") {
+    store.customTitle = null;
     store.dateOverrides = {};
     store.setPeriod("month");
   }
   store.step = 1;
-  if (status === "completed" || status === "failed" || status === "cancelled") {
-    follower.stop();
-    follower.job.value = null;
-    store.clearFollowing();
+  if (status === "completed" || status === "failed" || status === "interrupted" || status === "cancelled") {
+    dismissJob();
   }
 };
 
@@ -87,7 +93,6 @@ const previewLoading = ref(false);
 const previewCursor = ref<string | null>(null);
 const previewConversationId = ref<string | null>(null);
 let previewRequest = 0;
-const resultReport = ref<ExportReport | null>(null);
 const resultBusy = ref(false);
 const deleting = ref(false);
 const deleteTarget = ref<ExportSummary | null>(null);
@@ -107,20 +112,30 @@ const requestDelete = (id: string): void => {
   if (deleting.value || resultBusy.value) return;
   const item = historyQuery.data.value?.find(record => record.id === id);
   if (item === undefined || item.status === "running") return;
-  closeReport();
   deletionNotice.value = null;
   deleteError.value = null;
   deleteTarget.value = item;
 };
-const reportOpen = ref(false);
-const reportLoading = ref(false);
-const reportError = ref<string | null>(null);
-const reportTitle = ref("");
-const reportId = ref<string | null>(null);
-let reportSequence = 0;
-const closeReport = (): void => {
-  reportSequence += 1; reportOpen.value = false; reportLoading.value = false;
-  reportError.value = null; resultReport.value = null; reportId.value = null; reportTitle.value = "";
+// Backward-compatible inline report hydration when talking to an older backend
+// whose GET /api/v1/exports items do not yet include the `report` field.
+const fallbackReports = ref<Record<string, ExportReport>>({});
+const fallbackReportLoading = ref<Record<string, boolean>>({});
+const fallbackReportErrors = ref<Record<string, string>>({});
+let reportSession = 0;
+const clearFallbackReports = (): void => {
+  reportSession += 1;
+  fallbackReports.value = {};
+  fallbackReportLoading.value = {};
+  fallbackReportErrors.value = {};
+};
+const dropFallbackReport = (id: string): void => {
+  const { [id]: _r, ...nextReports } = fallbackReports.value;
+  const { [id]: _l, ...nextLoading } = fallbackReportLoading.value;
+  const { [id]: _e, ...nextErrors } = fallbackReportErrors.value;
+  void _r; void _l; void _e;
+  fallbackReports.value = nextReports;
+  fallbackReportLoading.value = nextLoading;
+  fallbackReportErrors.value = nextErrors;
 };
 const scopeKey = computed(() => JSON.stringify([workspace.identity.value, accountId.value, store.conversationIds, store.allConversations,
   store.period === "all" ? null : [store.dateFromInput, store.dateToInput],
@@ -161,7 +176,7 @@ const confirmDelete = async (): Promise<void> => {
       follower.stop();follower.job.value=null;store.clearFollowing();
       resetPreview();estimate.value=null;
     }
-    closeReport();
+    dropFallbackReport(target.id);
     deleteTarget.value=null;
     deletionNotice.value=result.legacy_job_history_retained
       ? "导出产物与记录已清理。旧任务没有导出关联，已保留以避免误删。"
@@ -227,6 +242,11 @@ const runEstimate = async (): Promise<void> => {
     const scope = store.scopeFor(account);
     const result = await api.estimateExport(scope);
     if (key !== scopeKey.value || store.step !== 2) return;
+    if (result.conversations !== undefined) {
+      for (const chat of result.conversations) {
+        if (chat.display_name) store.conversationNames[chat.conversation_id] = chat.display_name;
+      }
+    }
     estimate.value = result;
     store.step = 3;
     void loadPreview(result.conversations?.[0]?.conversation_id ?? (store.allConversations ? null : store.conversationIds[0] ?? null));
@@ -243,6 +263,7 @@ const startExport = async (): Promise<void> => {
   if (account === null || creating.value || runningExport.value !== null || !store.hasScope || !store.validDates || estimate.value === null || estimate.value.message_count === 0) return;
   creating.value = true;
   actionError.value = null;
+  deletionNotice.value = null;
   try {
     const created = await api.createExport(store.scopeFor(account), "html");
     if (identity !== workspace.identity.value) return;
@@ -267,7 +288,7 @@ watch(workspace.identity, (identity) => {
   follower.stop();
   follower.job.value = null;
   store.bindWorkspace(identity);
-  closeReport();
+  clearFallbackReports();
   pageTab.value = "new";
   searchFocused.value = false;
   searchText.value = "";
@@ -279,29 +300,57 @@ onUnmounted(() => {
   deleteSequence+=1;
   revokeDownloads();
   follower.stop();
-  reportSequence += 1;
+  clearFallbackReports();
 });
 
-const getReport = async (id: string): Promise<void> => {
+const hydrateReport = async (id: string): Promise<void> => {
   const account = accountId.value;
   const identity = workspace.identity.value;
-  if (account === null) return;
-  const sequence = ++reportSequence;
-  reportId.value = id;
-  const item = historyQuery.data.value?.find(record => record.id === id);
-  reportTitle.value = typeof item?.scope.title === "string" ? item.scope.title : "聊天记录";
-  reportOpen.value = true;
-  reportLoading.value = true;
-  reportError.value = null;
-  resultReport.value = null;
-  const isCurrent = (): boolean => sequence === reportSequence && reportOpen.value
-    && account === accountId.value && identity === workspace.identity.value;
+  if (account === null || typeof api.getExportReport !== "function") return;
+  const session = reportSession;
+  fallbackReportLoading.value = { ...fallbackReportLoading.value, [id]: true };
+  if (id in fallbackReportErrors.value) {
+    const { [id]: _old, ...rest } = fallbackReportErrors.value;
+    void _old;
+    fallbackReportErrors.value = rest;
+  }
+  const isCurrent = (): boolean =>
+    session === reportSession && account === accountId.value && identity === workspace.identity.value;
   try {
     const report = await api.getExportReport(id, account);
-    if (isCurrent()) resultReport.value = report;
-  } catch (error: unknown) { if (isCurrent()) reportError.value = messageOf(error); }
-  finally { if (isCurrent()) reportLoading.value = false; }
+    if (isCurrent()) {
+      fallbackReports.value = { ...fallbackReports.value, [id]: report };
+    }
+  } catch (error: unknown) {
+    if (isCurrent()) {
+      fallbackReportErrors.value = { ...fallbackReportErrors.value, [id]: messageOf(error) };
+    }
+  } finally {
+    if (isCurrent()) {
+      const { [id]: _done, ...rest } = fallbackReportLoading.value;
+      void _done;
+      fallbackReportLoading.value = rest;
+    }
+  }
 };
+watch([pageTab, () => historyQuery.data.value, workspace.identity, accountId], ([tab, items, _identity, account]) => {
+  void _identity;
+  if (tab !== "history" || account === null || items === undefined || typeof api.getExportReport !== "function") return;
+  for (const item of items) {
+    if (
+      item.status === "ready"
+      && item.format === "html"
+      && item.bundle_available === true
+      && !item.deletion_pending
+      && item.report === undefined
+      && !(item.id in fallbackReports.value)
+      && !fallbackReportLoading.value[item.id]
+      && !(item.id in fallbackReportErrors.value)
+    ) {
+      void hydrateReport(item.id);
+    }
+  }
+}, { immediate: true });
 const downloadResult = async (id: string): Promise<void> => {
   const account = accountId.value;
   const identity = workspace.identity.value;
@@ -313,7 +362,7 @@ const downloadResult = async (id: string): Promise<void> => {
     if (account !== accountId.value || identity !== workspace.identity.value) return;
     const item = historyQuery.data.value?.find(record => record.id === id);
     const title = item?.scope.title;
-    const label = typeof title === "string" ? title.replace(/[\\/:*?"<>|]/g, "").trim().slice(0, 80) : "聊天记录";
+    const label = typeof title === "string" ? sanitizeExportTitle(title) : "聊天记录";
     const revokers = downloadUrls.get(id) ?? new Set<() => void>();
     const revoke = downloadBlob(blob, `${label || "聊天记录"}.zip`, { revokeAfterMs: 60_000 });
     revokers.add(revoke);
@@ -334,6 +383,7 @@ const openFolder = async (id: string): Promise<void> => {
 };
 watch(() => follower.job.value?.status, (status) => {
   if (status === "completed" && follower.job.value?.source_account_id === accountId.value) {
+    deletionNotice.value = null;
     pageTab.value = "history";
     searchFocused.value = false;
   }
@@ -378,7 +428,6 @@ const jobFocused = computed(() => {
   >
     <section
       class="export-page"
-      :inert="reportOpen"
     >
       <header class="export-page-heading">
         <h1 class="page-title">
@@ -423,6 +472,7 @@ const jobFocused = computed(() => {
             @pause="pauseJob"
             @resume="resumeJob"
             @cancel="cancelJob"
+            @dismiss="dismissJob"
           />
         </div>
         <div
@@ -468,13 +518,17 @@ const jobFocused = computed(() => {
           v-else
           class="export-history-area"
         >
-          <p
+          <AppNotice
             v-if="deletionNotice !== null"
-            role="status"
-            class="export-note"
+            tone="neutral"
+            layout="bar"
+            dismissible
+            dismiss-label="关闭清理提示"
+            class="export-deletion-notice"
+            @dismiss="deletionNotice = null"
           >
             {{ deletionNotice }}
-          </p>
+          </AppNotice>
           <AppNotice
             v-if="actionError !== null"
             tone="danger"
@@ -489,24 +543,18 @@ const jobFocused = computed(() => {
             :busy="resultBusy || deleting"
             :loading="historyQuery.isLoading.value"
             :error-text="historyErrorText"
+            :fallback-reports="fallbackReports"
+            :fallback-report-loading="fallbackReportLoading"
+            :fallback-report-errors="fallbackReportErrors"
             @download="downloadResult"
             @folder="openFolder"
-            @report="getReport"
+            @retry-report="hydrateReport"
             @retry="historyQuery.refetch()"
             @delete="requestDelete"
           />
         </div>
       </div>
     </section>
-    <ExportReportSheet
-      :open="reportOpen"
-      :title="reportTitle"
-      :report="resultReport"
-      :loading="reportLoading"
-      :error-text="reportError"
-      @close="closeReport"
-      @retry="reportId !== null && getReport(reportId)"
-    />
     <ExportDeleteSheet
       :open="deleteTarget !== null"
       :title="typeof deleteTarget?.scope.title === 'string' ? deleteTarget.scope.title : '聊天记录'"

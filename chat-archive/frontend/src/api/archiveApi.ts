@@ -36,6 +36,8 @@ export type ConversationPage = components["schemas"]["ConversationPage"];
 export type AgentAccessStatus = components["schemas"]["AgentAccessStatus"];
 export type AgentAccessGrant = components["schemas"]["AgentAccessGrant"];
 export type AgentChatScope = components["schemas"]["AgentChatScope"];
+export type CreateAgentSelectionHandoffRequest = components["schemas"]["CreateAgentSelectionHandoffRequest"];
+export type AgentSelectionHandoff = components["schemas"]["AgentSelectionHandoff"];
 export type ConversationMember = components["schemas"]["ConversationMember"];
 export type ConversationMemberPage = components["schemas"]["ConversationMemberPage"];
 export type ContactSummary = components["schemas"]["ContactSummary"];
@@ -342,6 +344,7 @@ export interface ArchiveApi {
   discardAgentLinkEdit(id: string): Promise<void>;
   getAgentAdditions(ticket: string): Promise<{ grant: AgentAccessGrant; conversation_ids: string[] }>;
   resolveAgentAdditions(ticket: string, allow: boolean): Promise<AgentAccessGrant>;
+  createAgentSelectionHandoff?(input: CreateAgentSelectionHandoffRequest): Promise<AgentSelectionHandoff>;
   listRemoteConversations(options?: RemoteListOptions): Promise<RemoteConversationPage>;
   /**
    * 一条远程会话的身份（记录模型 v6，PSU-2.44）。
@@ -1130,6 +1133,12 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     async resolveAgentAdditions(ticket, allow) {
       return unwrap(await client.POST("/api/v1/agent-access/additions/{ticket}", {
         params: { path: { ticket } }, headers: requestHeaders(), body: { allow },
+      }));
+    },
+    async createAgentSelectionHandoff(input) {
+      return unwrap(await client.POST("/api/v1/agent-access/selections", {
+        headers: requestHeaders(),
+        body: input,
       }));
     },
     async bootstrap() {

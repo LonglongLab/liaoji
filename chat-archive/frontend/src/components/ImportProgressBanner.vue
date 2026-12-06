@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
-import { computed, ref, watch } from "vue";
+import { ChevronDown } from "@lucide/vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import type { Job } from "@/api/archiveApi";
@@ -19,7 +20,9 @@ const api = useArchiveApi();
 const store = useOnboardingStore();
 const router = useRouter();
 
-const collapsed = ref(false);
+// 顶栏胶囊默认收起详情浮层，避免后台自动更新打断浏览或推动整页布局（PSU-2.302）。
+const detailsOpen = ref(false);
+const host = ref<HTMLElement | null>(null);
 // 完成态只在"本会话内看着它完成"时提示一次;应用启动时读到的历史完成
 // 任务不弹——那不是新信息。
 const completedJobId = ref<string | null>(null);
@@ -40,8 +43,6 @@ const pausedJob = computed<Job | null>(() => {
     : null;
 });
 
-// 横幅一出现就确保跟随循环在跑:用户可能直接刷新进主界面,此时没有任何
-// 视图启动过 followJob。
 watch(
   activeJob,
   (current) => {
@@ -62,8 +63,8 @@ watch(
     ) {
       completedJobId.value = id;
     }
-    if (id !== previousId) {
-      collapsed.value = false;
+    if (id === null || (id !== previousId && status !== "failed" && status !== "paused")) {
+      detailsOpen.value = false;
     }
   },
 );
@@ -75,12 +76,6 @@ const showCompleted = computed(
     job.value.id !== dismissedJobId.value,
 );
 
-// 分母从**两个**字段里取（PSU-2.107）。导入的总数一直报在段级
-// `stage_progress_total` 上（`import_worker` 在 messages 段传它），而作业级的
-// `progress_total` 从来没被填过——这里从前只读后者，所以真机上永远没有百分比。
-//
-// 分子分母的配对交给 `jobProgressOf`（PSU-2.109）：回落到段级分母时分子也得是
-// 段级的，这里从前是拿作业级的分子除段级的分母，今天恰好相等而已。
 const progress = computed<JobProgress | null>(() =>
   activeJob.value === null ? null : jobProgressOf(activeJob.value),
 );
@@ -108,154 +103,293 @@ const progressText = computed(() => {
   if (current === null) return "";
   const format = new Intl.NumberFormat("zh-CN");
   const here = progress.value;
-  // 没有分母时照旧只报已导入的条数——不编一个百分比出来。
   if (here === null) return `${format.format(current.progress_current)} 条`;
-  // 单位跟着分母走（PSU-2.110）。`decrypting` 段报的是字节，真机实测
-  // `0/110592 bytes`——照「条」印出来就是「0 / 110,592 条」，一句假话。
   if (here.unit === "bytes") return `${formatBytes(here.done)} / ${formatBytes(here.total)}`;
   return `${format.format(here.done)} / ${format.format(here.total)} 条`;
 });
 
-// 自动同步排的那一轮与人点的走同一条路，横幅也照常出现（PA-PAGE-011）。
-// 加两个字是为了让「我没点过它怎么在跑」这个问题当场有答案。
 const AUTO_PREFIX = "自动 · ";
-const autoPrefix = (job: Job | null): string =>
-  job?.trigger === "auto" ? AUTO_PREFIX : "";
+const autoPrefix = (current: Job | null): string =>
+  current?.trigger === "auto" ? AUTO_PREFIX : "";
 
 const stageText = computed(() => {
   const current = activeJob.value;
   if (current === null) return "";
   const prefix = autoPrefix(current);
   if (current.stage === "decrypting") return `${prefix}正在读取与解密`;
+  if (current.trigger === "auto") return `${prefix}正在更新本机档案`;
   return `${prefix}历史消息仍在导入`;
 });
 
+const pillLabel = computed(() => {
+  const current = activeJob.value;
+  if (current === null) return "";
+  const base = current.trigger === "auto" ? "自动更新" : "导入中";
+  return percent.value !== null ? `${base} ${String(percent.value)}%` : `${base}…`;
+});
+
+const completedText = computed(() =>
+  job.value?.trigger === "auto" ? "本机档案已更新" : "历史消息导入完成",
+);
+
+const toggleDetails = (): void => {
+  detailsOpen.value = !detailsOpen.value;
+};
+
+const closeDetails = (): void => {
+  detailsOpen.value = false;
+};
+
 const reopenProgress = (): void => {
-  // 横幅显示的一定是在跑的那个；但点下去的这一刻它可能刚好跑完——那就不进
-  // 开始页，进去是一张没有出口的「已完成」卡。
+  detailsOpen.value = false;
   if (store.reopenImportProgress()) void router.push("/start");
 };
 
 const dismissCompleted = (): void => {
   dismissedJobId.value = completedJobId.value;
 };
+
+const onDocumentPointerDown = (event: PointerEvent): void => {
+  if (!detailsOpen.value) return;
+  const target = event.target;
+  if (target instanceof Node && host.value !== null && !host.value.contains(target)) {
+    detailsOpen.value = false;
+  }
+};
+
+const onDocumentKeyDown = (event: KeyboardEvent): void => {
+  if (event.key === "Escape" && detailsOpen.value) {
+    event.preventDefault();
+    detailsOpen.value = false;
+  }
+};
+
+onMounted(() => {
+  globalThis.document.addEventListener("pointerdown", onDocumentPointerDown);
+  globalThis.document.addEventListener("keydown", onDocumentKeyDown);
+});
+
+onBeforeUnmount(() => {
+  globalThis.document.removeEventListener("pointerdown", onDocumentPointerDown);
+  globalThis.document.removeEventListener("keydown", onDocumentKeyDown);
+});
 </script>
 
 <template>
-  <!-- 进行中:常驻横幅,可折叠成小徽标,绝不假装完成。 -->
   <div
-    v-if="activeJob !== null && !collapsed"
-    class="import-banner is-active"
-    role="status"
-    aria-live="polite"
-    data-testid="import-banner"
+    v-if="activeJob !== null"
+    ref="host"
+    class="task-pill-wrap"
   >
-    <span
-      class="import-banner-spinner"
-      aria-hidden="true"
-    />
-    <!-- 反馈录屏放行（登记在 lib/feedbackUnmaskRegistry.ts）：这一段里全是
-         阶段名、日期、条数与百分比，逐个标而不是标在 .import-banner-copy 上
-         ——放行按祖先链生效，标在容器上等于把以后加进来的东西也一并放了。 -->
-    <span class="import-banner-copy">
-      <strong data-feedback-unmask="import-stage">{{ stageText }}</strong>
+    <button
+      class="task-pill-trigger is-active"
+      type="button"
+      aria-haspopup="dialog"
+      :aria-expanded="detailsOpen ? 'true' : 'false'"
+      :aria-label="detailsOpen ? '收起导入进度详情' : '展开导入进度详情'"
+      data-testid="import-banner-collapsed"
+      data-feedback-unmask="import-collapsed"
+      @click="toggleDetails"
+    >
       <span
-        v-if="coverageText"
-        data-testid="import-banner-coverage"
-        data-feedback-unmask="import-coverage"
-      >{{ coverageText }}</span>
+        class="import-banner-spinner"
+        aria-hidden="true"
+      />
+      <span class="task-pill-label">{{ pillLabel }}</span>
+      <ChevronDown
+        class="task-pill-chevron"
+        :class="{ 'is-open': detailsOpen }"
+        :size="14"
+        :stroke-width="2"
+        aria-hidden="true"
+      />
       <span
-        data-testid="import-banner-progress"
-        data-feedback-unmask="import-progress"
-      >{{ progressText }}<template v-if="percent !== null">（{{ percent }}%）</template></span>
-      <span
-        v-if="etaText !== null"
-        data-testid="import-banner-eta"
-        data-feedback-unmask="import-eta"
-      >{{ etaText }}</span>
-    </span>
-    <span class="import-banner-actions">
-      <AppAction
-        class="text-action"
-        type="button"
-        @click="reopenProgress"
+        class="task-pill-track"
+        aria-hidden="true"
       >
-        查看详情
-      </AppAction>
-      <AppAction
-        class="text-action"
-        type="button"
-        aria-label="折叠导入进度横幅"
-        @click="collapsed = true"
+        <span
+          class="task-pill-fill"
+          :class="{ 'is-indeterminate': percent === null }"
+          :style="percent !== null ? { width: `${String(percent)}%` } : undefined"
+        />
+      </span>
+    </button>
+
+    <div
+      v-if="detailsOpen"
+      class="task-pill-popover is-active"
+      role="status"
+      aria-live="polite"
+      data-testid="import-banner"
+    >
+      <div class="task-popover-head">
+        <strong data-feedback-unmask="import-stage">{{ stageText }}</strong>
+        <span
+          v-if="percent !== null"
+          class="task-popover-percent"
+        >{{ percent }}%</span>
+      </div>
+      <div
+        class="task-popover-track"
+        aria-hidden="true"
       >
-        折叠
-      </AppAction>
-    </span>
+        <div
+          class="task-popover-fill"
+          :class="{ 'is-indeterminate': percent === null }"
+          :style="percent !== null ? { width: `${String(percent)}%` } : undefined"
+        />
+      </div>
+      <div class="task-popover-meta">
+        <span
+          v-if="coverageText"
+          data-testid="import-banner-coverage"
+          data-feedback-unmask="import-coverage"
+        >{{ coverageText }}</span>
+        <span
+          data-testid="import-banner-progress"
+          data-feedback-unmask="import-progress"
+        >{{ progressText }}<template v-if="percent !== null">（{{ percent }}%）</template></span>
+        <span
+          v-if="etaText !== null"
+          data-testid="import-banner-eta"
+          data-feedback-unmask="import-eta"
+        >{{ etaText }}</span>
+      </div>
+      <div class="task-popover-actions">
+        <AppAction
+          class="text-action"
+          type="button"
+          @click="reopenProgress"
+        >
+          查看详情
+        </AppAction>
+        <AppAction
+          class="text-action"
+          type="button"
+          aria-label="折叠导入进度横幅"
+          @click="closeDetails"
+        >
+          收起
+        </AppAction>
+      </div>
+    </div>
   </div>
-  <button
-    v-else-if="activeJob !== null"
-    class="import-banner is-collapsed"
-    type="button"
-    aria-label="展开导入进度横幅"
-    data-testid="import-banner-collapsed"
-    data-feedback-unmask="import-collapsed"
-    @click="collapsed = false"
-  >
-    导入中<template v-if="percent !== null">
-      {{ percent }}%
-    </template>…
-  </button>
 
   <div
     v-else-if="pausedJob !== null"
-    class="import-banner is-paused"
-    role="status"
-    data-testid="import-banner-paused"
+    ref="host"
+    class="task-pill-wrap"
   >
-    <span class="import-banner-copy">
-      <strong>{{ autoPrefix(pausedJob) }}导入已暂停</strong>
-      <span>历史消息尚未导完，已归档内容可正常浏览。</span>
-    </span>
-    <AppAction
-      class="text-action"
+    <button
+      class="task-pill-trigger is-paused"
       type="button"
-      @click="reopenProgress"
+      aria-haspopup="dialog"
+      :aria-expanded="detailsOpen ? 'true' : 'false'"
+      data-testid="import-banner-paused-trigger"
+      @click="toggleDetails"
     >
-      前往处理
-    </AppAction>
+      <span class="task-pill-label">{{ autoPrefix(pausedJob) }}导入已暂停</span>
+      <ChevronDown
+        class="task-pill-chevron"
+        :class="{ 'is-open': detailsOpen }"
+        :size="14"
+        :stroke-width="2"
+        aria-hidden="true"
+      />
+    </button>
+    <div
+      v-if="detailsOpen"
+      class="task-pill-popover is-paused"
+      role="status"
+      data-testid="import-banner-paused"
+    >
+      <div class="task-popover-head">
+        <strong>{{ autoPrefix(pausedJob) }}导入已暂停</strong>
+      </div>
+      <p class="task-popover-note">
+        历史消息尚未导完，已归档内容可正常浏览。
+      </p>
+      <div class="task-popover-actions">
+        <AppAction
+          class="text-action"
+          type="button"
+          @click="reopenProgress"
+        >
+          前往处理
+        </AppAction>
+        <AppAction
+          class="text-action"
+          type="button"
+          @click="closeDetails"
+        >
+          收起
+        </AppAction>
+      </div>
+    </div>
   </div>
 
   <div
     v-else-if="failedJob !== null"
-    class="import-banner is-failed"
-    role="alert"
-    data-testid="import-banner-failed"
+    ref="host"
+    class="task-pill-wrap"
   >
-    <span class="import-banner-copy">
-      <!-- 错误码是后端定义的枚举，不含归档内容。 -->
-      <strong data-feedback-unmask="error-code">{{ autoPrefix(failedJob) }}导入未完成（{{ failedJob.error_code ?? "未知错误" }}）</strong>
-      <span>已归档内容保留，可重新设置归档继续。</span>
-    </span>
-    <AppAction
-      class="text-action"
+    <button
+      class="task-pill-trigger is-failed"
       type="button"
-      @click="reopenProgress"
+      aria-haspopup="dialog"
+      :aria-expanded="detailsOpen ? 'true' : 'false'"
+      data-testid="import-banner-failed-trigger"
+      @click="toggleDetails"
     >
-      前往处理
-    </AppAction>
+      <span class="task-pill-label">{{ autoPrefix(failedJob) }}导入未完成</span>
+      <ChevronDown
+        class="task-pill-chevron"
+        :class="{ 'is-open': detailsOpen }"
+        :size="14"
+        :stroke-width="2"
+        aria-hidden="true"
+      />
+    </button>
+    <div
+      v-if="detailsOpen"
+      class="task-pill-popover is-failed"
+      role="alert"
+      data-testid="import-banner-failed"
+    >
+      <div class="task-popover-head">
+        <strong data-feedback-unmask="error-code">{{ autoPrefix(failedJob) }}导入未完成（{{ failedJob.error_code ?? "未知错误" }}）</strong>
+      </div>
+      <p class="task-popover-note">
+        已归档内容保留，可重新设置归档继续。
+      </p>
+      <div class="task-popover-actions">
+        <AppAction
+          class="text-action"
+          type="button"
+          @click="reopenProgress"
+        >
+          前往处理
+        </AppAction>
+        <AppAction
+          class="text-action"
+          type="button"
+          @click="closeDetails"
+        >
+          收起
+        </AppAction>
+      </div>
+    </div>
   </div>
 
   <div
     v-else-if="showCompleted"
-    class="import-banner is-completed"
+    class="task-pill-static is-completed"
     role="status"
     data-testid="import-banner-completed"
   >
-    <span class="import-banner-copy">
-      <strong>历史消息导入完成</strong>
-    </span>
+    <span class="task-pill-label">{{ completedText }}</span>
     <AppAction
-      class="text-action"
+      class="text-action task-pill-dismiss"
       type="button"
       @click="dismissCompleted"
     >

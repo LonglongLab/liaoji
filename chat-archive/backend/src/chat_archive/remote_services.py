@@ -493,6 +493,11 @@ class RemoteArchiveFacade:
         self._health_flights: dict[tuple[str, str, str, bytes], Future[RemoteHealthView]] = {}
         self._health_closed = False
         self._health_epoch = 0
+        # 复用默认工厂的 `HttpRemoteArchiveClient` 及其线程安全 `HttpConnectionPool`（PSU-2.303）。
+        # 每次调用仍先经 `_load_credentials()` 实时核验凭据；凭据变更、清除或停机时立即关闭旧池。
+        self._client_lock = threading.Lock()
+        self._pooled_client_key: tuple[str, str, str, bytes] | None = None
+        self._pooled_client: RemoteArchiveTransport | None = None
 
 
     def status(self) -> RemoteStatusView:
@@ -691,7 +696,7 @@ class RemoteArchiveFacade:
     def shared_health(self) -> RemoteHealthView:
         """Coalesce concurrent status reads only; never cache success for destructive actions."""
         profile, token, client = self._client()
-        key = (profile.base_url, profile.archive_id, profile.device_id, hashlib.sha256(token.value.encode()).digest())
+        key = self._credential_key(profile, token)
         with self._health_lock:
             if self._health_closed:
                 raise ArchiveError(ErrorCode.REMOTE_UNAVAILABLE)
@@ -705,8 +710,7 @@ class RemoteArchiveFacade:
             try:
                 value = self._read_health(profile, client)
                 loaded = self._load_credentials(required=False)
-                current_key = None if loaded is None else (loaded[0].base_url, loaded[0].archive_id,
-                    loaded[0].device_id, hashlib.sha256(loaded[1].value.encode()).digest())
+                current_key = None if loaded is None else self._credential_key(loaded[0], loaded[1])
                 with self._health_lock:
                     if self._health_closed or epoch != self._health_epoch or key != current_key:
                         raise ArchiveError(ErrorCode.REMOTE_UNAVAILABLE)
@@ -730,6 +734,7 @@ class RemoteArchiveFacade:
             self._health_closed = True
             self._health_epoch += 1
             self._health_flights.clear()
+        self._close_pooled_client()
 
     def _read_health(self, profile: RemoteDeviceProfile, client: RemoteArchiveTransport) -> RemoteHealthView:
         try:
@@ -1879,17 +1884,66 @@ class RemoteArchiveFacade:
         except (ArchiveError, RemoteArchiveError):
             return False
 
+    @staticmethod
+    def _credential_key(
+        profile: RemoteDeviceProfile,
+        token: DeviceToken,
+    ) -> tuple[str, str, str, bytes]:
+        return (
+            profile.base_url,
+            profile.archive_id,
+            profile.device_id,
+            hashlib.sha256(token.value.encode("utf-8")).digest(),
+        )
+
+    @staticmethod
+    def _close_client_best_effort(client: RemoteArchiveTransport | None) -> None:
+        if client is None:
+            return
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+    def _close_pooled_client(self) -> None:
+        with self._client_lock:
+            previous = self._pooled_client
+            self._pooled_client = None
+            self._pooled_client_key = None
+        self._close_client_best_effort(previous)
+
     def _client(
         self,
     ) -> tuple[RemoteDeviceProfile, DeviceToken, RemoteArchiveTransport]:
         loaded = self._load_credentials(required=True)
         assert loaded is not None
         profile, token = loaded
+        if self._services.client_factory is not _default_client_factory:
+            try:
+                client = self._services.client_factory(profile, token)
+            except ValueError:
+                raise ArchiveError(ErrorCode.REMOTE_CREDENTIALS_UNAVAILABLE) from None
+            return profile, token, client
+
+        key = self._credential_key(profile, token)
+        with self._client_lock:
+            if self._pooled_client is not None and self._pooled_client_key == key:
+                return profile, token, self._pooled_client
         try:
-            client = self._services.client_factory(profile, token)
+            fresh = self._services.client_factory(profile, token)
         except ValueError:
             raise ArchiveError(ErrorCode.REMOTE_CREDENTIALS_UNAVAILABLE) from None
-        return profile, token, client
+        stale: RemoteArchiveTransport | None = None
+        with self._client_lock:
+            if self._pooled_client is not None and self._pooled_client_key == key:
+                active = self._pooled_client
+                stale = fresh
+            else:
+                stale = self._pooled_client
+                self._pooled_client = fresh
+                self._pooled_client_key = key
+                active = fresh
+        self._close_client_best_effort(stale)
+        return profile, token, active
 
     def _load_credentials(
         self,
@@ -1899,8 +1953,10 @@ class RemoteArchiveFacade:
         try:
             loaded = self._services.credentials.get()
         except (OSError, UnicodeError):
+            self._close_pooled_client()
             raise ArchiveError(ErrorCode.REMOTE_CREDENTIALS_UNAVAILABLE) from None
         if loaded is None:
+            self._close_pooled_client()
             if required:
                 raise ArchiveError(ErrorCode.REMOTE_NOT_CONFIGURED)
             return None
@@ -1913,6 +1969,7 @@ class RemoteArchiveFacade:
                 token.value,
             )
         ):
+            self._close_pooled_client()
             raise ArchiveError(ErrorCode.REMOTE_CREDENTIALS_UNAVAILABLE)
         return profile, token
 

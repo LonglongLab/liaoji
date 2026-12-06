@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.domain.reply_preview import ReplyPreviewRecord
 from chat_archive.ports.metadata import RecordTranscript, StoredRecord
 from chat_archive.server.semantic.canary import (
     probe_provider,
@@ -27,6 +28,7 @@ from chat_archive.server.semantic.chunking import (
     normalize_account_id,
     rechunk_dirty_windows,
 )
+from chat_archive.server.semantic.dedup import SemanticHitDeduplicator, semantic_fetch_limit
 from chat_archive.server.semantic.models import (
     BGE_BASE_ZH_DIM,
     BGE_BASE_ZH_MODEL_FAMILY,
@@ -116,6 +118,18 @@ def _row_to_stored_record(row: sqlite3.Row) -> StoredRecord:
             engine=str(row["transcript_engine"] or ""),
             low_confidence=bool(row["transcript_low_confidence"]),
         )
+    reply_to_key = None if row["reply_to_key"] is None else str(row["reply_to_key"])
+    reply_preview_text = row["reply_preview_text"]
+    reply_preview: ReplyPreviewRecord | None = None
+    if reply_to_key is not None and isinstance(reply_preview_text, str) and reply_preview_text:
+        raw_reply_type = row["reply_preview_type"]
+        reply_preview = ReplyPreviewRecord(
+            record_key=reply_to_key,
+            sender_display_name=None,
+            content_text=reply_preview_text,
+            message_type=None if raw_reply_type is None else str(raw_reply_type),
+            attachment_refs=(),
+        )
     return StoredRecord(
         record_key=str(row["record_key"]),
         conversation_id=str(row["conversation_id"]),
@@ -130,7 +144,7 @@ def _row_to_stored_record(row: sqlite3.Row) -> StoredRecord:
         is_self=None if raw_is_self is None else bool(raw_is_self),
         message_type=None if row["message_type"] is None else str(row["message_type"]),
         app_card_json=None if row["app_card_json"] is None else str(row["app_card_json"]),
-        reply_to_key=None if row["reply_to_key"] is None else str(row["reply_to_key"]),
+        reply_to_key=reply_to_key,
         source_sequence=int(row["source_sequence"] or 0),
         source_local_id=int(row["source_local_id"] or 0),
         attachment_refs=_decode_attachment_refs(row["attachment_refs"]),
@@ -138,6 +152,7 @@ def _row_to_stored_record(row: sqlite3.Row) -> StoredRecord:
             None if row["source_account_id"] is None else str(row["source_account_id"])
         ),
         transcript=transcript,
+        reply_preview=reply_preview,
     )
 
 
@@ -1169,7 +1184,25 @@ class SemanticService:
                        r.app_card_json, r.reply_to_key, r.source_sequence,
                        r.source_local_id, r.attachment_refs, r.source_account_id,
                        t.text AS transcript_text, t.engine AS transcript_engine,
-                       t.low_confidence AS transcript_low_confidence
+                       t.low_confidence AS transcript_low_confidence,
+                       CASE WHEN r.reply_to_key IS NOT NULL THEN (
+                           SELECT p.content_text
+                           FROM archive_records AS p
+                           WHERE p.archive_id = r.archive_id
+                             AND p.record_key = r.reply_to_key
+                             AND p.conversation_id = r.conversation_id
+                             AND COALESCE(p.source_account_id, '') = COALESCE(r.source_account_id, '')
+                           LIMIT 1
+                       ) END AS reply_preview_text,
+                       CASE WHEN r.reply_to_key IS NOT NULL THEN (
+                           SELECT p.message_type
+                           FROM archive_records AS p
+                           WHERE p.archive_id = r.archive_id
+                             AND p.record_key = r.reply_to_key
+                             AND p.conversation_id = r.conversation_id
+                             AND COALESCE(p.source_account_id, '') = COALESCE(r.source_account_id, '')
+                           LIMIT 1
+                       ) END AS reply_preview_type
                 FROM archive_records AS r
                 LEFT JOIN archive_transcripts AS t
                   ON t.archive_id = r.archive_id
@@ -1428,11 +1461,7 @@ class SemanticService:
 
             q_vec = query_vecs[0]
             min_score = runtime_cfg.min_score_threshold
-            fetch_limit = (
-                min(100, max(limit * 3, limit + 10))
-                if (date_from is not None or date_to is not None)
-                else limit
-            )
+            fetch_limit = semantic_fetch_limit(limit)
             try:
                 if not resolved_convs:
                     hits = store.search(
@@ -1464,7 +1493,7 @@ class SemanticService:
                     hits = sorted(
                         merged_by_id.values(),
                         key=lambda item: (-item.score, -item.end_created_at, item.chunk_id),
-                    )[:fetch_limit]
+                    )
             except SemanticSpaceMismatchError as exc:
                 with self._state_lock:
                     self._space_mismatch_error = exc
@@ -1482,8 +1511,11 @@ class SemanticService:
 
             meta_conn = self._open_metadata_ro()
             try:
+                deduper = SemanticHitDeduplicator()
                 hydrated: list[dict[str, object]] = []
                 for hit in hits:
+                    if deduper.is_duplicate(hit):
+                        continue
                     item = self._hydrate_hit(
                         meta_conn,
                         archive_id,
@@ -1492,10 +1524,16 @@ class SemanticService:
                         date_from=date_from,
                         date_to=date_to,
                     )
-                    if item is not None:
-                        hydrated.append(item)
-                        if len(hydrated) >= limit:
-                            break
+                    if item is None:
+                        continue
+                    raw_anchor = item.get("anchor_record_key")
+                    resolved_anchor = str(raw_anchor) if isinstance(raw_anchor, str) and raw_anchor else None
+                    if deduper.is_duplicate(hit, resolved_anchor=resolved_anchor):
+                        continue
+                    deduper.accept(hit, resolved_anchor=resolved_anchor)
+                    hydrated.append(item)
+                    if len(hydrated) >= limit:
+                        break
             finally:
                 if meta_conn is not None:
                     meta_conn.close()
@@ -1685,7 +1723,25 @@ class SemanticService:
                    r.app_card_json, r.reply_to_key, r.source_sequence,
                    r.source_local_id, r.attachment_refs, r.source_account_id,
                    t.text AS transcript_text, t.engine AS transcript_engine,
-                   t.low_confidence AS transcript_low_confidence
+                   t.low_confidence AS transcript_low_confidence,
+                   CASE WHEN r.reply_to_key IS NOT NULL THEN (
+                       SELECT p.content_text
+                       FROM archive_records AS p
+                       WHERE p.archive_id = r.archive_id
+                         AND p.record_key = r.reply_to_key
+                         AND p.conversation_id = r.conversation_id
+                         AND COALESCE(p.source_account_id, '') = COALESCE(r.source_account_id, '')
+                       LIMIT 1
+                   ) END AS reply_preview_text,
+                   CASE WHEN r.reply_to_key IS NOT NULL THEN (
+                       SELECT p.message_type
+                       FROM archive_records AS p
+                       WHERE p.archive_id = r.archive_id
+                         AND p.record_key = r.reply_to_key
+                         AND p.conversation_id = r.conversation_id
+                         AND COALESCE(p.source_account_id, '') = COALESCE(r.source_account_id, '')
+                       LIMIT 1
+                   ) END AS reply_preview_type
             FROM archive_records AS r
             LEFT JOIN archive_transcripts AS t
               ON t.archive_id = r.archive_id

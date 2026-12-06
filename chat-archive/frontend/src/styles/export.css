@@ -8,22 +8,41 @@
 .export-page-tabs button[aria-pressed="true"]::after { content: ""; position: absolute; height: 3px; bottom: 0; left: 0; right: 0; background: var(--accent-solid); }
 .export-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .export-live-job { flex: none; max-height: 40%; overflow: auto; }
-.export-live-job:has(>*) { padding: 12px 24px; }
+.export-live-job:has(>*) { padding: 14px 24px 0; }
 .export-workspace.is-job-focused .export-live-job { flex: 1; max-height: none; min-height: 0; padding-block: 24px; overscroll-behavior: contain; }
 .export-workspace.is-job-focused .export-job-card { max-width: 760px; margin-inline: auto; }
+.export-shell .export-job-card { margin-bottom: 0; }
 .export-shell .export-job-card .button-row { flex-wrap: wrap; margin-top: 16px; }
 .export-shell .export-job-card p { overflow-wrap: anywhere; }
+.export-job-notice .app-notice__content { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.export-deletion-notice { margin-bottom: 14px; }
 .export-builder-area,.export-builder,.html-export-wizard { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .html-export-wizard { gap: 0; }
-.export-history-area { flex: 1; overflow: auto; min-height: 0; min-width: 0; padding: 20px 24px; overscroll-behavior-y: contain; }
+.export-history-area { flex: 1; overflow: auto; min-height: 0; min-width: 0; padding: 16px 24px 20px; overscroll-behavior-y: contain; }
 .export-shell :is(.export-history-row,.export-job-card) .job-row-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
 .export-shell :is(.export-history-row,.export-job-card) .job-row-head strong { min-width: 0; overflow-wrap: anywhere; }
 .export-shell :is(.export-history-row,.export-job-card) .job-status { flex: none; }
 .export-shell .export-history > .section-label { display: block; margin-bottom: 12px; }
-.export-shell .export-history-row > small { display: block; margin-top: 8px; color: var(--ink-soft); overflow-wrap: anywhere; }
-.export-shell .export-history-row { background: var(--surface-pop); border: 1px solid var(--rule); border-radius: var(--radius-card); padding: 16px; }
-.export-shell .export-history .button-row { border-top: 1px solid var(--rule-soft); margin-top: 12px; padding-top: 12px; gap: 12px; }
-.export-shell .export-history .text-action { min-height: 44px; }
+.export-shell .export-history .list-stack { gap: 12px; }
+.export-shell .export-history-row { background: var(--surface-pop); border: 1px solid var(--rule); border-radius: var(--radius-card); padding: 14px 18px; }
+.export-shell .export-history-row .job-row-head strong { font-size: 15px; color: var(--ink-strong); }
+.export-history-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; color: var(--ink-soft); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.export-history-meta { font-size: inherit; color: inherit; overflow-wrap: anywhere; }
+.export-history-report { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding-left: 12px; border-left: 1px solid var(--rule); color: var(--ink-soft); }
+.export-history-metric { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.export-history-metric em { font-style: normal; font-weight: 600; color: var(--ink-strong); }
+.export-history-metric em.is-zero { font-weight: 500; color: var(--ink-soft); }
+.export-history-metric.is-missing { padding: 1px 6px; border-radius: 4px; background: var(--amber-bg); color: var(--amber-text); font-weight: 600; }
+.export-history-metric.is-missing em { color: var(--amber-text); font-weight: 700; }
+.export-history-sep { color: var(--rule-strong); }
+.export-tip-verdict { display: block; font-weight: 600; margin-bottom: 4px; }
+.export-tip-detail { display: block; color: var(--tooltip-muted); }
+.export-history-report-state { display: inline-flex; align-items: center; gap: 6px; }
+.export-history-report-state.is-error { color: var(--danger); }
+.export-history-report-retry { color: var(--accent-ink); }
+.export-shell .export-history .button-row { border-top: 1px solid var(--rule-soft); margin-top: 12px; padding-top: 12px; gap: 10px; }
+.export-shell .export-history .export-delete-action { margin-inline-start: auto; }
+.export-shell .export-history .text-action { min-height: 36px; }
 .wizard-steps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 16px 24px 8px; flex: none; }
 .wizard-steps button { min-height: 36px; padding: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--ink-soft); font: inherit; font-size: 13px; cursor: pointer; }
 .wizard-steps button span { display: grid; place-items: center; width: 24px; height: 24px; flex: none; background: var(--track); border-radius: 50%; font-size: 12px; }
@@ -99,10 +118,18 @@
 .export-confirm-warning.app-action { color: var(--amber-text); }
 .export-confirm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .export-confirm-actions .button { min-height: 44px; white-space: nowrap; }
+.export-name-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; border-bottom: 1px solid var(--rule-soft); background: var(--surface); flex: none; }
+.export-name-label { color: var(--ink-soft); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.export-name-field { display: flex; align-items: center; flex: 1 1 220px; min-width: 0; max-width: 520px; border: 1px solid var(--rule); border-radius: var(--radius-btn); background: var(--surface-pop); padding-inline: 10px; transition: border-color 140ms ease, box-shadow 140ms ease; }
+.export-name-field:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-glow); }
+.export-name-input { flex: 1; min-width: 0; min-height: 36px; padding: 6px 0; border: 0; background: transparent; color: var(--ink-strong); font: inherit; font-size: 13px; }
+.export-name-input:focus-visible { outline: none; box-shadow: none; }
+.export-name-ext { flex: none; padding-left: 6px; color: var(--ink-faint); font-size: 12px; font-family: var(--font-mono); user-select: none; }
+.export-name-reset.app-action { min-height: 36px; padding: 4px 10px; font-size: 12px; }
 .wizard-reader { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--chat-canvas); }
 .wizard-reader .export-doc { padding: 12px 16px 4px; }
 .export-preview-tabs,.export-preview-tabs .p-tabpanels,.export-preview-tabs .p-tabpanel[data-p-active="true"] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.export-confirm-tools,.export-preview-tabs .p-tablist,.export-preview-range { flex: none; }
+.export-confirm-tools,.export-name-bar,.export-preview-tabs .p-tablist,.export-preview-range { flex: none; }
 .export-preview-progress { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; color: var(--ink-soft); }
 .export-preview-tabs .p-tablist-content { scrollbar-width: thin; }
 .export-preview-tabs .p-tablist-tab-list { border-bottom: 1px solid var(--rule); background: var(--surface); }
@@ -113,7 +140,8 @@
 .export-preview-tabs .p-tab:focus-visible,.export-preview-tabs .p-tabpanel:focus-visible { outline-offset: -3px; }
 .export-preview-tabs .p-tabpanels { padding: 0; background: var(--chat-canvas); }
 .export-preview-tabs .wizard-reader,.export-preview-tabs .export-preview-empty { border: 0; border-radius: 0; }
-.export-preview-range { padding: 8px 16px; border-bottom: 1px solid var(--rule-soft); color: var(--ink-soft); font-size: 13px; }
+.export-preview-range { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 8px 16px; border-bottom: 1px solid var(--rule-soft); color: var(--ink-soft); font-size: 13px; }
+.export-preview-jump-hint { color: var(--accent-ink); font-size: 12px; }
 .export-preview-empty { margin: 0; padding: 16px; background: var(--surface-sunken); }
 .export-action-error { margin: 8px 24px; flex: none; }
 .export-sheet-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 100; display: flex; align-items: center; justify-content: center; }
@@ -124,14 +152,6 @@
 .export-sheet-body { padding: 16px 20px 20px; overflow: auto; min-height: 0; }
 .export-sheet-body h3 { font-size: 16px; overflow-wrap: anywhere; }
 .export-loading { padding: 32px 8px; color: var(--ink-soft); text-align: center; }
-.export-report-summary { margin-top: 8px; color: var(--ink-soft); font-size: 13px; }
-.export-report-counts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 16px 0; }
-.export-report-counts > div { padding: 12px 8px; background: var(--surface-pop); border: 1px solid var(--rule); border-radius: var(--radius-card); display: flex; flex-direction: column-reverse; text-align: center; gap: 4px; }
-.export-report-counts dt { color: var(--ink-soft); font-size: 12px; }
-.export-report-counts dd { font-size: 24px; font-weight: 700; margin: 0; }
-.export-report-counts .has-missing dd { color: var(--amber-text); }
-.export-report-error { padding: 24px 0; text-align: center; }
-.export-report-error p { padding: 8px 0 16px; color: var(--ink-soft); }
 @media (min-width:901px) {
   .export-page-heading { padding-block: 12px 4px; }
   .export-page-heading .page-title { font-size: 24px; }
@@ -181,12 +201,15 @@
   .export-select-panel > footer { display: grid; grid-template-columns: minmax(0,1fr) auto; }
   .export-footer-copy strong { font-size: 12px; }
   .export-footer-copy small { font-size: 12px; }
-  .export-history-area { padding: 16px; }
+  .export-history-area { padding: 12px 16px 16px; }
+  .export-shell .export-history-row { padding: 14px 16px; }
   .export-shell .export-history > .section-label { display: none; }
+  .export-history-report { padding-left: 0; border-left: 0; }
   .export-shell .export-history .button-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .export-shell .export-history .export-delete-action { margin-inline-start: 0; }
   .export-shell .export-history .button-row .button { min-width: 0; padding: 10px 8px; }
   .export-shell .export-history .button-row > :first-child:nth-last-child(3) { grid-column: 1 / -1; }
-  .export-live-job:has(>*) { padding: 8px 16px; }
+  .export-live-job:has(>*) { padding: 10px 16px 0; }
   .export-chat-filters button { padding: 0 10px; }
   /* One scrolling surface: controls can leave the viewport instead of squeezing
      the conversation rows into a nested strip on short mobile screens. */

@@ -114,7 +114,7 @@ from chat_archive.ports.portable import (
     portable_row_cursor,
 )
 from chat_archive.remote_search import DEFAULT_BACKFILL_CHUNK, RemoteSearchIndex
-from chat_archive.search import normalize_search_text
+from chat_archive.search import normalize_search_text, parse_search_terms
 from chat_archive.search_timing import search_stage
 
 # 状态表里那份正文副本存多长。比 `conversation_preview` 最长吐出的 160 长得多
@@ -3534,9 +3534,10 @@ class SQLiteMetadataStore:
     ) -> tuple[StoredRecord, ...]:
         if limit <= 0 or limit > 500:
             raise MetadataValidationError("invalid search limit")
-        normalized = normalize_search_text(query).strip()
-        if not normalized:
+        terms = parse_search_terms(query)
+        if not terms:
             return ()
+        term_clause = " AND ".join("instr(normalized_content, ?) > 0" for _ in terms)
         with closing(self._connect()) as connection:
             source_account_id = self._as_read_account(
                 connection, archive_id, source_account_id
@@ -3550,11 +3551,11 @@ class SQLiteMetadataStore:
                        reply_to_key, source_sequence, source_local_id,
                        attachment_refs, source_account_id
                 FROM archive_records
-                WHERE archive_id = ? AND instr(normalized_content, ?) > 0{account_filter}
+                WHERE archive_id = ? AND {term_clause}{account_filter}
                 ORDER BY created_at DESC, record_key
                 LIMIT ?
                 """,
-                (archive_id, normalized, *account_parameters, limit),
+                (archive_id, *terms, *account_parameters, limit),
             ).fetchall()
         return self._read_shaped(
             archive_id, tuple(self._stored_record(row) for row in rows)

@@ -541,6 +541,8 @@ class StoredRecord:
     transcript: RecordTranscript | None = None
     # Read-only, scoped to this record's archive/account/conversation; never uploaded.
     reply_preview: ReplyPreviewRecord | None = None
+    # Read-only filename from local `attachments.file_name` when `app_card_json` is absent.
+    attachment_file_name: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

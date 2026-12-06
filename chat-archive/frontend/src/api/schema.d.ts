@@ -243,6 +243,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-access/selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 为多选消息创建短期 AI 引用句柄 */
+        post: operations["createAgentSelectionHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/backup/config/policy": {
         parameters: {
             query?: never;
@@ -3267,6 +3284,8 @@ export interface components {
             error_code: string | null;
             created_at: number;
             finished_at: number | null;
+            /** @description 导出汇总报告（附件已带上 / 没能带上 / 没有选择）；未就绪或旧记录为 null */
+            report?: components["schemas"]["ExportReport"] | null;
         };
         ExportPage: {
             items: components["schemas"]["Export"][];
@@ -3697,6 +3716,21 @@ export interface components {
             enabled: boolean;
             address: string;
             grants: components["schemas"]["AgentAccessGrant"][];
+        };
+        CreateAgentSelectionHandoffRequest: {
+            account_id: string;
+            conversation_id: string;
+            message_ids: string[];
+        };
+        AgentSelectionHandoff: {
+            selection_id: string;
+            account_id: string;
+            conversation_id: string;
+            message_count: number;
+            media_count: number;
+            start_at?: number | null;
+            end_at?: number | null;
+            expires_at: number;
         };
         DeploymentCapabilities: {
             /** @enum {string} */
@@ -5521,6 +5555,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSharedGrant"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    createAgentSelectionHandoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAgentSelectionHandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description 短期选区句柄已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSelectionHandoff"];
+                };
+            };
+            /** @description 远程浏览器会话未登录或已失效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 当前后端未配置 AI 访问，或账号、会话及所选消息不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 所选消息数量不在 1 至 500 条有效范围内 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

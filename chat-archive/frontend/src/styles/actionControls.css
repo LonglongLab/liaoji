@@ -105,8 +105,8 @@ details > summary:focus-visible {
 :where(details > summary)::after { content: "›"; display: inline-block; margin-inline-start: 10px; }
 :where(details[open] > summary)::after { rotate: 90deg; }
 :where(details > summary:hover) { background: var(--surface-sunken); color: var(--ink-strong); }
-/* These disclosures already own their icons or represent a complete record. */
-:where(.settings-row, .shares-help > summary, .share-card-more > summary, .share-card-details > summary, .export-record > summary)::after { content: none; }
+/* These disclosures already own their icons. */
+:where(.settings-row, .shares-help > summary, .share-card-more > summary, .share-card-details > summary)::after { content: none; }
 
 @media (pointer: coarse) {
   .app-action:not(.app-action--inline), .text-action { min-height: 48px; }

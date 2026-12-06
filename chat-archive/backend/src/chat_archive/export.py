@@ -15,6 +15,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.domain.errors import ArchiveError, ErrorCode, RecommendedAction
@@ -144,6 +145,25 @@ def scope_conditions(scope: ExportScope) -> tuple[list[str], list[str | int]]:
         conditions.append(f"m.message_type IN ({placeholders})")
         parameters.extend(scope.message_types)
     return conditions, parameters
+
+
+def export_download_filename(directory: Path) -> str:
+    """Derive a safe ZIP download filename from an export directory's manifest title."""
+    title = "聊天记录"
+    manifest_path = directory / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            raw: object = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            scope = cast(dict[object, object], raw).get("scope")
+            if isinstance(scope, dict):
+                raw_title = cast(dict[object, object], scope).get("title")
+                if isinstance(raw_title, str):
+                    title = raw_title
+    cleaned = "".join(ch for ch in title if ch.isprintable() and ch not in '\\/:*?"<>|').strip(" .")[:80]
+    return f"{cleaned or '聊天记录'}.zip"
 
 
 def _validate_scope(scope: ExportScope) -> None:
@@ -358,7 +378,7 @@ class ExportService:
                 raise ArchiveError(ErrorCode.CURSOR_INVALID)
             conditions.append(f"({_EXPORT_ORDER_KEY}) > ({_EXPORT_ORDER_PLACEHOLDERS})")
             parameters.extend((conversation, created_at, sequence, local_id, identifier))
-        with closing(self._connect()) as connection:
+        with closing(self._connect(scope)) as connection:
             self._require_account(connection, scope.account_id)
             rows = connection.execute(
                 f"SELECT {_EXPORT_ORDER_KEY} FROM messages m WHERE {' AND '.join(conditions)} "
@@ -527,7 +547,7 @@ class ExportService:
             temp_dir / "manifest.json",
             {
                 "manifest_version": EXPORT_MANIFEST_SCHEMA_VERSION,
-                **({"artifact_profile": "offline-html.v1"} if export_format is ExportFormat.HTML else {}),
+                **({"artifact_profile": "offline-html.v2"} if export_format is ExportFormat.HTML else {}),
                 "app_version": self._app_version,
                 "export_id": export_id,
                 "created_at": int(time.time()),
@@ -605,6 +625,33 @@ class ExportService:
 
     def bundle_available(self, record: ExportArtifactRecord) -> bool:
         return not self.deletion_pending(record.id) and record.status == "ready" and record.format == "html" and record.artifact_name is not None and (self.final_dir(record.artifact_name) / "archive.zip").is_file()
+
+    def read_report(self, record: ExportArtifactRecord) -> dict[str, int] | None:
+        """Read the small summary report for a ready HTML export, or None if unavailable."""
+        if (
+            self.deletion_pending(record.id)
+            or record.status != "ready"
+            or record.format != "html"
+            or record.artifact_name is None
+        ):
+            return None
+        path = self.final_dir(record.artifact_name) / "report.json"
+        if not path.is_file():
+            return None
+        try:
+            raw: object = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        mapping = cast(dict[object, object], raw)
+        report: dict[str, int] = {}
+        for key in ("message_count", "included", "missing", "excluded"):
+            value = mapping.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return None
+            report[key] = value
+        return report
 
     def list_history(
         self,

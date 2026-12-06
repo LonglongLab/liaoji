@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from functools import partial
 from pathlib import Path
@@ -25,6 +26,8 @@ from chat_archive.agent_access.tools import (
     Search,
     SearchKind,
     SearchPage,
+    SelectionNotFoundError,
+    SelectionSummary,
     message_document,
     query_deadline,
     transcript_search_excerpt,
@@ -40,7 +43,7 @@ from chat_archive.ports.objectstore import (
     ObjectStoreError,
     StreamingObjectReader,
 )
-from chat_archive.search import normalize_search_text
+from chat_archive.search import normalize_search_text, parse_search_terms
 from chat_archive.server.object_storage_config import ConfigurableObjectStore
 
 
@@ -76,6 +79,54 @@ class RemoteReader:
                    WHERE archive_id=? AND source_account_id=? AND conversation_id=?""",
                 (archive, account, chat),
             ).fetchone() is not None
+
+    def validate_selection(
+        self,
+        archive_id: str,
+        account_id: str,
+        conversation_id: str,
+        message_ids: Sequence[str],
+    ) -> SelectionSummary:
+        deduped = tuple(dict.fromkeys(message_ids))
+        if not deduped:
+            raise SelectionNotFoundError("empty selection")
+        if not self.owns_account(archive_id, account_id) or not self.owns_chat(
+            archive_id, account_id, conversation_id
+        ):
+            raise SelectionNotFoundError(conversation_id)
+        placeholders = ",".join("?" for _ in deduped)
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                f"""
+                SELECT record_key, created_at, attachment_refs
+                FROM archive_records
+                WHERE archive_id = ? AND source_account_id = ? AND conversation_id = ?
+                  AND record_key IN ({placeholders})
+                """,
+                (archive_id, account_id, conversation_id, *deduped),
+            ).fetchall()
+        if len(rows) != len(deduped):
+            raise SelectionNotFoundError("one or more selected messages not found")
+        timestamps: list[int] = []
+        media_count = 0
+        for row in rows:
+            timestamps.append(int(row["created_at"]))
+            raw_refs = row["attachment_refs"]
+            if isinstance(raw_refs, str) and raw_refs:
+                try:
+                    decoded = json.loads(raw_refs)
+                except json.JSONDecodeError:
+                    decoded = None
+                if isinstance(decoded, list):
+                    media_count += sum(
+                        1 for item in cast(list[object], decoded) if isinstance(item, str)
+                    )
+        return SelectionSummary(
+            message_count=len(deduped),
+            media_count=media_count,
+            start_at=min(timestamps) if timestamps else None,
+            end_at=max(timestamps) if timestamps else None,
+        )
 
     def account_link_verified(self, archive: str, source_account: str, account: str) -> bool:
         with closing(self._connect()) as db:
@@ -151,18 +202,28 @@ class RemoteReader:
                 )
             transcript_col = "t.text AS transcript_text" if has_transcripts else "NULL AS transcript_text"
             use_directory_match = is_chat or is_person
-            normalized_query = normalize_search_text(args.query)
-            if has_transcripts:
-                filters = [
-                    "r.archive_id=?",
-                    "r.source_account_id=?",
-                    "(instr(r.normalized_content,?)>0 OR (t.text IS NOT NULL AND instr(agent_normalize(t.text),?)>0))",
-                ]
-                params: list[str | int] = [grant.archive_id, grant.account_id, normalized_query, normalized_query]
+            if args.kind == "message":
+                terms = parse_search_terms(args.query)
+                if not terms:
+                    return SearchPage([])
+                filters = ["r.archive_id=?", "r.source_account_id=?"]
+                params: list[str | int] = [grant.archive_id, grant.account_id]
+                if has_transcripts:
+                    for term in terms:
+                        filters.append(
+                            "(instr(r.normalized_content,?)>0 OR "
+                            "(t.text IS NOT NULL AND instr(agent_normalize(t.text),?)>0))"
+                        )
+                        params.extend((term, term))
+                else:
+                    for term in terms:
+                        filters.append("instr(r.normalized_content,?)>0")
+                        params.append(term)
             elif use_directory_match:
                 filters = ["r.archive_id=?", "r.source_account_id=?", f"directory_match({label},?)=1"]
                 params = [grant.archive_id, grant.account_id, args.query]
             else:
+                normalized_query = normalize_search_text(args.query)
                 filters = ["r.archive_id=?", "r.source_account_id=?", f"instr({normalized},?)>0"]
                 params = [grant.archive_id, grant.account_id, normalized_query]
             allowed = (args.conversation_id,) if args.conversation_id else grant.scope.conversation_ids

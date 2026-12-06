@@ -338,6 +338,7 @@ const goToSettings = (): void => {
         role="dialog"
         aria-modal="true"
         aria-label="应用更新"
+        tabindex="-1"
         @keydown="onKeydown"
       >
         <img

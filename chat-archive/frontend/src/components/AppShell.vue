@@ -44,6 +44,7 @@ import {
 } from "@/lib/capabilities";
 import { openPlatformFeedback } from "@/lib/platformFeedback";
 import { readNativeWindowSnapshot } from "@/lib/nativeWindowState";
+import { SYNC_HEALTH_STALE_MS } from "@/lib/syncHealthSnapshot";
 import { useCapabilityStore } from "@/stores/capabilities";
 
 const props = withDefaults(defineProps<{
@@ -161,6 +162,25 @@ const toggleAccountSwitcher = (): void => {
   if (!switcherAvailable.value) return;
   accountSwitcherOpen.value = !accountSwitcherOpen.value;
   if (accountSwitcherOpen.value) switcher.clearError();
+};
+
+const prefetchSyncHealth = (): void => {
+  const accountId = workspaceAccountId.value;
+  if (
+    props.variant !== "app" ||
+    !shellMeta.value.supportsLocalChrome ||
+    api === null ||
+    queryClient === null ||
+    accountId === null ||
+    typeof api.getSyncHealth !== "function"
+  ) {
+    return;
+  }
+  void queryClient.prefetchQuery({
+    queryKey: ["sync-health", accountId] as const,
+    queryFn: () => api.getSyncHealth(accountId),
+    staleTime: SYNC_HEALTH_STALE_MS,
+  });
 };
 
 const openAccountSwitcher = (): void => {
@@ -501,12 +521,21 @@ onBeforeUnmount(() => {
           @dblclick="nativeControls?.toggleMaximize()"
         />
         <div class="topbar-end">
+          <div
+            v-if="shellMeta.supportsLocalChrome"
+            class="topbar-task-slot"
+          >
+            <ImportProgressBanner />
+            <SyncProgressBanner />
+          </div>
           <RouterLink
             v-if="healthEntry !== null"
             data-feedback-action="同步健康"
             class="topbar-health"
             :to="healthEntry.to"
             :aria-current="currentPath === healthEntry.to ? 'page' : undefined"
+            @pointerenter="prefetchSyncHealth"
+            @focus="prefetchSyncHealth"
           >
             同步健康
           </RouterLink>
@@ -570,10 +599,6 @@ onBeforeUnmount(() => {
            `document.body`，样式与宿主页面互不影响。「只在打开时挂载」那条评审结论
            （P1-6）照旧成立，而且更彻底——关闭时整个实例连同录屏缓冲、截图附件与
            用户填的正文一起销毁，没有任何东西跟着会话常驻。 -->
-      <ImportProgressBanner v-if="shellMeta.supportsLocalChrome" />
-      <!-- 同步与导入并列（PSU-2.107）：两个长任务可以同时在跑，
-           而「哪一个在跑」是两句不同的话，合成一条只会含糊。 -->
-      <SyncProgressBanner v-if="shellMeta.supportsLocalChrome" />
       <div class="app-body">
         <nav
           class="icon-nav app-bottom-nav"

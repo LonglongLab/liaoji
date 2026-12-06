@@ -6,22 +6,30 @@ import hashlib
 import json
 import secrets
 import sqlite3
-from collections.abc import Generator
+import string
+import time
+from collections.abc import Callable, Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.guards import BoundedWriterLock
 from chat_archive.adapters.sqlite.schema_version import (
     AGENT_POLICY_SCHEMA_VERSION,
+    AGENT_SELECTIONS_SCHEMA_VERSION,
     ensure_sqlite_schema_version,
 )
 
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=512)]
+DEFAULT_SELECTION_TTL_SECONDS = 86_400
+MAX_SELECTION_MESSAGES = 500
+MAX_SELECTION_HANDOFFS = 200
+_BASE62 = string.ascii_letters + string.digits
+_SELECTION_MESSAGE_IDS = TypeAdapter(tuple[Identifier, ...])
 
 
 class ChatScope(BaseModel):
@@ -48,6 +56,18 @@ class Grant:
     account_id: str
     version: int
     scope: ChatScope | None
+
+
+@dataclass(frozen=True)
+class SelectionHandoff:
+    selection_id: str
+    archive_id: str
+    account_id: str
+    conversation_id: str
+    message_ids: tuple[str, ...]
+    created_at: int
+    expires_at: int
+    last_accessed_at: int
 
 
 class PolicyConflict(Exception):
@@ -110,6 +130,45 @@ class PolicyStore:
             ),
             baseline_fn=self._apply_baseline_schema,
         )
+        ensure_sqlite_schema_version(
+            self.path,
+            component="agent_selections",
+            target_version=AGENT_SELECTIONS_SCHEMA_VERSION,
+            connect=lambda: open_sqlite(
+                self.path,
+                busy_timeout_ms=self._busy_timeout_ms,
+                wal=True,
+                guard_name="agent-access",
+            ),
+            baseline_fn=self._apply_selections_baseline_schema,
+            required_tables=("selection_handoffs",),
+        )
+
+    @staticmethod
+    def _apply_selections_baseline_schema(db: sqlite3.Connection) -> None:
+        for statement in (
+            """
+            CREATE TABLE IF NOT EXISTS selection_handoffs (
+                selection_id TEXT PRIMARY KEY,
+                archive_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                message_ids_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                last_accessed_at INTEGER NOT NULL
+            ) WITHOUT ROWID
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_selection_handoffs_expires
+                ON selection_handoffs (expires_at)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_selection_handoffs_lru
+                ON selection_handoffs (last_accessed_at, selection_id)
+            """,
+        ):
+            db.execute(statement)
 
     @staticmethod
     def _apply_baseline_schema(db: sqlite3.Connection) -> None:
@@ -279,3 +338,123 @@ class PolicyStore:
                 (token_digest(token),),
             ).fetchone()
         return (row["connection_id"], self._grant(row)) if row is not None else None
+
+    def create_selection(
+        self,
+        archive_id: str,
+        account_id: str,
+        conversation_id: str,
+        message_ids: Sequence[str],
+        *,
+        ttl_seconds: int = DEFAULT_SELECTION_TTL_SECONDS,
+        now: int | None = None,
+    ) -> SelectionHandoff:
+        if ttl_seconds <= 0:
+            raise ValueError("selection ttl must be positive")
+        raw_ids = tuple(message_ids)
+        if not 1 <= len(raw_ids) <= MAX_SELECTION_MESSAGES:
+            raise ValueError("selection must contain 1 to 500 messages")
+        normalized = tuple(dict.fromkeys(raw_ids))
+        if any(not 1 <= len(mid) <= 512 for mid in normalized):
+            raise ValueError("invalid message identifier in selection")
+        now_ts = int(time.time()) if now is None else int(now)
+        expires_at = now_ts + ttl_seconds
+        payload_json = json.dumps(list(normalized), ensure_ascii=False, separators=(",", ":"))
+        with self.transaction(write=True) as db:
+            db.execute("DELETE FROM selection_handoffs WHERE expires_at <= ?", (now_ts,))
+            count = int(db.execute("SELECT COUNT(*) FROM selection_handoffs").fetchone()[0])
+            if count >= MAX_SELECTION_HANDOFFS:
+                to_evict = count - MAX_SELECTION_HANDOFFS + 1
+                db.execute(
+                    """
+                    DELETE FROM selection_handoffs
+                    WHERE selection_id IN (
+                        SELECT selection_id FROM selection_handoffs
+                        ORDER BY last_accessed_at ASC, created_at ASC, selection_id ASC
+                        LIMIT ?
+                    )
+                    """,
+                    (to_evict,),
+                )
+            selection_id = ""
+            for _attempt in range(16):
+                candidate = "sel_" + "".join(secrets.choice(_BASE62) for _ in range(12))
+                try:
+                    db.execute(
+                        """
+                        INSERT INTO selection_handoffs (
+                            selection_id, archive_id, account_id, conversation_id,
+                            message_ids_json, created_at, expires_at, last_accessed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            candidate,
+                            archive_id,
+                            account_id,
+                            conversation_id,
+                            payload_json,
+                            now_ts,
+                            expires_at,
+                            now_ts,
+                        ),
+                    )
+                    selection_id = candidate
+                    break
+                except sqlite3.IntegrityError:
+                    continue
+            if not selection_id:
+                raise RuntimeError("failed to allocate unique selection_id")
+        return SelectionHandoff(
+            selection_id=selection_id,
+            archive_id=archive_id,
+            account_id=account_id,
+            conversation_id=conversation_id,
+            message_ids=normalized,
+            created_at=now_ts,
+            expires_at=expires_at,
+            last_accessed_at=now_ts,
+        )
+
+    def get_selection(
+        self,
+        selection_id: str,
+        *,
+        archive_id: str,
+        account_id: str,
+        is_conversation_allowed: Callable[[str], bool],
+        now: int | None = None,
+    ) -> SelectionHandoff | None:
+        now_ts = int(time.time()) if now is None else int(now)
+        with self.transaction(write=True) as db:
+            db.execute("DELETE FROM selection_handoffs WHERE expires_at <= ?", (now_ts,))
+            row = db.execute(
+                """
+                SELECT selection_id, archive_id, account_id, conversation_id,
+                       message_ids_json, created_at, expires_at, last_accessed_at
+                FROM selection_handoffs
+                WHERE selection_id = ?
+                """,
+                (selection_id,),
+            ).fetchone()
+            if row is None or int(row["expires_at"]) <= now_ts:
+                return None
+            if str(row["archive_id"]) != archive_id or str(row["account_id"]) != account_id:
+                return None
+            conversation_id = str(row["conversation_id"])
+            if not is_conversation_allowed(conversation_id):
+                return None
+            db.execute(
+                "UPDATE selection_handoffs SET last_accessed_at = ? WHERE selection_id = ?",
+                (now_ts, selection_id),
+            )
+            message_ids = _SELECTION_MESSAGE_IDS.validate_json(str(row["message_ids_json"]))
+        return SelectionHandoff(
+            selection_id=str(row["selection_id"]),
+            archive_id=str(row["archive_id"]),
+            account_id=str(row["account_id"]),
+            conversation_id=conversation_id,
+            message_ids=message_ids,
+            created_at=int(row["created_at"]),
+            expires_at=int(row["expires_at"]),
+            last_accessed_at=now_ts,
+        )

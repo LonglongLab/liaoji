@@ -272,37 +272,54 @@ const senderLabel = computed(() => {
   return `成员 #${shortIdentity(props.message.sender_uid)}`;
 });
 
-const effectiveReply = computed<ReplyPreview | null>(() => {
-  const server = props.message.reply_preview;
-  if (server !== null) {
-    const text = server.content_text.trim();
-    return {
-      senderName: server.sender_display_name ?? "未知成员",
-      snippet: text === "" ? `[${server.message_type}]` : text.slice(0, 40),
-      // 被引的那条消息的附件（PSU-2.158）。微信在引用里只留一句 `[图片]`，
-      // 而那条消息就在同一份档案里——图也在。
-      //
-      // 服务端这一路没给出可画的媒体时退回 `props.replyPreview`：被引的那条
-      // 常常就在已经加载到的这一页里，它身上的附件是同一件东西。
-      media: quotedMediaOf(server.attachments) ?? props.replyPreview?.media ?? null,
-    };
+const splitQuoteSubtitle = (
+  subtitle: string,
+  sourceName: string | null,
+): { senderName: string; snippet: string } => {
+  const trimmed = subtitle.trim();
+  if (sourceName !== null && sourceName.trim() !== "") {
+    return { senderName: sourceName.trim(), snippet: trimmed.slice(0, 40) };
   }
-  if (quoteCard.value !== null) {
-    // The quoted message was itself a card: say what kind of thing it was
-    // rather than only its title, which reads as if someone typed it.
-    const structured = quotedReplyPreview(quoteCard.value);
-    if (structured !== null) {
-      return { ...structured, media: props.replyPreview?.media ?? null };
+  const colonIndex = trimmed.indexOf("：");
+  if (colonIndex > 0 && colonIndex <= 24) {
+    const speaker = trimmed.slice(0, colonIndex).trim();
+    const body = trimmed.slice(colonIndex + 1).trim();
+    if (speaker !== "" && !speaker.includes("\n") && body !== "") {
+      return { senderName: speaker, snippet: body.slice(0, 40) };
     }
   }
-  if (quoteCard.value?.subtitle?.trim()) {
-    return {
-      senderName: quoteCard.value.source_name ?? "原消息",
-      snippet: quoteCard.value.subtitle.slice(0, 40),
-      media: props.replyPreview?.media ?? null,
-    };
+  return { senderName: "原消息", snippet: trimmed.slice(0, 40) };
+};
+
+const serverReplyPreview = (
+  server: NonNullable<RenderMessage["reply_preview"]>,
+  structured: { senderName: string; snippet: string } | null,
+  fallbackMedia: AttachmentSummary | null,
+): ReplyPreview => {
+  const text = server.content_text.trim();
+  return {
+    senderName: server.sender_display_name ?? structured?.senderName ?? "未知成员",
+    snippet: text === "" ? structured?.snippet ?? `[${server.message_type}]` : text.slice(0, 40),
+    media: quotedMediaOf(server.attachments) ?? fallbackMedia,
+  };
+};
+
+const effectiveReply = computed<ReplyPreview | null>(() => {
+  const server = props.message.reply_preview;
+  const structured = quoteCard.value !== null ? quotedReplyPreview(quoteCard.value) : null;
+  if (server !== null) {
+    return serverReplyPreview(server, structured, props.replyPreview?.media ?? null);
   }
-  return props.replyPreview;
+  if (structured !== null) {
+    const senderName =
+      structured.senderName === "原消息" && props.replyPreview !== null
+        ? props.replyPreview.senderName
+        : structured.senderName;
+    return { senderName, snippet: structured.snippet, media: props.replyPreview?.media ?? null };
+  }
+  if (props.replyPreview !== null) return props.replyPreview;
+  const subtitle = quoteCard.value?.subtitle?.trim();
+  return subtitle ? { ...splitQuoteSubtitle(subtitle, quoteCard.value?.source_name ?? null), media: null } : null;
 });
 
 /** 引用条上要画的那一张；没有、或这一端取不到字节时为 null。 */
@@ -334,6 +351,28 @@ const isTextual = computed(
 // and failures keep the bubble: text needs a surface to sit on.
 const isStickerOnly = computed(
   () => props.message.message_type === "emoji" && hasLoadedEmoji.value,
+);
+
+// 纯图片/视频消息与表情包、文件卡一致：无正文文本且媒体可内联呈现时，
+// 去掉外层文字气泡的底色、空白内边距、上下分割线与尖角，直接呈现圆角画面（PSU-2.302）。
+// 缺图、加载失败或非内联占位仍保留气泡承托说明文字。
+const isMediaOnly = computed(
+  () =>
+    (props.message.message_type === "image" || props.message.message_type === "video") &&
+    transferCard.value === null &&
+    packetCard.value === null &&
+    mergedForwardCard.value === null &&
+    linkPreviewCard.value === null &&
+    !isTextual.value &&
+    safeLink.value === null &&
+    !isReadableSummary.value &&
+    props.message.attachments.length > 0 &&
+    props.message.attachments.every(
+      (attachment) =>
+        (attachment.kind === "image" || attachment.kind === "video") &&
+        isInlineMedia(attachment) &&
+        previewErrors[attachment.id] === undefined,
+    ),
 );
 
 const mergedForwardCard = computed(() =>
@@ -1075,6 +1114,7 @@ onBeforeUnmount(() => {
           'has-link-card': linkPreviewCard !== null,
           'has-voice': hasReadyAudio,
           'has-sticker': isStickerOnly,
+          'has-media-only': isMediaOnly,
           'has-file-card': message.attachments.some(attachment => attachment.kind === 'file'),
         }"
       >

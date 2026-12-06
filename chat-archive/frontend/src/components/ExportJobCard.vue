@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import AppNotice, { type AppNoticeTone } from "@/components/ui/AppNotice.vue";
 import { computed } from "vue";
 import type { Job } from "@/api/archiveApi";
 import { useClockNow } from "@/lib/clock";
@@ -7,9 +8,10 @@ import { jobStatusLabels, jobTone } from "@/lib/jobStatus";
 import { formatByteSize } from "@/utils/format";
 
 const props = defineProps<{ job: Job | null; exportId: string | null }>();
-const emit = defineEmits<{ pause: []; resume: []; cancel: [] }>();
+const emit = defineEmits<{ pause: []; resume: []; cancel: []; dismiss: [] }>();
 const now = useClockNow(1000);
 const active = computed(() => props.job !== null && ["queued", "running", "pausing"].includes(props.job.status));
+const terminal = computed(() => props.job !== null && ["completed", "failed", "interrupted", "cancelled"].includes(props.job.status));
 const elapsed = computed(() => {
   const job = props.job;
   if (job === null || job.started_at === null) return "尚未开始";
@@ -47,24 +49,62 @@ const explain = computed(() => {
   if (job?.status === "queued") return "任务已排队，轮到后会开始，不用重复点击。";
   if (job?.status === "pausing") return "正在等待当前操作安全结束后暂停，不要重复点击。";
   if (job?.status === "paused") return "已暂停。恢复时会使用原先固定的记录范围，部分文件需要重新整理。";
-  if (job?.status === "failed" || job?.status === "interrupted") return "导出没有完成；原始记录未改变。请查看错误信息后再重试。";
-  if (job?.status === "cancelled") return "已取消，不会发布半成品，原始记录未改变。";
-  if (job?.status === "completed") return "导出已完成，可以从导出历史打开目录或下载网页包。";
   if (stale.value) return "正在等待本机服务回应，最新状态暂未确认。请先别重复导出，恢复连接后会更新。";
   if (job?.stage === "prepare") return "记录较多时，固定范围可能需要一些时间。此阶段消息条数暂时不变。";
   if (job?.stage === "search") return "消息已整理好，正在建立可离线使用的搜索索引，条数在此阶段不再变化。";
   if (job?.stage === "publish") return "消息已整理好。较大的附件打包耗时更长，此阶段消息条数不再增加。";
   return "图片、语音和大文件耗时不同，消息条数可能暂时不变。后台会持续报告任务状态。";
 });
+const terminalTone = computed<AppNoticeTone>(() => {
+  const status = props.job?.status;
+  if (status === "completed") return "safe";
+  if (status === "cancelled") return "neutral";
+  return "danger";
+});
+const terminalTitle = computed(() => {
+  const status = props.job?.status;
+  if (status === "completed") return "导出已完成";
+  if (status === "cancelled") return "导出已取消";
+  return "导出未完成";
+});
+const terminalSummary = computed(() => {
+  const job = props.job;
+  if (job === null) return "";
+  const count = job.progress_current.toLocaleString("zh-CN");
+  const duration = elapsed.value === "尚未开始" ? "" : ` · 历时 ${elapsed.value}`;
+  if (job.status === "completed") {
+    return `已处理 ${count} 条记录${duration}，可在下方记录中打开目录或下载网页包。`;
+  }
+  if (job.status === "cancelled") {
+    return elapsed.value === "尚未开始"
+      ? "不会生成半成品，原始记录未改变。"
+      : `已历时 ${elapsed.value}，不会生成半成品，原始记录未改变。`;
+  }
+  return `已处理 ${count} 条记录${duration}，原始记录未改变。请查看错误信息后再重试。`;
+});
 </script>
 <template>
+  <AppNotice
+    v-if="job !== null && terminal"
+    class="export-job-notice"
+    :tone="terminalTone"
+    layout="bar"
+    :title="terminalTitle"
+    :role="job.status === 'failed' || job.status === 'interrupted' ? 'alert' : 'status'"
+    aria-label="导出结果提示"
+    dismissible
+    dismiss-label="关闭导出提示"
+    @dismiss="emit('dismiss')"
+  >
+    {{ terminalSummary }}
+  </AppNotice>
   <section
-    v-if="job !== null"
+    v-else-if="job !== null"
     class="export-job-card"
     aria-label="进行中的导出任务"
   >
     <div class="job-row-head">
-      <strong>{{ job.status === 'completed' ? '聊天记录已保存' : job.status === 'paused' ? '导出已暂停' : job.status === 'cancelled' ? '导出已取消' : job.status === 'failed' ? '导出未完成' : '正在保存聊天记录' }}</strong><span
+      <strong>{{ job.status === 'paused' ? '导出已暂停' : '正在保存聊天记录' }}</strong><span
         class="job-status status-badge"
         :class="jobTone(job.status)"
       >{{ jobStatusLabels[job.status] }}</span>
@@ -132,7 +172,6 @@ const explain = computed(() => {
         继续导出
       </AppAction>
       <AppAction
-        v-if="!['completed', 'failed', 'cancelled'].includes(job.status)"
         class="button quiet"
         variant="quiet"
         type="button"

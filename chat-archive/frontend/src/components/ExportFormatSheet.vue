@@ -45,14 +45,20 @@ const LARGE_BUNDLE_BYTES = 200 * 1024 * 1024;
 
 const formatGroupRef = ref<HTMLElement | null>(null);
 const bundleDescId = useId();
+const markdownDescId = useId();
 const imageDescId = useId();
-const FORMAT_ORDER: readonly ExportFormat[] = ["bundle", "image"];
+const FORMAT_ORDER: readonly ExportFormat[] = ["bundle", "markdown", "image"];
+const needsBundlePlan = computed(
+  () => props.format === "bundle" || props.format === "markdown",
+);
 
 const onFormatKeydown = (event: KeyboardEvent, current: ExportFormat): void => {
   if (props.busy) return;
   if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   event.preventDefault();
-  const nextIndex = (FORMAT_ORDER.indexOf(current) + 1) % FORMAT_ORDER.length;
+  const delta = event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1;
+  const nextIndex =
+    (FORMAT_ORDER.indexOf(current) + delta + FORMAT_ORDER.length) % FORMAT_ORDER.length;
   const next = FORMAT_ORDER[nextIndex];
   if (next === undefined) return;
   emit("update:format", next);
@@ -65,7 +71,13 @@ const originalsNote = computed(() =>
     : `这批里有 ${String(props.imageCount)} 张图`,
 );
 
-const confirmLabel = computed(() => (props.format === "bundle" ? "导出压缩包" : "存为图片"));
+const confirmLabel = computed(() => {
+  if (props.format === "image") return "存为图片";
+  if (props.format === "bundle") return "导出压缩包";
+  return props.plan === null || props.plan.entries.length === 0
+    ? "导出 Markdown"
+    : "导出 Markdown 压缩包";
+});
 
 interface ContentRow {
   kind: BundleKind;
@@ -90,7 +102,7 @@ const rows = computed<ContentRow[]>(() => {
       const suffix = kind === "audio" && props.voiceAsMp3 ? "（转成 mp3）" : "";
       const size =
         kind === "video" && !props.includeVideos
-          ? "只留封面"
+          ? (props.format === "markdown" ? "不包含" : "只留封面")
           : sizeWords(plan.bytes[kind], plan.unknownByKind[kind], plan.included[kind]);
       return { kind, label: `${word} ${String(plan.counts[kind])} ${unit}${suffix}`, size };
     });
@@ -121,7 +133,9 @@ const unavailableNote = computed(() => {
     .map((kind) => `${String(plan.unavailable[kind])} ${UNIT[kind][0]}${UNIT[kind][1]}`);
   return parts.length === 0
     ? null
-    : `${parts.join("、")}本机和微信里都已经没有了，网页里会标成「没能带上」。`;
+    : props.format === "markdown"
+      ? `${parts.join("、")}本机和微信里都已经没有了，Markdown 里会标成「未能获取」。`
+      : `${parts.join("、")}本机和微信里都已经没有了，网页里会标成「没能带上」。`;
 });
 </script>
 
@@ -174,6 +188,27 @@ const unavailableNote = computed(() => {
       </div>
       <div
         class="export-format-card"
+        :class="{ 'is-on': format === 'markdown', 'is-disabled': busy }"
+      >
+        <button
+          type="button"
+          class="export-format"
+          :disabled="busy"
+          :class="{ 'is-on': format === 'markdown' }"
+          :aria-pressed="format === 'markdown'"
+          :aria-describedby="markdownDescId"
+          @click="emit('update:format', 'markdown')"
+          @keydown="onFormatKeydown($event, 'markdown')"
+        >
+          <span class="export-format-name">Markdown（适配 AI / Obsidian）</span>
+        </button>
+        <small
+          :id="markdownDescId"
+          class="export-format-desc"
+        >适合发给 AI 或存进 Obsidian</small>
+      </div>
+      <div
+        class="export-format-card"
         :class="{ 'is-on': format === 'image', 'is-disabled': busy }"
       >
         <button
@@ -199,7 +234,7 @@ const unavailableNote = computed(() => {
     </div>
 
     <div
-      v-if="format === 'bundle' && plan !== null && rows.length > 0"
+      v-if="needsBundlePlan && plan !== null && rows.length > 0"
       class="export-contents"
       aria-label="压缩包里会有什么"
     >
@@ -244,11 +279,14 @@ const unavailableNote = computed(() => {
         @click="emit('update:use-originals', !useOriginals)"
       />
     </div>
-    <p class="export-sheet-note">
+    <p
+      v-if="imageCount > 0"
+      class="export-sheet-note"
+    >
       缺省用微信自带的缩略图，够看也够发。勾了原图就原样带上原图，文件会明显变大。
     </p>
 
-    <template v-if="format === 'bundle' && plan !== null">
+    <template v-if="needsBundlePlan && plan !== null">
       <p
         v-if="plan.refetchCount > 0"
         class="export-sheet-warn"
@@ -559,5 +597,37 @@ const unavailableNote = computed(() => {
   background: var(--warn-bg);
   color: var(--warn);
   font-size: 12.5px;
+}
+
+@media (max-width: 47.99rem) {
+  .export-sheet {
+    padding: 12px 14px 16px;
+  }
+
+  .export-sheet-formats {
+    gap: 6px;
+  }
+
+  .export-format-card {
+    padding: 8px 10px;
+  }
+
+  .export-contents {
+    margin-top: 8px;
+  }
+
+  .export-contents-row {
+    padding: 6px 10px;
+  }
+
+  .export-sheet-toggle {
+    margin-top: 8px;
+    padding: 7px 10px;
+  }
+
+  .export-sheet-go {
+    margin-top: 10px;
+    padding: 11px;
+  }
 }
 </style>

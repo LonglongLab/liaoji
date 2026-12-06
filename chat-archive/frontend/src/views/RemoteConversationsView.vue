@@ -1188,6 +1188,7 @@ const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
         <MessageTranscript
           v-if="!(transcriptErrorText !== null && rows.length === 0)"
           ref="transcriptRef"
+          :account-id="accountScope.selectedAccountId.value"
           :conversation="selectedConversation"
           :rows="rows"
           :messages-by-id="messagesById"

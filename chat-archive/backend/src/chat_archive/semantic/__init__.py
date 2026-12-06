@@ -34,6 +34,11 @@ from chat_archive.semantic.chunking import (
     normalize_account_id,
     rechunk_dirty_windows,
 )
+from chat_archive.semantic.dedup import (
+    SemanticHitDeduplicator,
+    dedupe_stored_chunk_hits,
+    semantic_fetch_limit,
+)
 from chat_archive.semantic.models import (
     BGE_BASE_ZH_DIM,
     BGE_BASE_ZH_MODEL_FAMILY,
@@ -134,6 +139,7 @@ __all__ = [
     "SemanticConfigInvalidError",
     "SemanticDisabledError",
     "SemanticError",
+    "SemanticHitDeduplicator",
     "SemanticModelDownloadError",
     "SemanticQueryInvalidError",
     "SemanticSearchHit",
@@ -150,6 +156,7 @@ __all__ = [
     "chunk_conversation_messages",
     "chunk_records",
     "cosine_similarity",
+    "dedupe_stored_chunk_hits",
     "effective_char_count",
     "extract_message_text",
     "find_accidental_match_spans",
@@ -167,6 +174,7 @@ __all__ = [
     "relevance_tier_for_score",
     "require_compatible",
     "select_snippet",
+    "semantic_fetch_limit",
     "validate_openai_endpoint_url",
     "verify_compatibility",
 ]

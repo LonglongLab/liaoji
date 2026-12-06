@@ -7,6 +7,10 @@ const emptyNames = (): Record<string, string> => ({});
 export type ExportPeriod = "all" | "today" | "month" | "week" | "thismonth" | "custom";
 const defaultPeriod = (): ExportPeriod => "month";
 interface ExportDates { from: string; to: string }
+const MAX_EXPORT_TITLE_LENGTH = 80;
+const ILLEGAL_FILENAME_CHARS = /[\\/:*?"<>|]/g;
+const CONTROL_CHARS = /[\p{Cc}]+/gu;
+
 const localDateInput = (date: Date): string =>
   `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const presetExportDates = (period: Exclude<ExportPeriod, "custom">): ExportDates => {
@@ -19,6 +23,78 @@ const presetExportDates = (period: Exclude<ExportPeriod, "custom">): ExportDates
 };
 export const exportDateLabel = (from: string, to: string): string =>
   from === to ? from || "全部时间" : `${from} 至 ${to}`;
+
+export const sanitizeExportTitle = (raw: string): string =>
+  raw
+    .replace(CONTROL_CHARS, " ")
+    .replace(ILLEGAL_FILENAME_CHARS, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "")
+    .trim()
+    .slice(0, MAX_EXPORT_TITLE_LENGTH)
+    .trim();
+
+const compactDateSegment = (from: string, to: string): string => {
+  if (!from && !to) return "全部时间";
+  if (from === to) return from;
+  return `${from}至${to}`;
+};
+
+const fitText = (value: string, maxLen: number): string => {
+  if (maxLen <= 0) return "";
+  if (value.length <= maxLen) return value;
+  return value.slice(0, maxLen).trim();
+};
+
+interface DefaultExportTitleOptions {
+  allConversations: boolean;
+  conversationIds: readonly string[];
+  conversationNames: Readonly<Record<string, string>>;
+  period: ExportPeriod;
+  dateFromInput: string;
+  dateToInput: string;
+  activeOverrides: ReadonlyArray<readonly [string, ExportDates]>;
+}
+
+const resolveTitleTimeSegment = (options: DefaultExportTitleOptions): string => {
+  if (!options.allConversations && options.conversationIds.length === 1) {
+    const onlyOverride = options.activeOverrides.find(([id]) => id === options.conversationIds[0]);
+    if (onlyOverride !== undefined) return compactDateSegment(onlyOverride[1].from, onlyOverride[1].to);
+  } else if (options.activeOverrides.length > 0) {
+    return "自选时间";
+  }
+  if (options.period === "all") return "全部时间";
+  if (options.dateFromInput && options.dateToInput) {
+    return compactDateSegment(options.dateFromInput, options.dateToInput);
+  }
+  return "";
+};
+
+const resolveTitleWhoSegment = (options: DefaultExportTitleOptions, budget: number): string => {
+  if (options.allConversations) return "全部聊天";
+  const names = options.conversationIds
+    .map((id) => sanitizeExportTitle(options.conversationNames[id] ?? ""))
+    .filter((name) => name !== "");
+  const total = options.conversationIds.length;
+  if (total === 1) return fitText(names[0] ?? "聊天记录", budget);
+  if (names.length === 2 && total === 2) return fitText(`${names[0] ?? ""}、${names[1] ?? ""}`, budget);
+  if (names.length > 0 && total >= 2) {
+    const tail = `等${String(total)}个聊天`;
+    const fittedLead = fitText(names.slice(0, 2).join("、"), Math.max(4, budget - tail.length));
+    return fittedLead ? `${fittedLead}${tail}` : `${String(total)}个聊天`;
+  }
+  return total > 1 ? `${String(total)}个聊天` : "聊天记录";
+};
+
+export const buildDefaultExportTitle = (options: DefaultExportTitleOptions): string => {
+  const when = resolveTitleTimeSegment(options);
+  const suffix = when ? ` · ${when}` : "";
+  const whoBudget = Math.max(12, MAX_EXPORT_TITLE_LENGTH - suffix.length);
+  const who = resolveTitleWhoSegment(options, whoBudget);
+  return sanitizeExportTitle(`${who}${suffix}`) || "聊天记录";
+};
+
 const emptyRanges = (): Record<string, ExportDates> => ({});
 const validDates = (from: string, to: string): boolean =>
   from <= to && dateInputToUnixStart(from) !== null && dateInputToUnixEnd(to) !== null;
@@ -31,6 +107,7 @@ export const useExportBuilderStore = defineStore("exportBuilder", {
       conversationIds: [] as string[],
       allConversations: false,
       conversationNames: emptyNames(),
+      customTitle: null as string | null,
       dateFromInput: dates.from,
       dateToInput: dates.to,
       dateOverrides: emptyRanges(),
@@ -52,6 +129,21 @@ export const useExportBuilderStore = defineStore("exportBuilder", {
       return (this.period === "all" || validDates(this.dateFromInput, this.dateToInput))
         && this.activeOverrides.every(([, range]) => (range.from === "" && range.to === "") || validDates(range.from, range.to));
     },
+    defaultTitle(): string {
+      return buildDefaultExportTitle({
+        allConversations: this.allConversations,
+        conversationIds: this.conversationIds,
+        conversationNames: this.conversationNames,
+        period: this.period,
+        dateFromInput: this.dateFromInput,
+        dateToInput: this.dateToInput,
+        activeOverrides: this.activeOverrides,
+      });
+    },
+    resolvedTitle(): string {
+      const custom = this.customTitle === null ? "" : sanitizeExportTitle(this.customTitle);
+      return custom || this.defaultTitle || "聊天记录";
+    },
   },
   actions: {
     bindWorkspace(identity: string): void {
@@ -62,6 +154,7 @@ export const useExportBuilderStore = defineStore("exportBuilder", {
     presetConversation(id: string): void {
       this.conversationIds = [id];
       this.allConversations = false;
+      this.customTitle = null;
       this.dateOverrides = {};
       this.setPeriod("month");
       this.step = 1;
@@ -90,7 +183,7 @@ export const useExportBuilderStore = defineStore("exportBuilder", {
         conversation_ids: this.allConversations ? [] : [...this.conversationIds],
         message_types: [],
         attachment_kinds: kinds,
-        title: "聊天记录",
+        title: this.resolvedTitle,
         ...(this.activeOverrides.length ? {
           conversation_date_ranges: this.activeOverrides.map(([id, range]) => ({
             conversation_id: id,
