@@ -32,13 +32,16 @@ WORKDIR /app
 COPY --from=build --chown=10001:10001 /app/.venv /app/.venv
 COPY --chown=10001:10001 frontend-dist /app/frontend-dist
 COPY --chown=10001:10001 release.json /app/release.json
+COPY --chown=10001:10001 server_boot.py /app/server_boot.py
+COPY --chown=10001:10001 runtime.json /app/runtime.json
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    CHAT_ARCHIVE_SERVER_BASE_ROOT=/app \
     CHAT_ARCHIVE_FRONTEND_DIST=/app/frontend-dist
 USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "--factory", "chat_archive.server.runtime:create_runtime_app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-proxy-headers"]
+CMD ["python", "/app/server_boot.py"]
 
 FROM alpine:3.22.1@sha256:eafc1edb577d2e9b458664a15f23ea1c370214193226069eb22921169fc7e43f AS data-init
 COPY initialize-api-data.sh /usr/local/bin/initialize-api-data

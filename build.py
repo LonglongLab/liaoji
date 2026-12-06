@@ -78,11 +78,24 @@ def main() -> None:
     for name in ("pyproject.toml", "uv.lock"):
         shutil.copy2(backend / name, context / name)
     deploy = ROOT / "chat-archive/deploy/self-hosted-distribution"
-    for name in ("Dockerfile", "initialize-api-data.sh"):
+    for name in ("Dockerfile", "initialize-api-data.sh", "server_boot.py"):
         shutil.copy2(deploy / name, context / name)
     version = manifest["version"]
     (context / "release.json").write_text(json.dumps({"version": version,
         "base_revision": manifest["revision"], "source_sha256": manifest["input_sha256"]}) + "\n")
+    runtime_hash = hashlib.sha256()
+    for name in ("Dockerfile", "pyproject.toml", "uv.lock", "server_boot.py"):
+        runtime_hash.update((context / name).read_bytes())
+    (context / "runtime.json").write_text(json.dumps({
+        "schema": "chat-archive.server-runtime.v1",
+        "platform": "linux-amd64-server",
+        "runtime_id": runtime_hash.hexdigest(),
+        "boot_protocol": 1,
+        "builtin_version": version,
+        "builtin_frontend_dist": "/app/frontend-dist",
+        "builtin_schema_max_versions": {},
+        "trust": {"channels": {}, "public_keys": []},
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (context / ".dockerignore").write_text("**/__pycache__\n**/*.pyc\n")
     if args.context_only:
         print("Self-hosted context prepared in build/server-context; no Docker command was run.")

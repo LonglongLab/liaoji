@@ -1,0 +1,580 @@
+"""Opt-in Linux host systemd updater helper for full Docker image upgrades (PSU-2.307).
+
+Security boundary:
+- Triggered on the host by ``liaoji-updater.path`` (or optional ``liaoji-updater.timer``).
+- Treats ``updater-ipc/request.json`` from the container as strictly UNTRUSTED input:
+  ONLY reads ``channel`` (must be ``"stable"`` or ``"preview"``) and ``request_id``;
+  NEVER reads any URL, image reference, path, or CLI argument from the container!
+- Independently fetches official signed ``server/deployment/<channel>.json`` over HTTPS
+  (no redirects), verifies dual-slot Ed25519 signature + freshness + monotonic high-water,
+  executes ``installer.py --upgrade``, verifies HTTPS health, and automatically rolls back
+  ``.env.previous`` on failure.
+- Enforces exclusive file locking and a 60-second cooldown to prevent IPC spam/DoS.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+COOLDOWN_SECONDS = 60
+MAX_REQUEST_BYTES = 4096
+MAX_MANIFEST_BYTES = 131_072
+MAX_MANIFEST_LIFETIME_SECONDS = 90 * 86_400
+
+REQUEST_SCHEMA = "chat-archive.host-updater-request.v1"
+CAPABILITIES_SCHEMA = "chat-archive.host-updater-capabilities.v1"
+STATUS_SCHEMA = "chat-archive.host-updater-status.v1"
+DEPLOYMENT_SCHEMA = "chat-archive.server-deployment.v1"
+
+OFFICIAL_DEPLOYMENT_CHANNELS: dict[str, str] = {
+    "stable": "https://dl.liaoji.gcdev.dev/server/deployment/stable.json",
+    "preview": "https://dl.liaoji.gcdev.dev/server/deployment/preview.json",
+}
+TRUSTED_PUBLIC_KEYS: tuple[str, str] = (
+    "kgc+J7yPD7HEWLQOOXD0oRy31ahsEDPGQPM+I9r+9VM=",
+    "uxhH4JVI7eoJ6gGJ6dsvXEytuxohm8C6FQnELf4viF8=",
+)
+
+_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}\Z")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
+
+# Pure-stdlib RFC 8032 Ed25519 verifier.
+_ED_P = 2**255 - 19
+_ED_L = 2**252 + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, -1, _ED_P)) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+_ED_BY = (4 * pow(5, -1, _ED_P)) % _ED_P
+
+
+def _ed_recover_x(y: int, sign: int) -> int | None:
+    if y >= _ED_P:
+        return None
+    y2 = (y * y) % _ED_P
+    u = (y2 - 1) % _ED_P
+    v = (_ED_D * y2 + 1) % _ED_P
+    x2 = (u * pow(v, -1, _ED_P)) % _ED_P
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - x2) % _ED_P != 0:
+        x = (x * _ED_I) % _ED_P
+        if (x * x - x2) % _ED_P != 0:
+            return None
+    if (x & 1) != sign:
+        x = _ED_P - x
+    return x
+
+
+_ED_BX = _ed_recover_x(_ED_BY, 0)
+if _ED_BX is None:
+    raise RuntimeError("invalid Ed25519 base point")
+_ED_B = (_ED_BX, _ED_BY, 1, (_ED_BX * _ED_BY) % _ED_P)
+
+
+def _ed_point_add(
+    p1: tuple[int, int, int, int],
+    p2: tuple[int, int, int, int],
+) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = ((y1 - x1) * (y2 - x2)) % _ED_P
+    b = ((y1 + x1) * (y2 + x2)) % _ED_P
+    c = (2 * _ED_D * t1 * t2) % _ED_P
+    d = (2 * z1 * z2) % _ED_P
+    e = (b - a) % _ED_P
+    f = (d - c) % _ED_P
+    g = (d + c) % _ED_P
+    h = (b + a) % _ED_P
+    return (e * f) % _ED_P, (g * h) % _ED_P, (f * g) % _ED_P, (e * h) % _ED_P
+
+
+def _ed_point_mul(scalar: int, point: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    acc = (0, 1, 1, 0)
+    addend = point
+    k = scalar
+    while k > 0:
+        if k & 1:
+            acc = _ed_point_add(acc, addend)
+        addend = _ed_point_add(addend, addend)
+        k >>= 1
+    return acc
+
+
+def _ed_point_equal(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -> bool:
+    x1, y1, z1, _ = p1
+    x2, y2, z2, _ = p2
+    return (x1 * z2 - x2 * z1) % _ED_P == 0 and (y1 * z2 - y2 * z1) % _ED_P == 0
+
+
+def _ed_decode_point(raw: bytes) -> tuple[int, int, int, int] | None:
+    if len(raw) != 32:
+        return None
+    y = int.from_bytes(raw, "little")
+    sign = (y >> 255) & 1
+    y &= (1 << 255) - 1
+    x = _ed_recover_x(y, sign)
+    if x is None:
+        return None
+    return x, y, 1, (x * y) % _ED_P
+
+
+def verify_ed25519_stdlib(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    a_point = _ed_decode_point(public_key)
+    r_point = _ed_decode_point(signature[:32])
+    if a_point is None or r_point is None:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _ED_L:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % _ED_L
+    lhs = _ed_point_mul(s, _ED_B)
+    rhs = _ed_point_add(r_point, _ed_point_mul(h, a_point))
+    return _ed_point_equal(lhs, rhs)
+
+
+class HostUpdaterError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise HostUpdaterError("REDIRECT_REJECTED", "official manifest download redirected")
+
+
+def _default_fetch(url: str, max_bytes: int) -> bytes:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise HostUpdaterError("URL_INVALID", "HTTPS URL required")
+    opener = urllib.request.build_opener(_NoRedirect())
+    req = urllib.request.Request(url, headers={"User-Agent": "Liaoji-Host-Updater/1"})
+    try:
+        with opener.open(req, timeout=30) as resp:
+            data = resp.read(max_bytes + 1)
+    except (urllib.error.URLError, OSError):
+        raise HostUpdaterError("NETWORK_ERROR", "failed to fetch official deployment manifest") from None
+    if len(data) > max_bytes:
+        raise HostUpdaterError("MANIFEST_TOO_LARGE", "manifest exceeds maximum size")
+    return data
+
+
+def _atomic_write_json(path: Path, doc: Mapping[str, Any], *, mode: int = 0o644) -> None:
+    if path.is_symlink():
+        raise HostUpdaterError("SYMLINK_REJECTED", f"refusing to write symlink: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(dict(doc), ensure_ascii=True, indent=2, sort_keys=True) + "\n"
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        delete=False,
+    ) as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+        tmp = Path(handle.name)
+    try:
+        os.chmod(tmp, mode)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def parse_ipc_request(raw: bytes) -> tuple[str, str, int]:
+    """Parse strict IPC request; reject any injected URL/image/CLI keys."""
+    if len(raw) > MAX_REQUEST_BYTES:
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "request exceeds size limit")
+    try:
+        parsed: object = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "request is not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "request must be a JSON object")
+    doc = cast(dict[str, Any], parsed)
+    allowed_keys = {"schema", "request_id", "channel", "requested_at"}
+    if set(doc) != allowed_keys:
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "unexpected or missing keys in IPC request")
+    if doc["schema"] != REQUEST_SCHEMA:
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "unexpected IPC request schema")
+    request_id = doc["request_id"]
+    channel = doc["channel"]
+    requested_at = doc["requested_at"]
+    if (
+        not isinstance(request_id, str)
+        or _REQUEST_ID_RE.fullmatch(request_id) is None
+        or channel not in OFFICIAL_DEPLOYMENT_CHANNELS
+        or type(requested_at) is not int
+        or requested_at <= 0
+    ):
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "invalid IPC request fields")
+    return request_id, str(channel), requested_at
+
+
+def verify_signed_deployment_manifest(
+    raw: bytes,
+    *,
+    expected_url: str,
+    public_keys: Sequence[str],
+    now: int,
+    previous_revision: int | None = None,
+    previous_published_at: int | None = None,
+) -> dict[str, Any]:
+    try:
+        parsed: object = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest is not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest root must be an object")
+    doc = cast(dict[str, Any], parsed)
+    if doc.get("schema") != DEPLOYMENT_SCHEMA or doc.get("platform") != "linux/amd64":
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest schema or platform mismatch")
+    version = doc.get("version")
+    if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest version invalid")
+    images = doc.get("images")
+    if (
+        not isinstance(images, dict)
+        or set(cast(dict[str, Any], images)) != {"runtime", "data-init", "caddy"}
+        or not all(
+            isinstance(ref, str) and _IMAGE_RE.fullmatch(ref) is not None
+            for ref in cast(dict[str, Any], images).values()
+        )
+    ):
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest image digests invalid")
+    bundle = doc.get("bundle")
+    if not isinstance(bundle, dict):
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest bundle missing")
+    bundle_dict = cast(dict[str, Any], bundle)
+    src = urlsplit(expected_url)
+    dst = urlsplit(str(bundle_dict.get("url", "")))
+    if (
+        dst.scheme != "https"
+        or (src.hostname, src.port) != (dst.hostname, dst.port)
+        or type(bundle_dict.get("size")) is not int
+        or not 1 <= int(bundle_dict["size"]) <= 2 * 1024 * 1024
+        or not isinstance(bundle_dict.get("sha256"), str)
+        or _SHA256_RE.fullmatch(bundle_dict["sha256"]) is None
+    ):
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest bundle metadata invalid")
+
+    sig_raw = doc.get("signature")
+    revision = doc.get("manifest_revision")
+    published_at = doc.get("published_at")
+    expires_at = doc.get("expires_at")
+    if (
+        not isinstance(sig_raw, str)
+        or type(revision) is not int
+        or revision < 1
+        or type(published_at) is not int
+        or published_at < 1
+        or type(expires_at) is not int
+        or not published_at < expires_at <= published_at + MAX_MANIFEST_LIFETIME_SECONDS
+    ):
+        raise HostUpdaterError("SIGNATURE_MISSING", "deployment manifest lacks valid signature metadata")
+
+    try:
+        signature = base64.b64decode(sig_raw.encode("ascii"), validate=True)
+        decoded_keys = [base64.b64decode(k.encode("ascii"), validate=True) for k in public_keys]
+    except (UnicodeError, binascii.Error):
+        raise HostUpdaterError("SIGNATURE_INVALID", "malformed signature or public key") from None
+    if len(signature) != 64 or not decoded_keys:
+        raise HostUpdaterError("SIGNATURE_INVALID", "invalid signature length")
+
+    canonical = json.dumps(
+        {k: v for k, v in doc.items() if k != "signature"},
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("ascii")
+    if not any(verify_ed25519_stdlib(key, canonical, signature) for key in decoded_keys):
+        raise HostUpdaterError("SIGNATURE_INVALID", "Ed25519 signature verification failed")
+
+    floor = previous_published_at or 0
+    if now < max(floor, published_at):
+        raise HostUpdaterError("CLOCK_SKEW", "manifest published_at is in the future")
+    if now >= expires_at:
+        raise HostUpdaterError("MANIFEST_STALE", "manifest has expired")
+    if previous_revision is not None and revision < previous_revision:
+        raise HostUpdaterError("MANIFEST_REPLAY", "manifest revision rolled back")
+
+    return doc
+
+
+def _default_run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=600)
+
+
+class HostUpdater:
+    """Host-side privileged executor isolated from the container."""
+
+    def __init__(
+        self,
+        install_dir: Path,
+        *,
+        channels: Mapping[str, str] | None = None,
+        public_keys: Sequence[str] | None = None,
+        fetch_fn: Callable[[str, int], bytes] = _default_fetch,
+        run_fn: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = _default_run,
+        clock_fn: Callable[[], float] = time.time,
+        cooldown_seconds: int = COOLDOWN_SECONDS,
+    ) -> None:
+        self.install_dir = install_dir.absolute()
+        if self.install_dir.is_symlink():
+            raise HostUpdaterError("SYMLINK_REJECTED", "install_dir cannot be a symlink")
+        self.ipc_dir = self.install_dir / "updater-ipc"
+        self.state_path = self.install_dir / ".host-updater-state.json"
+        self.lock_path = self.install_dir / ".host-updater.lock"
+        self.channels = dict(OFFICIAL_DEPLOYMENT_CHANNELS if channels is None else channels)
+        self.public_keys = tuple(TRUSTED_PUBLIC_KEYS if public_keys is None else public_keys)
+        self._fetch = fetch_fn
+        self._run = run_fn
+        self._clock = clock_fn
+        self._cooldown = cooldown_seconds
+
+    def _load_state(self) -> dict[str, Any]:
+        if not self.state_path.is_file() or self.state_path.is_symlink():
+            return {}
+        try:
+            raw: object = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return {}
+        return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+
+    def _save_state(self, state: Mapping[str, Any]) -> None:
+        _atomic_write_json(self.state_path, state, mode=0o600)
+
+    def _write_status(
+        self,
+        state: str,
+        *,
+        target_version: str | None = None,
+        last_error_code: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        doc: dict[str, object] = {
+            "schema": STATUS_SCHEMA,
+            "state": state,
+            "target_version": target_version,
+            "last_error_code": last_error_code,
+            "request_id": request_id,
+            "updated_at": int(self._clock()),
+        }
+        _atomic_write_json(self.ipc_dir / "status.json", doc, mode=0o644)
+
+    def _rollback_env(self) -> None:
+        env_file = self.install_dir / ".env"
+        backup_file = self.install_dir / ".env.previous"
+        if backup_file.is_file() and not backup_file.is_symlink() and not env_file.is_symlink():
+            shutil.copyfile(backup_file, env_file)
+            try:
+                os.chmod(env_file, 0o600)
+            except OSError:
+                pass
+            self._run(
+                [
+                    "docker",
+                    "compose",
+                    "-f",
+                    str(self.install_dir / "compose.yaml"),
+                    "--env-file",
+                    str(env_file),
+                    "up",
+                    "-d",
+                    "--wait",
+                    "api",
+                    "caddy",
+                ],
+                self.install_dir,
+            )
+
+    def _acquire_lock(self) -> Any:
+        if self.lock_path.is_symlink():
+            raise HostUpdaterError("SYMLINK_REJECTED", "lock file cannot be a symlink")
+        handle = self.lock_path.open("a", encoding="utf-8")
+        try:
+            import fcntl
+
+            fcntl_mod: Any = fcntl
+            fcntl_mod.flock(handle, fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+        except ImportError:
+            pass
+        except OSError:
+            handle.close()
+            raise HostUpdaterError("LOCKED", "another host updater run is already active") from None
+        return handle
+
+    def process_once(self, *, timer_channel: str | None = None) -> int:
+        if self.ipc_dir.is_symlink():
+            raise HostUpdaterError("SYMLINK_REJECTED", "updater-ipc cannot be a symlink")
+        self.ipc_dir.mkdir(parents=True, exist_ok=True)
+        lock = self._acquire_lock()
+        request_id: str | None = None
+        target_version: str | None = None
+        try:
+            now = int(self._clock())
+            state = self._load_state()
+            last_run_at = int(state.get("last_run_at", 0) or 0)
+
+            if timer_channel is not None:
+                if timer_channel not in self.channels:
+                    raise HostUpdaterError("CHANNEL_INVALID", "invalid timer channel")
+                channel = timer_channel
+                request_id = f"timer-{now}"
+            else:
+                req_path = self.ipc_dir / "request.json"
+                if req_path.is_symlink():
+                    raise HostUpdaterError("SYMLINK_REJECTED", "request.json cannot be a symlink")
+                if not req_path.is_file():
+                    return 0
+                raw_request = req_path.read_bytes()
+                # Always remove consumed request file immediately to avoid re-trigger loops.
+                req_path.unlink(missing_ok=True)
+                request_id, channel, _requested_at = parse_ipc_request(raw_request)
+
+            if last_run_at and (now - last_run_at) < self._cooldown:
+                self._write_status(
+                    "failed",
+                    last_error_code="COOLDOWN_ACTIVE",
+                    request_id=request_id,
+                )
+                return 2
+
+            state["last_run_at"] = now
+            self._save_state(state)
+            self._write_status("checking", request_id=request_id)
+
+            manifest_url = self.channels[channel]
+            ledger = cast(dict[str, Any], state.setdefault("channel_ledger", {}))
+            prev = cast(dict[str, Any], ledger.get(channel, {}))
+            prev_rev = prev.get("revision") if type(prev.get("revision")) is int else None
+            prev_pub = prev.get("published_at") if type(prev.get("published_at")) is int else None
+
+            raw_manifest = self._fetch(manifest_url, MAX_MANIFEST_BYTES)
+            manifest = verify_signed_deployment_manifest(
+                raw_manifest,
+                expected_url=manifest_url,
+                public_keys=self.public_keys,
+                now=now,
+                previous_revision=prev_rev,
+                previous_published_at=prev_pub,
+            )
+            target_version = str(manifest["version"])
+            self._write_status("pulling", target_version=target_version, request_id=request_id)
+
+            installer_script = self.install_dir / "install.sh"
+            installer_py = self.install_dir / "installer.py"
+            if installer_py.is_file() and not installer_py.is_symlink():
+                cmd = [
+                    sys.executable,
+                    str(installer_py),
+                    "--install-dir",
+                    str(self.install_dir),
+                    "--upgrade",
+                    "--manifest-url",
+                    manifest_url,
+                ]
+            elif installer_script.is_file() and not installer_script.is_symlink():
+                cmd = [
+                    "sh",
+                    str(installer_script),
+                    "--install-dir",
+                    str(self.install_dir),
+                    "--upgrade",
+                    "--manifest-url",
+                    manifest_url,
+                ]
+            else:
+                raise HostUpdaterError("INSTALLER_MISSING", "installer entry missing in install_dir")
+
+            env_before = (
+                (self.install_dir / ".env").read_bytes()
+                if (self.install_dir / ".env").is_file()
+                else None
+            )
+            self._write_status("restarting", target_version=target_version, request_id=request_id)
+            result = self._run(cmd, self.install_dir)
+            if result.returncode != 0:
+                env_after = (
+                    (self.install_dir / ".env").read_bytes()
+                    if (self.install_dir / ".env").is_file()
+                    else None
+                )
+                if env_before is not None and env_after != env_before:
+                    self._rollback_env()
+                self._write_status(
+                    "failed",
+                    target_version=target_version,
+                    last_error_code="UPGRADE_COMMAND_FAILED",
+                    request_id=request_id,
+                )
+                return 2
+
+            ledger[channel] = {
+                "revision": int(manifest["manifest_revision"]),
+                "published_at": int(manifest["published_at"]),
+                "version": target_version,
+            }
+            state["last_succeeded_version"] = target_version
+            self._save_state(state)
+            self._write_status("succeeded", target_version=target_version, request_id=request_id)
+            return 0
+        except HostUpdaterError as exc:
+            self._write_status(
+                "failed",
+                target_version=target_version,
+                last_error_code=exc.code,
+                request_id=request_id,
+            )
+            return 2
+        finally:
+            lock.close()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="聊记宿主机受限镜像升级助手（PSU-2.307）")
+    parser.add_argument("--install-dir", type=Path, default=Path("/opt/liaoji-server"))
+    parser.add_argument(
+        "--timer-channel",
+        choices=("stable", "preview"),
+        default=None,
+        help="定时无人值守模式：直接检查并应用指定官方渠道（默认关闭）",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    updater = HostUpdater(args.install_dir)
+    return updater.process_once(timer_channel=args.timer_channel)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

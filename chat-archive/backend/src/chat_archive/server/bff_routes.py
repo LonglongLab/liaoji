@@ -51,6 +51,8 @@ from chat_archive.server.inprocess_archive import (
 from chat_archive.server.semantic_routes import register_bff_semantic_routes
 from chat_archive.server.semantic_worker import SemanticService
 from chat_archive.server.share_service import ShareService
+from chat_archive.server.update_routes import register_bff_update_routes
+from chat_archive.server.update_service import ServerUpdateService
 from chat_archive.server.workspace import RemoteWorkspace
 from chat_archive.share_draft import MAX_OBJECT_BYTES, ShareDraftError
 
@@ -111,6 +113,7 @@ def register_bff_routes(
     pairing_management: bool = False,
     agent_access: Literal["available", "not_configured"] | None = None,
     semantic_service: SemanticService | None = None,
+    server_update_service: ServerUpdateService | None = None,
     management: BrowserManagement | None = None,
 ) -> None:
     def _archive_id() -> str:
@@ -205,6 +208,8 @@ def register_bff_routes(
                     ),
                 }
             )
+        if server_update_service is not None:
+            claimed.append({"id": "server-updates", "state": "available"})
         return {
             "deployment": "remote",
             "auth_state": "authenticated",
@@ -219,6 +224,15 @@ def register_bff_routes(
             active_management,
             auth_store,
             semantic_service,
+        )
+
+    if server_update_service is not None:
+        active_management = BrowserManagement(gate) if management is None else management
+        register_bff_update_routes(
+            app,
+            gate,
+            active_management,
+            server_update_service,
         )
 
     if workspace is not None:

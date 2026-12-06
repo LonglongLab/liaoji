@@ -23,7 +23,11 @@ https://{$CHAT_ARCHIVE_SITE} {
     request_body @api_default {
         max_size 32MiB
     }
-    reverse_proxy api:8080
+    reverse_proxy api:8080 {
+        lb_try_duration 8s
+        lb_try_interval 250ms
+        fail_duration 1s
+    }
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         -Server

@@ -54,6 +54,7 @@ from chat_archive.server.share_service import (
 )
 from chat_archive.server.share_sweeper import ShareSweeper
 from chat_archive.server.shares import SHARES_DATABASE, SqliteShareStore
+from chat_archive.server.update_service import ServerUpdateService
 from chat_archive.server.webauthn_service import WebAuthnConfig
 from chat_archive.server.workspace import RemoteWorkspace
 
@@ -267,6 +268,10 @@ class RuntimeConfig:
     trusted_proxies: tuple[IPNetwork, ...] | None = None
     allowed_storage_hosts: tuple[StorageHostAllowEntry, ...] = ()
     backup_encryption_key: bytes | None = field(default=None, repr=False)
+    server_base_root: Path | None = None
+    app_layer_updates_policy: str = "on"
+    server_boot_mode: str | None = None
+    updater_ipc_dir: Path | None = None
 
     @classmethod
     def from_environ(
@@ -295,6 +300,12 @@ class RuntimeConfig:
         backup_key_path = _optional_absolute_path(
             source, "CHAT_ARCHIVE_BACKUP_ENCRYPTION_KEY_FILE"
         )
+        server_base_root = _optional_absolute_path(source, "CHAT_ARCHIVE_SERVER_BASE_ROOT")
+        if server_base_root is None and Path("/app/runtime.json").is_file():
+            server_base_root = Path("/app")
+        app_layer_updates_policy = source.get("CHAT_ARCHIVE_APP_LAYER_UPDATES", "on").strip() or "on"
+        server_boot_mode = source.get("CHAT_ARCHIVE_SERVER_BOOT_MODE", "").strip() or None
+        updater_ipc_dir = _optional_absolute_path(source, "CHAT_ARCHIVE_UPDATER_IPC_DIR")
         backup_encryption_key: bytes | None = None
         if backup_key_path is not None:
             try:
@@ -332,6 +343,10 @@ class RuntimeConfig:
                 trusted_proxies=trusted_proxies,
                 allowed_storage_hosts=allowed_storage_hosts,
                 backup_encryption_key=backup_encryption_key,
+                server_base_root=server_base_root,
+                app_layer_updates_policy=app_layer_updates_policy,
+                server_boot_mode=server_boot_mode,
+                updater_ipc_dir=updater_ipc_dir,
             )
         allow_insecure = _strict_bool(source, "CHAT_ARCHIVE_S3_ALLOW_INSECURE", default=False)
         endpoint = _validate_endpoint(_required(source, "CHAT_ARCHIVE_S3_ENDPOINT"), allow_insecure=allow_insecure)
@@ -349,6 +364,10 @@ class RuntimeConfig:
             trusted_proxies=trusted_proxies,
             allowed_storage_hosts=allowed_storage_hosts,
             backup_encryption_key=backup_encryption_key,
+            server_base_root=server_base_root,
+            app_layer_updates_policy=app_layer_updates_policy,
+            server_boot_mode=server_boot_mode,
+            updater_ipc_dir=updater_ipc_dir,
             s3_endpoint=endpoint,
             s3_bucket=bucket,
             s3_region=region,
@@ -477,6 +496,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
     # 过期分享的清理（PSU-2.180）。同一条起停的壳，一小时一醒。
     share_sweeper: ShareSweeper | None = None
     semantic_service: SemanticService | None = None
+    update_service: ServerUpdateService | None = None
 
     workspace: RemoteWorkspace | None = None
 
@@ -492,9 +512,13 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             share_sweeper.start()
         if semantic_service is not None:
             semantic_service.start()
+        if update_service is not None:
+            update_service.start()
         try:
             yield
         finally:
+            if update_service is not None:
+                update_service.stop()
             if semantic_service is not None:
                 semantic_service.close()
             if workspace is not None:
@@ -596,6 +620,13 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
         )
         metadata_store.on_semantic_dirty = semantic_service.notify_dirty
         metadata_store.on_semantic_merge_pending = semantic_service.notify_merge_pending
+        update_service = ServerUpdateService(
+            settings.data_dir,
+            base_root=settings.server_base_root,
+            updater_ipc_dir=settings.updater_ipc_dir,
+            app_layer_updates_policy=settings.app_layer_updates_policy,
+            boot_mode=settings.server_boot_mode,
+        )
         app = create_server_app(
             auth_store,
             metadata_store,
@@ -628,6 +659,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             trusted_proxies=settings.trusted_proxies,
             allowed_storage_hosts=settings.allowed_storage_hosts,
             semantic_service=semantic_service,
+            server_update_service=update_service,
         )
     except BaseException:
         lease.close()

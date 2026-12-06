@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import io
 import json
@@ -21,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import IO, Any, cast
 
@@ -28,6 +31,11 @@ CHANNEL = "https://dl.liaoji.gcdev.dev/server/deployment/stable.json"
 OFFICIAL_CADDY = (
     "caddy:2.10.0-alpine@sha256:f43d8810c944e27e6f7ea80b165de11dbdab16cff15c8a80d83ae3e1a109a35d"
 )
+TRUSTED_PUBLIC_KEYS: tuple[str, str] = (
+    "kgc+J7yPD7HEWLQOOXD0oRy31ahsEDPGQPM+I9r+9VM=",
+    "uxhH4JVI7eoJ6gGJ6dsvXEytuxohm8C6FQnELf4viF8=",
+)
+MAX_MANIFEST_LIFETIME_SECONDS = 90 * 86_400
 BUNDLE_FILES = {
     "compose.yaml",
     "Caddyfile",
@@ -37,11 +45,109 @@ BUNDLE_FILES = {
     "install.sh",
     "liaoji-install.sh",
     "images.json",
+    "host_updater.py",
+    "liaoji-updater.path",
+    "liaoji-updater.service",
+    "liaoji-updater.timer",
 }
 MAX_BUNDLE = 2 * 1024 * 1024
 IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}")
 _PROBE_TIMEOUT_SECONDS = 30
 _COMMAND_TIMEOUT_SECONDS = 600
+
+# Pure-stdlib RFC 8032 Ed25519 verifier for zero-dependency deployment verification.
+_ED_P = 2**255 - 19
+_ED_L = 2**252 + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, -1, _ED_P)) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+_ED_BY = (4 * pow(5, -1, _ED_P)) % _ED_P
+
+
+def _ed_recover_x(y: int, sign: int) -> int | None:
+    if y >= _ED_P:
+        return None
+    y2 = (y * y) % _ED_P
+    u = (y2 - 1) % _ED_P
+    v = (_ED_D * y2 + 1) % _ED_P
+    x2 = (u * pow(v, -1, _ED_P)) % _ED_P
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - x2) % _ED_P != 0:
+        x = (x * _ED_I) % _ED_P
+        if (x * x - x2) % _ED_P != 0:
+            return None
+    if (x & 1) != sign:
+        x = _ED_P - x
+    return x
+
+
+_ED_BX = _ed_recover_x(_ED_BY, 0)
+assert _ED_BX is not None
+_ED_B = (_ED_BX, _ED_BY, 1, (_ED_BX * _ED_BY) % _ED_P)
+
+
+def _ed_point_add(
+    p1: tuple[int, int, int, int],
+    p2: tuple[int, int, int, int],
+) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = ((y1 - x1) * (y2 - x2)) % _ED_P
+    b = ((y1 + x1) * (y2 + x2)) % _ED_P
+    c = (2 * _ED_D * t1 * t2) % _ED_P
+    d = (2 * z1 * z2) % _ED_P
+    e = (b - a) % _ED_P
+    f = (d - c) % _ED_P
+    g = (d + c) % _ED_P
+    h = (b + a) % _ED_P
+    return (e * f) % _ED_P, (g * h) % _ED_P, (f * g) % _ED_P, (e * h) % _ED_P
+
+
+def _ed_point_mul(scalar: int, point: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    acc = (0, 1, 1, 0)
+    addend = point
+    k = scalar
+    while k > 0:
+        if k & 1:
+            acc = _ed_point_add(acc, addend)
+        addend = _ed_point_add(addend, addend)
+        k >>= 1
+    return acc
+
+
+def _ed_point_equal(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -> bool:
+    x1, y1, z1, _ = p1
+    x2, y2, z2, _ = p2
+    return (x1 * z2 - x2 * z1) % _ED_P == 0 and (y1 * z2 - y2 * z1) % _ED_P == 0
+
+
+def _ed_decode_point(raw: bytes) -> tuple[int, int, int, int] | None:
+    if len(raw) != 32:
+        return None
+    y = int.from_bytes(raw, "little")
+    sign = (y >> 255) & 1
+    y &= (1 << 255) - 1
+    x = _ed_recover_x(y, sign)
+    if x is None:
+        return None
+    return x, y, 1, (x * y) % _ED_P
+
+
+def verify_ed25519_stdlib(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    a_point = _ed_decode_point(public_key)
+    r_point = _ed_decode_point(signature[:32])
+    if a_point is None or r_point is None:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _ED_L:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % _ED_L
+    lhs = _ed_point_mul(s, _ED_B)
+    rhs = _ed_point_add(r_point, _ed_point_mul(h, a_point))
+    return _ed_point_equal(lhs, rhs)
 
 
 class InstallError(RuntimeError):
@@ -163,7 +269,27 @@ def valid_url(value: str) -> urllib.parse.SplitResult:
     return parsed
 
 
-def validate_release(value: object, channel: str) -> dict[str, Any]:
+def _semver_key(value: str) -> tuple[tuple[int, int, int], int, tuple[tuple[int, int | str], ...]]:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.-]+))?", value)
+    if match is None:
+        raise ValueError("invalid version")
+    prerelease = match[4]
+    parts: list[tuple[int, int | str]] = []
+    if prerelease:
+        for item in prerelease.split("."):
+            parts.append((0, int(item)) if item.isdigit() else (1, item))
+    return (int(match[1]), int(match[2]), int(match[3])), int(prerelease is None), tuple(parts)
+
+
+def validate_release(
+    value: object,
+    channel: str,
+    *,
+    require_signature: bool = True,
+    public_keys: Sequence[str] | None = None,
+    previous: dict[str, Any] | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
     try:
         if not isinstance(value, dict):
             raise ValueError()
@@ -198,6 +324,64 @@ def validate_release(value: object, channel: str) -> dict[str, Any]:
             raise ValueError()
     except (KeyError, ValueError, TypeError):
         raise InstallError("部署清单不完整、不匹配本平台或引用可变镜像，停止安装。") from None
+
+    has_signature = "signature" in release
+    if not has_signature:
+        if require_signature:
+            raise InstallError("部署清单缺少官方 Ed25519 签名，已停止操作；旧版离线兼容请显式使用 --allow-unsigned-legacy。")
+        return release
+
+    sig_raw = release.get("signature")
+    revision = release.get("manifest_revision")
+    published_at = release.get("published_at")
+    expires_at = release.get("expires_at")
+    if (
+        not isinstance(sig_raw, str)
+        or type(revision) is not int
+        or revision < 1
+        or type(published_at) is not int
+        or published_at < 1
+        or type(expires_at) is not int
+        or not published_at < expires_at <= published_at + MAX_MANIFEST_LIFETIME_SECONDS
+    ):
+        raise InstallError("部署清单签名元数据不完整或超出有效期，已停止操作。")
+
+    raw_keys = TRUSTED_PUBLIC_KEYS if public_keys is None else public_keys
+    try:
+        signature = base64.b64decode(sig_raw.encode("ascii"), validate=True)
+        decoded_keys = [base64.b64decode(k.encode("ascii"), validate=True) for k in raw_keys]
+    except (UnicodeError, binascii.Error):
+        raise InstallError("部署清单签名格式无效，已停止操作。") from None
+    if len(signature) != 64 or not decoded_keys:
+        raise InstallError("部署清单签名无效，已停止操作。")
+
+    canonical = json.dumps(
+        {k: v for k, v in release.items() if k not in {"signature", "source_manifest_url"}},
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("ascii")
+    if not any(verify_ed25519_stdlib(key, canonical, signature) for key in decoded_keys):
+        raise InstallError("部署清单 Ed25519 签名校验失败，疑似被篡改，已停止操作。")
+
+    current_time = int(time.time()) if now is None else now
+    prev_pub = (
+        int(previous["published_at"])
+        if previous is not None and type(previous.get("published_at")) is int
+        else 0
+    )
+    if current_time < max(prev_pub, published_at):
+        raise InstallError("系统时间早于部署清单签发时间，请先校准服务器时钟后重试。")
+    if current_time >= expires_at:
+        raise InstallError("部署清单已过期，请稍后重试或联系维护者确认最新正式渠道。")
+    if previous is not None and type(previous.get("manifest_revision")) is int:
+        prev_rev = int(previous["manifest_revision"])
+        prev_ver = str(previous.get("version", ""))
+        if revision < prev_rev:
+            raise InstallError("检测到旧版部署清单重放，已拒绝降级安装。")
+        if prev_ver and _semver_key(str(release["version"])) < _semver_key(prev_ver):
+            raise InstallError("检测到目标版本低于已记录高水位版本，已拒绝降级安装。")
     return release
 
 
@@ -361,6 +545,8 @@ def select_action() -> str | None:
         "  3. 重新显示网页入口\n"
         "  4. 修改域名或端口\n"
         "  5. 升级到最新版本（保留配置与数据）\n"
+        "  6. 启用宿主机镜像自动更新助手（systemd，需管理员权限）\n"
+        "  7. 停用宿主机镜像自动更新助手\n"
         "  0. 退出\n",
         flush=True,
     )
@@ -370,6 +556,8 @@ def select_action() -> str | None:
         "3": "print_setup_link",
         "4": "configure",
         "5": "upgrade",
+        "6": "enable_host_updater",
+        "7": "disable_host_updater",
     }
     while True:
         choice = tty_input("请输入数字，首次安装选 1", "0")
@@ -378,7 +566,7 @@ def select_action() -> str | None:
             return None
         if choice in actions:
             return actions[choice]
-        print("请输入 0–5 之间的数字。", flush=True)
+        print("请输入 0–7 之间的数字。", flush=True)
 
 
 class Installer:
@@ -631,7 +819,11 @@ class Installer:
                     raise ValueError()
                 doc = cast(dict[str, Any], raw_doc)
                 bundle = cast(dict[str, Any], doc["bundle"])
-                validated = validate_release(doc, str(doc.get("source_manifest_url", bundle["url"])))
+                validated = validate_release(
+                    doc,
+                    str(doc.get("source_manifest_url", bundle["url"])),
+                    require_signature=False,
+                )
                 return cast(dict[str, str], validated["images"])
             except (ValueError, KeyError, TypeError):
                 raise InstallError("已保存的部署清单无效，保留配置并停止。") from None
@@ -643,11 +835,21 @@ class Installer:
             return self._read_images_json(images_file)
         if manifest.is_symlink():
             raise InstallError("部署清单不能是链接。")
-        print("正在取得经过 HTTPS 和摘要校验的部署材料……", flush=True)
+        previous_doc: dict[str, Any] | None = None
+        if manifest.is_file():
+            try:
+                raw_prev: object = json.loads(manifest.read_text(encoding="utf-8"))
+                if isinstance(raw_prev, dict):
+                    previous_doc = cast(dict[str, Any], raw_prev)
+            except (OSError, ValueError, json.JSONDecodeError):
+                previous_doc = None
+        print("正在取得经过 HTTPS、Ed25519 签名与摘要校验的部署材料……", flush=True)
         try:
             release = validate_release(
                 json.loads(fetch(self.args.manifest_url, 131072)),
                 self.args.manifest_url,
+                require_signature=not bool(getattr(self.args, "allow_unsigned_legacy", False)),
+                previous=previous_doc,
             )
         except json.JSONDecodeError:
             raise InstallError("部署清单不是有效 JSON，停止安装。") from None
@@ -909,12 +1111,141 @@ class Installer:
             time.sleep(2)
         raise InstallError(last + "。排除问题后原样重跑，不需要删除数据。")
 
+    def _require_systemd(self) -> None:
+        if cast(Any, os).geteuid() != 0:
+            raise InstallError("配置宿主机自动更新助手需要管理员权限，请使用 sudo 运行。")
+        if not Path("/run/systemd/system").exists() or shutil.which("systemctl") is None:
+            raise InstallError(
+                "当前系统未检测到 systemd（如 NAS / 1Panel / 轻量容器环境），无法启用宿主机自动更新助手；"
+                "日常小版本更新仍可在网页直接一键完成，大版本升级请使用 CLI 命令：cd /opt/liaoji-server && sudo sh ./install.sh --upgrade。"
+            )
+
+    def _write_host_capabilities(self, *, enabled: bool, timer_enabled: bool = False) -> None:
+        ipc_dir = self.root / "updater-ipc"
+        if ipc_dir.is_symlink():
+            raise InstallError("updater-ipc 路径是链接，停止操作。")
+        ipc_dir.mkdir(parents=True, exist_ok=True, mode=0o770)
+        try:
+            cast(Any, os).chown(ipc_dir, 10001, 10001)
+            ipc_dir.chmod(0o770)
+        except OSError:
+            pass
+        caps_path = ipc_dir / "host-capabilities.json"
+        if caps_path.is_symlink():
+            raise InstallError("host-capabilities.json 路径是链接，停止操作。")
+        caps_doc = {
+            "schema": "chat-archive.host-updater-capabilities.v1",
+            "enabled": enabled,
+            "timer_enabled": timer_enabled,
+            "updated_at": int(time.time()),
+        }
+        caps_path.write_text(
+            json.dumps(caps_doc, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            caps_path.chmod(0o644)
+        except OSError:
+            pass
+
+    def _render_unit(self, filename: str) -> str:
+        source = self.root / filename
+        if not source.is_file() or source.is_symlink():
+            raise InstallError(f"缺少宿主机更新助手模板文件 {filename}，请先通过官方部署包升级或安装。")
+        return source.read_text(encoding="utf-8").replace("/opt/liaoji-server", str(self.root))
+
+    def manage_host_updater(self) -> None:
+        self._require_systemd()
+        systemd_dir = Path("/etc/systemd/system")
+        enable = bool(getattr(self.args, "enable_host_updater", False))
+        disable = bool(getattr(self.args, "disable_host_updater", False))
+        enable_timer = bool(getattr(self.args, "enable_auto_upgrade_timer", False))
+        disable_timer = bool(getattr(self.args, "disable_auto_upgrade_timer", False))
+
+        if enable:
+            if not (self.root / "host_updater.py").is_file():
+                raise InstallError("缺少 host_updater.py，请先拉取最新部署包后再启用宿主机更新助手。")
+            (systemd_dir / "liaoji-updater.service").write_text(
+                self._render_unit("liaoji-updater.service"), encoding="utf-8"
+            )
+            (systemd_dir / "liaoji-updater.path").write_text(
+                self._render_unit("liaoji-updater.path"), encoding="utf-8"
+            )
+            self._write_host_capabilities(enabled=True, timer_enabled=False)
+            self.run(["systemctl", "daemon-reload"])
+            self.run(["systemctl", "enable", "--now", "liaoji-updater.path"])
+            print("[完成] 已启用宿主机镜像自动更新助手（liaoji-updater.path），网页设置页现可一键触发完整镜像升级。", flush=True)
+            return
+
+        if disable:
+            self.run(["systemctl", "disable", "--now", "liaoji-updater.path"], optional=True)
+            self.run(["systemctl", "disable", "--now", "liaoji-updater.timer"], optional=True)
+            for unit in (
+                "liaoji-updater.path",
+                "liaoji-updater.service",
+                "liaoji-updater.timer",
+                "liaoji-updater-timer.service",
+            ):
+                (systemd_dir / unit).unlink(missing_ok=True)
+            self.run(["systemctl", "daemon-reload"], optional=True)
+            self._write_host_capabilities(enabled=False, timer_enabled=False)
+            print("[完成] 已停用并移除宿主机镜像自动更新助手。", flush=True)
+            return
+
+        if enable_timer:
+            if not (self.root / "host_updater.py").is_file():
+                raise InstallError("缺少 host_updater.py，无法启用定时自动升级。")
+            timer_service = (
+                "[Unit]\n"
+                "Description=Liaoji scheduled nightly verified upgrade helper\n"
+                "After=network-online.target docker.service\n"
+                "Wants=network-online.target\n\n"
+                "[Service]\n"
+                "Type=oneshot\n"
+                f"ExecStart=/usr/bin/python3 {self.root}/host_updater.py --install-dir {self.root} --timer-channel stable\n"
+                "NoNewPrivileges=yes\n"
+                "ProtectHome=yes\n"
+                "PrivateTmp=yes\n"
+                f"ReadWritePaths={self.root}\n"
+                "TimeoutStartSec=660\n"
+            )
+            (systemd_dir / "liaoji-updater-timer.service").write_text(timer_service, encoding="utf-8")
+            (systemd_dir / "liaoji-updater.timer").write_text(
+                self._render_unit("liaoji-updater.timer"), encoding="utf-8"
+            )
+            self._write_host_capabilities(enabled=True, timer_enabled=True)
+            self.run(["systemctl", "daemon-reload"])
+            self.run(["systemctl", "enable", "--now", "liaoji-updater.timer"])
+            print("[完成] 已启用每日 04:00 随机延迟无人值守定时升级（liaoji-updater.timer）。", flush=True)
+            return
+
+        if disable_timer:
+            self.run(["systemctl", "disable", "--now", "liaoji-updater.timer"], optional=True)
+            (systemd_dir / "liaoji-updater.timer").unlink(missing_ok=True)
+            (systemd_dir / "liaoji-updater-timer.service").unlink(missing_ok=True)
+            self.run(["systemctl", "daemon-reload"], optional=True)
+            path_enabled = (systemd_dir / "liaoji-updater.path").is_file()
+            self._write_host_capabilities(enabled=path_enabled, timer_enabled=False)
+            print("[完成] 已停用无人值守定时升级（liaoji-updater.timer）。", flush=True)
+            return
+
     def execute(self) -> None:
         if platform.system() != "Linux" or platform.machine() not in {
             "x86_64",
             "amd64",
         }:
             raise InstallError("此部署入口仅支持 Linux amd64；Windows 请使用桌面安装包。")
+        if any(
+            getattr(self.args, flag, False)
+            for flag in (
+                "enable_host_updater",
+                "disable_host_updater",
+                "enable_auto_upgrade_timer",
+                "disable_auto_upgrade_timer",
+            )
+        ):
+            self.manage_host_updater()
+            return
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         for name in BUNDLE_FILES | {
             ".env",
@@ -1047,6 +1378,31 @@ def main(argv: list[str] | None = None) -> int:
         help="拉取最新已核验镜像摘要并升级服务，保留现有配置与数据",
     )
     parser.add_argument(
+        "--allow-unsigned-legacy",
+        action="store_true",
+        help="兼容过渡：显式允许未带 Ed25519 签名的旧版部署清单（默认拒绝）",
+    )
+    parser.add_argument(
+        "--enable-host-updater",
+        action="store_true",
+        help="启用可选 systemd 宿主机镜像更新助手（liaoji-updater.path，不挂载 docker.sock）",
+    )
+    parser.add_argument(
+        "--disable-host-updater",
+        action="store_true",
+        help="停用并移除 systemd 宿主机镜像更新助手",
+    )
+    parser.add_argument(
+        "--enable-auto-upgrade-timer",
+        action="store_true",
+        help="启用可选每日定时无人值守镜像升级（liaoji-updater.timer，默认关闭）",
+    )
+    parser.add_argument(
+        "--disable-auto-upgrade-timer",
+        action="store_true",
+        help="停用每日定时无人值守镜像升级",
+    )
+    parser.add_argument(
         "--no-webauthn",
         action="store_true",
         help="首次安装时不自动写入本机快捷解锁（WebAuthn）环境变量",
@@ -1090,11 +1446,21 @@ def main(argv: list[str] | None = None) -> int:
         # operations/values keep their noninteractive behavior for automation.
         context = {"--bundle-dir", "--install-dir", "--from-bundle", "--menu"}
         options = {item.split("=", 1)[0] for item in arguments if item.startswith("--")}
-        operations = (args.check, args.diagnose, args.configure, args.print_setup_link, args.upgrade)
+        operations = (
+            args.check,
+            args.diagnose,
+            args.configure,
+            args.print_setup_link,
+            args.upgrade,
+            args.enable_host_updater,
+            args.disable_host_updater,
+            args.enable_auto_upgrade_timer,
+            args.disable_auto_upgrade_timer,
+        )
         if args.menu and any(operations):
             raise InstallError("菜单与直接操作参数不能同时使用；请选择一种操作方式。")
         if sum(bool(flag) for flag in operations) > 1:
-            raise InstallError("--check、--diagnose、--configure、--print-setup-link 与 --upgrade 不能同时使用。")
+            raise InstallError("一次只能执行一项维护操作参数。")
         if args.menu or options <= context:
             if not can_prompt():
                 raise InstallError("没有交互终端；请在服务器终端运行菜单，或显式指定操作参数。")

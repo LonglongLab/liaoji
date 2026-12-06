@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Liaoji server updater IPC trigger (PSU-2.307)
+
+[Path]
+PathChanged=/opt/liaoji-server/updater-ipc/request.json
+Unit=liaoji-updater.service
+
+[Install]
+WantedBy=multi-user.target

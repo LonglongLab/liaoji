@@ -20,6 +20,7 @@ import ObjectStorageSettingsPanel from "@/components/ObjectStorageSettingsPanel.
 import RemoteSettingsSummary from "@/components/RemoteSettingsSummary.vue";
 import SemanticSettingsPanel from "@/components/SemanticSettingsPanel.vue";
 import ServerPairingCard from "@/components/ServerPairingCard.vue";
+import ServerUpdateSettingsPanel from "@/components/ServerUpdateSettingsPanel.vue";
 import { capabilityState } from "@/lib/capabilities";
 import { recordBrowserClientInfo } from "@/lib/browserClientInfo";
 import { errorMessage } from "@/utils/errors";
@@ -44,7 +45,7 @@ const mobile = ref(media.matches);
 const onMediaChange = (event: MediaQueryListEvent): void => { mobile.value = event.matches; };
 media.addEventListener("change", onMediaChange);
 onBeforeUnmount(() => media.removeEventListener("change", onMediaChange));
-const stateOf = (id: "totp" | "browser-session" | "device-revocation" | "remote-backup" | "object-storage-config" | "backup-management" | "pairing-code" | "agent-access" | "semantic-management") =>
+const stateOf = (id: "totp" | "browser-session" | "device-revocation" | "remote-backup" | "object-storage-config" | "backup-management" | "pairing-code" | "agent-access" | "semantic-management" | "server-updates") =>
   capabilityState(capabilities.deployment, capabilities.states, id);
 const groups = [
   { id: "security", label: "登录与安全", capability: "browser-session" },
@@ -52,6 +53,7 @@ const groups = [
   { id: "remote", label: "远程与备份", capability: null },
   { id: "semantic", label: "语义检索", capability: "semantic-management" },
   { id: "agent-access", label: "授权管理", capability: "agent-access" },
+  { id: "updates", label: "服务更新", capability: "server-updates" },
   { id: "appearance", label: "外观", capability: null },
   { id: "about", label: "关于", capability: null },
 ] as const;
@@ -402,6 +404,7 @@ const disableTotp = async (): Promise<void> => {
                   <small v-else-if="group.id === 'remote'">附件存储与定期备份</small>
                   <small v-else-if="group.id === 'semantic'">模型、外部 API 与索引状态</small>
                   <small v-else-if="group.id === 'agent-access'">{{ stateOf('agent-access') === 'not_configured' ? '归档尚未配置' : 'AI 助手连接与授权范围' }}</small>
+                  <small v-else-if="group.id === 'updates'">版本检查、应用层热更新与回退</small>
                   <small v-else-if="group.id === 'appearance'">页面风格与深浅模式</small>
                   <small v-else-if="group.id === 'about'">版本、许可证与答谢</small>
                 </span><span
@@ -776,6 +779,13 @@ const disableTotp = async (): Promise<void> => {
             data-testid="remote-settings-semantic"
           >
             <SemanticSettingsPanel />
+          </section>
+          <section
+            v-if="selectedGroup === 'updates' && stateOf('server-updates') !== 'unsupported'"
+            class="settings-group"
+            data-testid="remote-settings-updates"
+          >
+            <ServerUpdateSettingsPanel />
           </section>
           <AgentAccessSection
             v-if="selectedGroup === 'agent-access'"

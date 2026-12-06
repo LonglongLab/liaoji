@@ -56,6 +56,7 @@ from chat_archive.ports.remote_archive import (
     WritableBinaryStream,
     remote_share_from,
 )
+from chat_archive.ports.sync import LOCAL_RECORD_MODEL_VERSION
 from chat_archive.release_compatibility import CompatibilityError, check_remote_health
 from chat_archive.remote_url import validate_remote_base_url
 from chat_archive.search_timing import search_stage
@@ -107,6 +108,7 @@ class HttpRemoteArchiveClient:
         )
         self._opener: Opener = opener if opener is not None else cast(Opener, self._pool)
         self._record_model_version: int | None = None
+        self._health_payload: Mapping[str, object] | None = None
         self._client_headers = {} if client_info is None else {SYNC_CLIENT_HEADER: client_info.header_value()}
 
     def close(self) -> None:
@@ -776,6 +778,14 @@ class HttpRemoteArchiveClient:
             counts[str(key)] = value
         return counts
 
+    def probe_health_document(self, *, refresh: bool = False) -> Mapping[str, object]:
+        """Read raw ``/api/v1/health`` metadata without failing on protocol/model mismatch."""
+        if not refresh and self._health_payload is not None:
+            return self._health_payload
+        payload = self._get_json("/api/v1/health", {})
+        self._health_payload = payload
+        return payload
+
     def record_model_version(self) -> int:
         """Which record model this remote keeps; absent in health means 1.
 
@@ -791,9 +801,13 @@ class HttpRemoteArchiveClient:
         """
         if self._record_model_version is not None:
             return self._record_model_version
-        payload = self._get_json("/api/v1/health", {})
+        payload = self.probe_health_document()
         try:
-            version = check_remote_health(payload, required_record_model=1)
+            version = check_remote_health(
+                payload,
+                required_record_model=1,
+                local_record_model=LOCAL_RECORD_MODEL_VERSION,
+            )
         except CompatibilityError as error:
             raise RemoteArchiveError(error.code) from None
         self._record_model_version = version

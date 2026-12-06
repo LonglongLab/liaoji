@@ -21,3 +21,7 @@ CHAT_ARCHIVE_BACKUP_KEY_DIR=./backup-keys
 CHAT_ARCHIVE_BACKUP_ENCRYPTION_KEY_FILE=
 # Optional memory limit override for the API container (defaults to 1536m to accommodate optional built-in semantic ONNX inference).
 # CHAT_ARCHIVE_API_MEM_LIMIT=1536m
+# Set to "off" to disable signed pure-code app-layer hot updates and lock execution to the immutable image only.
+CHAT_ARCHIVE_APP_LAYER_UPDATES=on
+# Optional host IPC directory shared with the opt-in systemd host updater helper (no docker.sock).
+CHAT_ARCHIVE_UPDATER_IPC_HOST_DIR=./updater-ipc

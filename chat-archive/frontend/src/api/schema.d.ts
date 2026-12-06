@@ -1307,6 +1307,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/remote/updates/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取自托管服务端更新状态、运行模式与宿主机助手状态（PSU-2.307） */
+        get: operations["getRemoteUpdateStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/updates/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 修改服务端更新自动检查开关与更新渠道（仅检查提醒，绝不静默安装） */
+        put: operations["updateRemoteUpdatePreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 立即向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位） */
+        post: operations["checkRemoteUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/updates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 经管理员新鲜再认证后应用服务端应用层热更新或唤醒宿主机受限升级助手
+         * @description 须先通过 E 级新鲜身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验；升级前自动校验磁盘并创建本地 SQLite 快照。
+         */
+        post: operations["applyRemoteUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/updates/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 经管理员新鲜再认证后回退至上一健康服务端应用层版本
+         * @description 须先通过 E 级新鲜身份确认；若已发生不可逆 SQLite schema 升级则拒绝回退并返回阻塞原因。
+         */
+        post: operations["rollbackRemoteUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/shares": {
         parameters: {
             query?: never;
@@ -3674,7 +3765,7 @@ export interface components {
          * @description 能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。 归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里， 本枚举只固定名字，好让两端说的是同一件事。
          * @enum {string}
          */
-        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search";
+        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search" | "server-updates";
         Capability: {
             id: components["schemas"]["CapabilityId"];
             /**
@@ -4540,6 +4631,79 @@ export interface components {
             writer_lock_held_ms?: number | null;
             /** @description 最近窗口内被远端以 REMOTE_BUSY 拒掉的写入次数；>0 会进 issue_codes 的 REMOTE_WRITE_CONTENDED。 */
             writer_lock_rejections_recent?: number | null;
+            /** @description 本地端与远程端版本兼容评估（PSU-2.307）。遵循「能兼容必兼容，仅确实不兼容或能力降级才提示」， 绝不要求桌面版本与服务端版本号一一对应；即使完全不兼容也优雅返回此对象而不崩溃。 */
+            version_compatibility?: components["schemas"]["RemoteVersionCompatibility"] | null;
+        };
+        RemoteVersionCompatibility: {
+            /** @enum {string} */
+            status: "compatible" | "degraded_compatible" | "incompatible_remote_too_old" | "incompatible_local_too_old";
+            remote_server_version: string | null;
+            latest_server_version: string | null;
+            update_available: boolean;
+            remote_contract_version: string | null;
+            remote_record_model_version: number | null;
+            local_record_model_version: number;
+            min_client_record_model: number | null;
+            degraded_features: string[];
+            /** @enum {string} */
+            recommended_action: "none" | "upgrade_remote" | "upgrade_local";
+            upgrade_command: string | null;
+        };
+        ServerHostUpdaterStatus: {
+            available: boolean;
+            /** @enum {string} */
+            state: "unavailable" | "idle" | "requested" | "checking" | "pulling" | "restarting" | "verifying" | "succeeded" | "failed";
+            target_version: string | null;
+            last_error_code: string | null;
+            updated_at: number | null;
+        };
+        ServerUpdateStatus: {
+            configured: boolean;
+            current_version: string;
+            builtin_version: string;
+            /** @enum {string} */
+            runtime_mode: "app_layer" | "immutable_locked" | "legacy_container";
+            immutable_locked: boolean;
+            /** @enum {string} */
+            channel: "stable" | "preview";
+            auto_check_enabled: boolean;
+            available_version: string | null;
+            /** @enum {string|null} */
+            update_kind: "quick" | "full_host" | "full_cli" | "immutable_manual" | null;
+            offer_size: number | null;
+            release_notes_summary: string | null;
+            source_url: string | null;
+            staged_version: string | null;
+            previous_version: string | null;
+            rollback_blocked_reason: string | null;
+            /** @enum {string} */
+            phase: "idle" | "checking" | "downloading" | "snapshotting" | "draining" | "restarting" | "host_upgrading";
+            draining: boolean;
+            checked_at: number | null;
+            next_check_at: number | null;
+            last_error_code: string | null;
+            manifest_state: string | null;
+            pre_upgrade_snapshot_at: number | null;
+            upgrade_command: string;
+            download_progress: components["schemas"]["UpdateDownloadProgress"] | null;
+            host_updater: components["schemas"]["ServerHostUpdaterStatus"];
+        };
+        ServerUpdatePreferencesRequest: {
+            auto_check_enabled?: boolean;
+            /** @enum {string} */
+            channel?: "stable" | "preview";
+        };
+        ServerUpdateApplyRequest: {
+            version: string;
+            confirm: boolean;
+            /**
+             * @default auto
+             * @enum {string}
+             */
+            mode: "auto" | "quick" | "host_full";
+        };
+        ServerUpdateRollbackRequest: {
+            confirm: boolean;
         };
         SyncJobRequest: {
             account_id: string;
@@ -7312,6 +7476,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SemanticStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRemoteUpdateStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 服务端更新状态（仅自托管 SQLite 支持；冻结 PostgreSQL 返回 404） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateRemoteUpdatePreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerUpdatePreferencesRequest"];
+            };
+        };
+        responses: {
+            /** @description 已保存最新服务端更新偏好 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    checkRemoteUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 最新检查结果与服务端更新状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    applyRemoteUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerUpdateApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新已受理并开始下载/排空/切换 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    rollbackRemoteUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerUpdateRollbackRequest"];
+            };
+        };
+        responses: {
+            /** @description 回退已受理并准备平滑重启 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

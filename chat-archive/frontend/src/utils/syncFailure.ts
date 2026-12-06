@@ -77,8 +77,22 @@ const REASONS: Readonly<Record<string, SyncFailureExplanation>> = {
     advice: "检查是否有另一份拷贝以这台电脑的身份同步，关闭重复实例后再尝试；不要直接改上传游标。",
   },
   REMOTE_RECORD_MODEL_TOO_OLD: {
-    summary: "远端版本不兼容", cause: "远端记录模型版本无法接收当前同步的数据。",
-    advice: "核对本机与远端版本，更新远端服务后再尝试同步。",
+    summary: "远程服务端版本过旧",
+    cause: "远程服务端无法接收本机的新版数据结构，已暂停上传以保护归档完整。",
+    advice: "本地与远端已存数据均完好。升级远程服务端后再重试同步。",
+    action: "查看升级指引", path: "/sync-health",
+  },
+  REMOTE_PROTOCOL_INCOMPATIBLE: {
+    summary: "本机与远端协议不兼容",
+    cause: "当前桌面端与远程服务端的同步协议版本相差过大，已暂停同步。",
+    advice: "已归档数据均完好。请先核对双方版本并升级较旧的一端。",
+    action: "查看版本兼容状态", path: "/sync-health",
+  },
+  LOCAL_CLIENT_TOO_OLD: {
+    summary: "本机桌面端版本过旧",
+    cause: "远程服务端已升级到新的协议版本，当前桌面端无法继续同步。",
+    advice: "已归档数据均完好。请在桌面端「设置 → 应用更新」中升级到最新版本。",
+    action: "前往检查桌面更新", path: "/settings#updates",
   },
   REMOTE_PROTOCOL_ERROR: {
     summary: "远端响应异常", cause: "远端返回的内容不符合当前客户端的接口约定。",

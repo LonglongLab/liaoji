@@ -61,7 +61,11 @@ from chat_archive.server.backup_routes import BackupActions, register_backup_rou
 from chat_archive.server.backup_store import BackupStore
 from chat_archive.server.body_limit import RequestBodyLimitMiddleware
 from chat_archive.server.browser_management import BrowserManagement
-from chat_archive.server.error_contract import transport_error_response
+from chat_archive.server.error_contract import (
+    archive_error_response,
+    speaks_local_error_contract,
+    transport_error_response,
+)
 from chat_archive.server.health_capabilities import HealthUploadModes
 from chat_archive.server.http import (
     RemoteServerError,
@@ -92,6 +96,7 @@ from chat_archive.server.routes import (
 from chat_archive.server.semantic_worker import SemanticService
 from chat_archive.server.share_service import ArchiveContentCopier, ShareService
 from chat_archive.server.shares import SqliteShareStore
+from chat_archive.server.update_service import ServerUpdateService
 from chat_archive.server.webauthn_service import WebAuthnConfig, WebAuthnService
 from chat_archive.server.workspace import RemoteWorkspace
 from chat_archive.version import SERVER_VERSION
@@ -163,6 +168,7 @@ def create_server_app(
     allowed_storage_hosts: tuple[StorageHostAllowEntry, ...] = (),
     verify_storage_destination: Callable[[str], None] | None = None,
     semantic_service: SemanticService | None = None,
+    server_update_service: ServerUpdateService | None = None,
 ) -> FastAPI:
     protect_access_logs()
     health_modes = HealthUploadModes(
@@ -203,10 +209,34 @@ def create_server_app(
     active_semantic = (
         semantic_service if resolved_backend_type == "self_hosted_sqlite" else None
     )
+    active_updates = (
+        server_update_service if resolved_backend_type == "self_hosted_sqlite" else None
+    )
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
-        response: Response = await call_next(request)
+        if (
+            active_updates is not None
+            and active_updates.is_draining()
+            and request.method not in {"GET", "HEAD", "OPTIONS"}
+            and not request.url.path.startswith(("/api/v1/remote/updates", "/api/v1/auth/"))
+        ):
+            if speaks_local_error_contract(request.url.path):
+                response = archive_error_response(
+                    ArchiveError(ErrorCode.UPDATE_IN_PROGRESS, retryable=True)
+                )
+                response.headers["Retry-After"] = "5"
+                apply_security_headers(response, overwrite=False)
+                return response
+            return remote_error_response(
+                RemoteServerError(
+                    "REMOTE_BUSY",
+                    "远程服务正在重启升级，请稍后重试。",
+                    retryable=True,
+                ),
+                headers={"Retry-After": "5"},
+            )
+        response = await call_next(request)
         # 静态托管那条路径自己带一份能跑起来的 CSP 与缓存策略（`spa.py`）。
         # 这里改成「没设过才设」，于是 API 的 `default-src 'none'` 一个字没动，
         # 而 SPA 的响应不会被它按回一个连脚本都加载不了的头。
@@ -375,6 +405,9 @@ def create_server_app(
             # at v1 must say 1, or every client would send it rich records it
             # cannot keep and reading orders it cannot produce.
             "record_model_version": record_model_version_of(metadata_store),
+            # 远端能兼容的最低客户端记录模型版本（PSU-2.307）：除非未来协议发生真正破坏性
+            # 变更，否则始终保持 1，绝不要求桌面端与服务端版本号一一对应。
+            "min_client_record_model": 1,
             # Which upload shapes this remote can serve. Asked of the store
             # that would serve them, for the same reason as above: one binary
             # in front of MinIO and the same binary in front of a filesystem
@@ -873,6 +906,7 @@ def create_server_app(
             agent_access=("available" if agent_access_ready else "not_configured")
             if agent_access is not None else None,
             semantic_service=active_semantic,
+            server_update_service=active_updates,
             management=management,
         )
 

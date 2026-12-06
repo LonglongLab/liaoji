@@ -1782,6 +1782,93 @@ paths:
               schema: { $ref: "#/components/schemas/SemanticStatus" }
         default:
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/status:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    get:
+      operationId: getRemoteUpdateStatus
+      summary: 读取自托管服务端更新状态、运行模式与宿主机助手状态（PSU-2.307）
+      responses:
+        "200":
+          description: 服务端更新状态（仅自托管 SQLite 支持；冻结 PostgreSQL 返回 404）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/preferences:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    put:
+      operationId: updateRemoteUpdatePreferences
+      summary: 修改服务端更新自动检查开关与更新渠道（仅检查提醒，绝不静默安装）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServerUpdatePreferencesRequest" }
+      responses:
+        "200":
+          description: 已保存最新服务端更新偏好
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/check:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: checkRemoteUpdates
+      summary: 立即向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位）
+      responses:
+        "200":
+          description: 最新检查结果与服务端更新状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/apply:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: applyRemoteUpdate
+      summary: 经管理员新鲜再认证后应用服务端应用层热更新或唤醒宿主机受限升级助手
+      description: "须先通过 E 级新鲜身份确认（`BrowserManagement` / `REMOTE_REAUTH_FRESH_REQUIRED`）与同源校验；升级前自动校验磁盘并创建本地 SQLite 快照。"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServerUpdateApplyRequest" }
+      responses:
+        "202":
+          description: 更新已受理并开始下载/排空/切换
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/rollback:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: rollbackRemoteUpdate
+      summary: 经管理员新鲜再认证后回退至上一健康服务端应用层版本
+      description: "须先通过 E 级新鲜身份确认；若已发生不可逆 SQLite schema 升级则拒绝回退并返回阻塞原因。"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServerUpdateRollbackRequest" }
+      responses:
+        "202":
+          description: 回退已受理并准备平滑重启
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/remote/shares:
     x-chat-archive-deployments: [local, remote]
     post:
@@ -5165,7 +5252,8 @@ components:
          password-login, totp, browser-session, device-revocation,
          presigned-url, object-storage-credentials, remote-backup,
          share, local-shares, remote-shares, wechat-cleanup, backup-management, pairing-code,
-         agent-access, remote-semantic-search, semantic-management, local-semantic-search]
+         agent-access, remote-semantic-search, semantic-management, local-semantic-search,
+         server-updates]
       description: >-
         能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。
         归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里，
@@ -6871,6 +6959,127 @@ components:
           type: [integer, "null"]
           minimum: 0
           description: 最近窗口内被远端以 REMOTE_BUSY 拒掉的写入次数；>0 会进 issue_codes 的 REMOTE_WRITE_CONTENDED。
+        version_compatibility:
+          oneOf:
+            - { $ref: "#/components/schemas/RemoteVersionCompatibility" }
+            - { type: "null" }
+          description: >-
+            本地端与远程端版本兼容评估（PSU-2.307）。遵循「能兼容必兼容，仅确实不兼容或能力降级才提示」，
+            绝不要求桌面版本与服务端版本号一一对应；即使完全不兼容也优雅返回此对象而不崩溃。
+    RemoteVersionCompatibility:
+      type: object
+      additionalProperties: false
+      required:
+        [status, remote_server_version, latest_server_version, update_available,
+         remote_contract_version, remote_record_model_version, local_record_model_version,
+         min_client_record_model, degraded_features, recommended_action, upgrade_command]
+      properties:
+        status:
+          type: string
+          enum:
+            - compatible
+            - degraded_compatible
+            - incompatible_remote_too_old
+            - incompatible_local_too_old
+        remote_server_version: { type: [string, "null"] }
+        latest_server_version: { type: [string, "null"] }
+        update_available: { type: boolean }
+        remote_contract_version: { type: [string, "null"] }
+        remote_record_model_version: { type: [integer, "null"], minimum: 1 }
+        local_record_model_version: { type: integer, minimum: 1 }
+        min_client_record_model: { type: [integer, "null"], minimum: 1 }
+        degraded_features:
+          type: array
+          items: { type: string }
+        recommended_action:
+          type: string
+          enum: [none, upgrade_remote, upgrade_local]
+        upgrade_command: { type: [string, "null"] }
+    ServerHostUpdaterStatus:
+      type: object
+      additionalProperties: false
+      required: [available, state, target_version, last_error_code, updated_at]
+      properties:
+        available: { type: boolean }
+        state:
+          type: string
+          enum: [unavailable, idle, requested, checking, pulling, restarting, verifying, succeeded, failed]
+        target_version: { type: [string, "null"] }
+        last_error_code: { type: [string, "null"] }
+        updated_at: { type: [integer, "null"] }
+    ServerUpdateStatus:
+      type: object
+      additionalProperties: false
+      required:
+        [configured, current_version, builtin_version, runtime_mode, immutable_locked,
+         channel, auto_check_enabled, available_version, update_kind, offer_size,
+         release_notes_summary, source_url, staged_version, previous_version,
+         rollback_blocked_reason, phase, draining, checked_at, next_check_at,
+         last_error_code, manifest_state, pre_upgrade_snapshot_at, upgrade_command,
+         download_progress, host_updater]
+      properties:
+        configured: { type: boolean }
+        current_version: { type: string }
+        builtin_version: { type: string }
+        runtime_mode:
+          type: string
+          enum: [app_layer, immutable_locked, legacy_container]
+        immutable_locked: { type: boolean }
+        channel:
+          type: string
+          enum: [stable, preview]
+        auto_check_enabled: { type: boolean }
+        available_version: { type: [string, "null"] }
+        update_kind:
+          type: [string, "null"]
+          enum: [quick, full_host, full_cli, immutable_manual, null]
+        offer_size: { type: [integer, "null"], minimum: 0 }
+        release_notes_summary: { type: [string, "null"] }
+        source_url: { type: [string, "null"] }
+        staged_version: { type: [string, "null"] }
+        previous_version: { type: [string, "null"] }
+        rollback_blocked_reason: { type: [string, "null"] }
+        phase:
+          type: string
+          enum: [idle, checking, downloading, snapshotting, draining, restarting, host_upgrading]
+        draining: { type: boolean }
+        checked_at: { type: [integer, "null"] }
+        next_check_at: { type: [integer, "null"] }
+        last_error_code: { type: [string, "null"] }
+        manifest_state: { type: [string, "null"] }
+        pre_upgrade_snapshot_at: { type: [integer, "null"] }
+        upgrade_command: { type: string }
+        download_progress:
+          oneOf:
+            - { $ref: "#/components/schemas/UpdateDownloadProgress" }
+            - { type: "null" }
+        host_updater:
+          $ref: "#/components/schemas/ServerHostUpdaterStatus"
+    ServerUpdatePreferencesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        auto_check_enabled: { type: boolean }
+        channel:
+          type: string
+          enum: [stable, preview]
+    ServerUpdateApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [version, confirm]
+      properties:
+        version: { type: string, minLength: 1, maxLength: 64 }
+        confirm: { type: boolean }
+        mode:
+          type: string
+          enum: [auto, quick, host_full]
+          default: auto
+    ServerUpdateRollbackRequest:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: boolean }
     SyncJobRequest:
       type: object
       additionalProperties: false

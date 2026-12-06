@@ -1,0 +1,11 @@
+[Unit]
+Description=Optional unattended nightly check & upgrade timer for Liaoji server (disabled by default)
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=1800
+Persistent=true
+Unit=liaoji-updater-timer.service
+
+[Install]
+WantedBy=timers.target

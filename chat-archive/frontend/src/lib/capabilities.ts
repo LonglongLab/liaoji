@@ -289,6 +289,11 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
     "远程语义检索配置管理（self_hosted_sqlite，PSU-2.292）",
     REMOTE_ONLY,
   ),
+  "server-updates": headless(
+    "server-updates",
+    "服务端在线更新与宿主机升级管理（self_hosted_sqlite，PSU-2.307）",
+    REMOTE_ONLY,
+  ),
 
   // ——— 在线分享（PSU-2.182）———
   // 分享页挂在远端（本机只听回环，别人打不开），发起与管理两端都有。

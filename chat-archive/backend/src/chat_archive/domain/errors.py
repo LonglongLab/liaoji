@@ -102,6 +102,7 @@ class ErrorCode(str, Enum):
     REMOTE_REAUTH_UNAVAILABLE = "REMOTE_REAUTH_UNAVAILABLE"
     REMOTE_RECORD_MODEL_TOO_OLD = "REMOTE_RECORD_MODEL_TOO_OLD"
     REMOTE_PROTOCOL_INCOMPATIBLE = "REMOTE_PROTOCOL_INCOMPATIBLE"
+    LOCAL_CLIENT_TOO_OLD = "LOCAL_CLIENT_TOO_OLD"
     REMOTE_STORAGE_INSUFFICIENT = "REMOTE_STORAGE_INSUFFICIENT"
     # 远端记的「这台设备这个账号传到了哪一条」与本机接不上，批次被拒收（PSU-2.164）。
     # 重放同一批永远得到同一个答复，所以不可重试；此前它被当成「远程不可用」。
@@ -144,6 +145,9 @@ class ErrorCode(str, Enum):
     # 退回浏览器），或者有作业在跑、用户在原生对话框里点了「不」。
     UPDATE_RESTART_UNAVAILABLE = "UPDATE_RESTART_UNAVAILABLE"
     UPDATE_RESTART_DECLINED = "UPDATE_RESTART_DECLINED"
+    UPDATE_DISABLED_BY_POLICY = "UPDATE_DISABLED_BY_POLICY"
+    UPDATE_HOST_HELPER_UNAVAILABLE = "UPDATE_HOST_HELPER_UNAVAILABLE"
+    UPDATE_IN_PROGRESS = "UPDATE_IN_PROGRESS"
     # 提交反馈那条出网代理的四个码。分开而不是复用 REMOTE_* ：那一族说的是
     # 「你自己的远程归档」，而反馈平台是与归档毫无关系的第三方服务，混在一个码里
     # 会让「反馈发不出去」看起来像「归档坏了」。
@@ -270,6 +274,9 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.UPDATE_INSTALL_INCOMPLETE: 500,
     ErrorCode.UPDATE_RESTART_UNAVAILABLE: 409,
     ErrorCode.UPDATE_RESTART_DECLINED: 409,
+    ErrorCode.UPDATE_DISABLED_BY_POLICY: 409,
+    ErrorCode.UPDATE_HOST_HELPER_UNAVAILABLE: 409,
+    ErrorCode.UPDATE_IN_PROGRESS: 409,
     ErrorCode.FEEDBACK_UPSTREAM_REJECTED: 400,
     ErrorCode.FEEDBACK_UPSTREAM_UNREACHABLE: 503,
     ErrorCode.FEEDBACK_UPSTREAM_PROTOCOL_ERROR: 502,
@@ -294,6 +301,7 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.REMOTE_REAUTH_UNAVAILABLE: 503,
     ErrorCode.REMOTE_RECORD_MODEL_TOO_OLD: 409,
     ErrorCode.REMOTE_PROTOCOL_INCOMPATIBLE: 409,
+    ErrorCode.LOCAL_CLIENT_TOO_OLD: 426,
     ErrorCode.REMOTE_STORAGE_INSUFFICIENT: 507,
     ErrorCode.REMOTE_SYNC_CONFLICT: 409,
     ErrorCode.SEMANTIC_DISABLED: 409,
@@ -420,6 +428,9 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.REMOTE_REAUTH_UNAVAILABLE: "系统验证暂时不可用，私人内容保持锁定",
     ErrorCode.REMOTE_RECORD_MODEL_TOO_OLD: "远程档案的记录模型版本过旧，无法接收本机已构建的批次",
     ErrorCode.REMOTE_PROTOCOL_INCOMPATIBLE: "本机与远程档案的协议不兼容，请更新到兼容版本",
+    ErrorCode.LOCAL_CLIENT_TOO_OLD: (
+        "远程服务端协议版本高于当前桌面端，已同步的历史记录完好，请先更新聊记桌面端后再同步"
+    ),
     ErrorCode.REMOTE_STORAGE_INSUFFICIENT: "远程磁盘空间不足以接收本次附件上传",
     ErrorCode.REMOTE_SYNC_CONFLICT: "远程记录的上传位置与本机对不上，这一批被拒收；重试不会好转",
     ErrorCode.SETTINGS_UNAVAILABLE: "本地设置暂时无法读取或保存",
@@ -438,6 +449,13 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.UPDATE_INSTALL_INCOMPLETE: "上次更新没有装完整，有文件没有替换上",
     ErrorCode.UPDATE_RESTART_UNAVAILABLE: "当前运行方式无法自动重启，请手动退出聊记，新版本会在退出时安装",
     ErrorCode.UPDATE_RESTART_DECLINED: "已取消重启：有导入或同步正在进行",
+    ErrorCode.UPDATE_DISABLED_BY_POLICY: (
+        "当前服务端已启用纯不可变模式，已禁止在线应用层写入，请在服务器终端升级镜像"
+    ),
+    ErrorCode.UPDATE_HOST_HELPER_UNAVAILABLE: (
+        "当前环境未启用宿主机升级助手，请在服务器终端运行官方升级命令"
+    ),
+    ErrorCode.UPDATE_IN_PROGRESS: "服务端更新正在进行中，请等待本轮完成后再操作",
     # 拒收那条通常会被更具体的一句盖掉（命中了哪几个隐私模式），这是兜底。
     ErrorCode.FEEDBACK_UPSTREAM_REJECTED: "反馈平台没有接收这条反馈，请修改后重试",
     ErrorCode.FEEDBACK_UPSTREAM_UNREACHABLE: "暂时无法连接反馈平台，请稍后重试",

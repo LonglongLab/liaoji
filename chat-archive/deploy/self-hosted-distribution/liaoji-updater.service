@@ -1,0 +1,13 @@
+[Unit]
+Description=Liaoji self-hosted server verified image upgrade helper (PSU-2.307)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/liaoji-server/host_updater.py --install-dir /opt/liaoji-server
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/liaoji-server
+TimeoutStartSec=660

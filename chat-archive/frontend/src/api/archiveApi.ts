@@ -105,6 +105,12 @@ export type PasskeyPage = components["schemas"]["PasskeyPage"];
 export type WebAuthnCredentialJson = Record<string, unknown>;
 export type RemoteDeviceSummary = components["schemas"]["RemoteDeviceSummary"];
 export type RemoteDevicePage = components["schemas"]["RemoteDevicePage"];
+export type RemoteVersionCompatibility = components["schemas"]["RemoteVersionCompatibility"];
+export type ServerHostUpdaterStatus = components["schemas"]["ServerHostUpdaterStatus"];
+export type ServerUpdateStatus = components["schemas"]["ServerUpdateStatus"];
+export type ServerUpdatePreferencesRequest = components["schemas"]["ServerUpdatePreferencesRequest"];
+export type ServerUpdateApplyRequest = components["schemas"]["ServerUpdateApplyRequest"];
+export type ServerUpdateRollbackRequest = components["schemas"]["ServerUpdateRollbackRequest"];
 export type FeedbackSubmission = components["schemas"]["FeedbackSubmission"];
 export type FeedbackAttachment = components["schemas"]["FeedbackAttachment"];
 export type FeedbackReceipt = components["schemas"]["FeedbackReceipt"];
@@ -396,6 +402,11 @@ export interface ArchiveApi {
   testRemoteSemanticConfig(input: SemanticConfigUpdate): Promise<SemanticConfigVerification>;
   getRemoteSemanticStatus(): Promise<SemanticStatus>;
   rebuildRemoteSemanticIndex(input?: SemanticRebuildRequest): Promise<SemanticStatus>;
+  getRemoteUpdateStatus(): Promise<ServerUpdateStatus>;
+  updateRemoteUpdatePreferences(input: ServerUpdatePreferencesRequest): Promise<ServerUpdateStatus>;
+  checkRemoteUpdates(): Promise<ServerUpdateStatus>;
+  applyRemoteUpdate(input: ServerUpdateApplyRequest): Promise<ServerUpdateStatus>;
+  rollbackRemoteUpdate(input: ServerUpdateRollbackRequest): Promise<ServerUpdateStatus>;
   localSemanticSearch(
     q: string,
     options?: RemoteSemanticSearchOptions,
@@ -1620,6 +1631,40 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     async rebuildRemoteSemanticIndex(input = { confirm: true, action: "rebuild" }) {
       return unwrap(
         await client.POST("/api/v1/remote/semantic/rebuild", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getRemoteUpdateStatus() {
+      return unwrap(
+        await client.GET("/api/v1/remote/updates/status", { headers: requestHeaders() }),
+      );
+    },
+    async updateRemoteUpdatePreferences(input) {
+      return unwrap(
+        await client.PUT("/api/v1/remote/updates/preferences", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async checkRemoteUpdates() {
+      return unwrap(
+        await client.POST("/api/v1/remote/updates/check", { headers: requestHeaders() }),
+      );
+    },
+    async applyRemoteUpdate(input) {
+      return unwrap(
+        await client.POST("/api/v1/remote/updates/apply", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async rollbackRemoteUpdate(input) {
+      return unwrap(
+        await client.POST("/api/v1/remote/updates/rollback", {
           body: input,
           headers: requestHeaders(),
         }),

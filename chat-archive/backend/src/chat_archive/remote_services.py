@@ -693,6 +693,26 @@ class RemoteArchiveFacade:
         profile, _token, client = self._client()
         return self._read_health(profile, client)
 
+    def probe_remote_health_document(self) -> Mapping[str, object] | None:
+        """Best-effort raw ``/api/v1/health`` probe for version compatibility assessment."""
+        try:
+            _profile, _token, client = self._client()
+        except ArchiveError:
+            return None
+        probe = getattr(client, "probe_health_document", None)
+        if not callable(probe):
+            return None
+        try:
+            try:
+                result = probe(refresh=True)
+            except TypeError:
+                result = probe()
+        except (RemoteArchiveError, OSError, ValueError):
+            return None
+        if not isinstance(result, Mapping):
+            return None
+        return cast(Mapping[str, object], result)
+
     def shared_health(self) -> RemoteHealthView:
         """Coalesce concurrent status reads only; never cache success for destructive actions."""
         profile, token, client = self._client()
@@ -2459,6 +2479,10 @@ class RemoteArchiveFacade:
 
     @staticmethod
     def _public_remote_error(error: RemoteArchiveError) -> ArchiveError:
+        if error.code in {"LOCAL_CLIENT_TOO_OLD", "CLIENT_VERSION_TOO_OLD", "REMOTE_HTTP_426"}:
+            return ArchiveError(ErrorCode.LOCAL_CLIENT_TOO_OLD)
+        if error.code == "REMOTE_RECORD_MODEL_TOO_OLD":
+            return ArchiveError(ErrorCode.REMOTE_RECORD_MODEL_TOO_OLD)
         if error.code == "REMOTE_PROTOCOL_INCOMPATIBLE":
             return ArchiveError(ErrorCode.REMOTE_PROTOCOL_INCOMPATIBLE)
         object_storage = _OBJECT_STORAGE_ERROR_CODES.get(error.code)
