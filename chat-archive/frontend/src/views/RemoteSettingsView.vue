@@ -135,7 +135,7 @@ const detailFields = computed(() => {
   return [
     ["电脑名", target.item.client_info?.computer_name ?? "采集端尚未上报"],
     ["系统", target.item.client_info?.platform ?? "未记录"],
-    ["客户端", target.item.client_info?.client_name === "chat-archive" ? "聊记桌面端" : target.item.client_info?.client_name ?? "未记录"],
+    ["客户端", target.item.client_info?.client_name === "chat-archive" ? "聊册桌面端" : target.item.client_info?.client_name ?? "未记录"],
     ["配对名称", target.item.display_name],
     ["配对时间", formatDateTimeSeparator(target.item.created_at)],
     ["最近连接", target.item.last_seen_at === null ? "尚未连接" : formatDateTimeSeparator(target.item.last_seen_at)],

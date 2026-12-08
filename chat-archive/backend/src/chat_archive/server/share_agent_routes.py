@@ -34,7 +34,7 @@ GONE_TITLE = "这个分享已失效"
 GONE_BODY = (
     f'<main class="share-fallback"><header><h1>{GONE_TITLE}</h1></header>'
     "<p>链接已过期，或者分享的人已经把它删了。</p>"
-    "<footer>这是一份分享的聊天记录 · 由「聊记」生成</footer></main>"
+    "<footer>这是一份分享的聊天记录 · 由「聊册」生成</footer></main>"
 )
 
 

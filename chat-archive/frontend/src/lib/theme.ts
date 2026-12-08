@@ -6,6 +6,8 @@
  * matchMedia）都收口在这里，`.vue` 组件不直接碰全局存储。
  */
 
+import { postNativeWindowMessage } from "./nativeWindowState";
+
 export type LightThemeId = "xuan-paper" | "clean-im" | "swiss-mono" | "linen-book";
 export type DarkThemeId = "obsidian-night";
 export type ThemeId = LightThemeId | DarkThemeId;
@@ -233,10 +235,7 @@ export const getSystemPrefersDark = (): boolean => {
 
 const notifyNativeWindowTheme = (themeId: ThemeId): void => {
   try {
-    const host = globalThis as typeof globalThis & {
-      chrome?: { webview?: { postMessage?: (message: object) => void } };
-    };
-    host.chrome?.webview?.postMessage?.({
+    postNativeWindowMessage({
       type: "chat-archive-window",
       action: "theme",
       theme: themeId,

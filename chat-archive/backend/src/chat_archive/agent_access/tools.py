@@ -548,10 +548,10 @@ SEARCH_QUERY_MAX_LENGTH = 200
 def server_info() -> Document:
     return {
         "name": "liaoji",
-        "title": "聊记 (Liaoji)",
+        "title": "聊册 (Liaoji)",
         "version": "1.0.0",
         "description": (
-            "WeChat (微信) chat history archive (聊记): search messages, voice transcripts, "
+            "WeChat (微信) chat history archive (聊册): search messages, voice transcripts, "
             "conversations, people, and attachments, and read bounded surrounding context."
         ),
         "websiteUrl": SERVER_WEBSITE_URL,
@@ -607,7 +607,7 @@ def _render_screenshot_context(args: dict[str, str]) -> str:
         else ""
     )
     return (
-        "请使用聊记 (Liaoji) MCP 在我已授权的微信聊天记录中查找当前聊天截图或对话片段的完整上下文："
+        "请使用聊册 (Liaoji) MCP 在我已授权的微信聊天记录中查找当前聊天截图或对话片段的完整上下文："
         f"{extra}{long_hint_note}\n"
         "执行步骤：\n"
         f"1. 从截图或引用内容中提取最具区分度的短语（每条检索词必须 <= {SEARCH_QUERY_MAX_LENGTH} 字，避开长段照搬）、"
@@ -618,7 +618,7 @@ def _render_screenshot_context(args: dict[str, str]) -> str:
         "若不确定可见授权范围，可调用 `liaoji_get_access_context`。\n"
         "4. 调用 `liaoji_get_context`（如 `before=10, after=10`）读取命中消息前后的完整对话窗口。\n"
         "5. 如涉及被截断的长文本、合并转发、语音转写或关键图片/文件，再按需调用 `liaoji_get_messages` 或 `liaoji_read_file`。\n"
-        "6. 按时间顺序列出关键前后文，明确区分「截图本身」与「从聊记归档补全的背景事实」，严禁混入非目标会话内容。"
+        "6. 按时间顺序列出关键前后文，明确区分「截图本身」与「从聊册归档补全的背景事实」，严禁混入非目标会话内容。"
     )
 
 
@@ -649,7 +649,7 @@ def _render_search_chat(args: dict[str, str]) -> str:
             "3. 整理结果时注明所属会话、发送人、时间与结论；若有效授权下无命中，建议换关键词或确认是否需要检查授权范围。"
         )
     return (
-        f"请使用聊记 (Liaoji) MCP 在我已授权的微信聊天记录中检索「{query}」"
+        f"请使用聊册 (Liaoji) MCP 在我已授权的微信聊天记录中检索「{query}」"
         + (f"（限定聊天：{chat}）" if chat else "")
         + "。"
         + long_query_note
@@ -684,7 +684,7 @@ def _render_summarize_topic(args: dict[str, str]) -> str:
             "3. 按时间线总结：讨论背景、各方观点、已确认结论、待办/未决事项，以及涉及的关键附件（跨会话时明确标出各自会话名）。"
         )
     return (
-        f"请使用聊记 (Liaoji) MCP 梳理微信聊天记录中关于「{topic}」的讨论脉络"
+        f"请使用聊册 (Liaoji) MCP 梳理微信聊天记录中关于「{topic}」的讨论脉络"
         + (f"（限定聊天：{chat}）" if chat else "")
         + "："
         + long_topic_note
@@ -697,7 +697,7 @@ PROMPTS: dict[str, PromptTemplate] = {
     "screenshot_context": PromptTemplate(
         name="screenshot_context",
         title="查聊天截图上下文",
-        description="根据聊天截图或引用片段，在聊记微信归档中搜索原消息并补全前后完整上下文。",
+        description="根据聊天截图或引用片段，在聊册微信归档中搜索原消息并补全前后完整上下文。",
         arguments=(
             PromptArgument(
                 name="hint",
@@ -710,7 +710,7 @@ PROMPTS: dict[str, PromptTemplate] = {
     "search_chat": PromptTemplate(
         name="search_chat",
         title="搜索微信聊天记录",
-        description="在聊记微信归档中按关键词、联系人、群聊或文件名检索消息并查看上下文。",
+        description="在聊册微信归档中按关键词、联系人、群聊或文件名检索消息并查看上下文。",
         arguments=(
             PromptArgument(
                 name="query",
@@ -728,7 +728,7 @@ PROMPTS: dict[str, PromptTemplate] = {
     "summarize_chat_topic": PromptTemplate(
         name="summarize_chat_topic",
         title="梳理话题聊天脉络",
-        description="追踪聊记微信归档中某个话题的讨论时间线、关键结论与相关文件。",
+        description="追踪聊册微信归档中某个话题的讨论时间线、关键结论与相关文件。",
         arguments=(
             PromptArgument(
                 name="topic",
@@ -746,7 +746,7 @@ PROMPTS: dict[str, PromptTemplate] = {
 }
 
 _BASE_INSTRUCTIONS = (
-    "Liaoji (聊记) provides access to the user's authorized WeChat (微信) chat history archive, "
+    "Liaoji (聊册) provides access to the user's authorized WeChat (微信) chat history archive, "
     "including text messages, voice-message transcripts (语音转写), replies, merged forwarded "
     "records, and attachments.\n\n"
     "When to use proactively:\n"
@@ -779,15 +779,15 @@ _SYNC_INSTRUCTION_SUFFIX = (
 
 TOOLS = {
     "liaoji_get_access_context": Tool(
-        "Inspect which WeChat (微信) chats and capabilities are currently authorized in Liaoji (聊记), "
+        "Inspect which WeChat (微信) chats and capabilities are currently authorized in Liaoji (聊册), "
         "plus archive freshness. Call this when you need to confirm accessible scope or when a search "
         "returns empty. If the user requests additional known conversation IDs, pass them in "
         "requested_conversation_ids to obtain one user review link.",
         AccessContext,
-        title="查看聊记授权范围 (Get Access Context)",
+        title="查看聊册授权范围 (Get Access Context)",
     ),
     "liaoji_search": Tool(
-        "Search the user's authorized WeChat (微信) chat archive in Liaoji (聊记) for messages "
+        "Search the user's authorized WeChat (微信) chat archive in Liaoji (聊册) for messages "
         "(including voice-message transcripts / 语音转写), conversations/groups, people, or filenames. "
         "Use proactively whenever the user shares a WeChat chat screenshot (聊天截图)—even without "
         "explicitly asking for context (即使仅发图未明说查上下文)—or asks about past chats, "
@@ -800,7 +800,7 @@ TOOLS = {
     ),
     "liaoji_get_context": Tool(
         "Read a bounded chronological window of messages before and after an anchor message_id or "
-        "Unix timestamp within one WeChat (微信) conversation in Liaoji (聊记). Use right after "
+        "Unix timestamp within one WeChat (微信) conversation in Liaoji (聊册). Use right after "
         "liaoji_search—especially when investigating a chat screenshot (聊天截图) or verifying what "
         "happened before and after a quoted message—to inspect surrounding dialogue, replies, "
         "forwarded records, voice transcripts, and attachments.",
@@ -808,7 +808,7 @@ TOOLS = {
         title="读取聊天上下文窗口 (Get Chat Context)",
     ),
     "liaoji_get_messages": Tool(
-        "Read complete WeChat (微信) messages by stable references in Liaoji (聊记), including full "
+        "Read complete WeChat (微信) messages by stable references in Liaoji (聊册), including full "
         "long text, voice transcripts, merged forwarded records, and attachment lists. For truncated "
         "items, call again with one message ref and its next_cursor until continuation_complete is "
         "true; a final fragment is not the entire message.",
@@ -817,7 +817,7 @@ TOOLS = {
     ),
     "liaoji_read_file": Tool(
         "Read metadata, UTF-8 text, or a validated PNG/JPEG preview for a WeChat (微信) attachment in "
-        "Liaoji (聊记). For complete text, pass next_cursor as cursor with the same attachment and "
+        "Liaoji (聊册). For complete text, pass next_cursor as cursor with the same attachment and "
         "mode=text until continuation_complete. For original image detail request mode=preview and "
         "image_variant=original. In local desktop mode, explicit preview, original, text, or "
         "download requests prepare uncached source artifacts on demand when available; mode=info "
@@ -828,14 +828,14 @@ TOOLS = {
     ),
     "liaoji_get_downloads": Tool(
         "Get Bearer-authenticated temporary download URLs for available archived original WeChat "
-        "(微信) attachments in Liaoji (聊记) when originals exceed inline preview limits. If no URL "
+        "(微信) attachments in Liaoji (聊册) when originals exceed inline preview limits. If no URL "
         "is returned, check original_status and status before relying on the attachment.",
         Downloads,
         title="获取附件原件下载链接 (Get Attachment Downloads)",
     ),
     "liaoji_get_selection": Tool(
         "Read user-selected WeChat (微信) messages referenced by a short-lived selection_id "
-        "(sel_*) from Liaoji (聊记), verifying real-time grant scope and returning up to 20 "
+        "(sel_*) from Liaoji (聊册), verifying real-time grant scope and returning up to 20 "
         "messages per page with full text, voice transcripts, replies, forwarded cards, and "
         "attachment references. If has_more is true, call again with selection_id and next_cursor.",
         GetSelection,
@@ -848,7 +848,7 @@ SELECTION_PAGE_SIZE = 20
 SYNC_CONVERSATION_TOOL_NAME = "liaoji_sync_conversation"
 SYNC_CONVERSATION_TOOL = Tool(
     "Incrementally refresh ONE known authorized WeChat (微信) conversation from local WeChat "
-    "storage in Liaoji (聊记). Always search or read the archive first; call this ONLY when the "
+    "storage in Liaoji (聊册). Always search or read the archive first; call this ONLY when the "
     "target information is missing AND you already know the specific conversation_id, then "
     "re-query that chat. If still missing or the conversation is unknown, ask the user for "
     "details instead of scanning or polling multiple conversations.",

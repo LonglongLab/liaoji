@@ -141,7 +141,7 @@ const terminalSummary = computed(() => {
       v-if="active && job.status !== 'queued' && !stale"
       class="export-note"
     >
-      任务仍在本机后台运行。可以去其他页面，稍后从导出历史查看；请保持聊记运行。
+      任务仍在本机后台运行。可以去其他页面，稍后从导出历史查看；请保持聊册运行。
     </p>
     <div class="button-row">
       <AppAction

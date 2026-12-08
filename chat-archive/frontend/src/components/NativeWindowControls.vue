@@ -3,52 +3,144 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Minus, Square, Copy, X } from "@lucide/vue";
 import { startClock } from "@/lib/clock";
 import {
-  getNativeWebView,
-  type NativeMessages,
+  DEFAULT_MACOS_TITLEBAR_INSET,
+  getNativeWindowHost,
+  type NativeWindowHost,
+  type NativeWindowPlatform,
+  type NativeWindowSnapshot,
   readNativeWindowSnapshot,
   rememberNativeWindowSnapshot,
+  syncDocumentMacosChrome,
 } from "@/lib/nativeWindowState";
 
-const emit = defineEmits<{ ready: [value: boolean] }>();
+const emit = defineEmits<{
+  ready: [value: boolean];
+  chromeChange: [snapshot: NativeWindowSnapshot];
+}>();
+
 const initialSnapshot = readNativeWindowSnapshot();
 const available = ref(initialSnapshot.available);
+const platform = ref<NativeWindowPlatform | null>(initialSnapshot.platform);
 const maximized = ref(initialSnapshot.maximized);
-const maximizeLabel = computed(() => maximized.value ? "还原窗口" : "最大化");
+const fullscreen = ref(initialSnapshot.fullscreen);
+const titlebarInsetLeft = ref(initialSnapshot.titlebarInsetLeft);
+const showsWindowsButtons = computed(() => available.value && platform.value === "windows");
+const maximizeLabel = computed(() => (maximized.value ? "还原窗口" : "最大化"));
 const edges = ["left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"];
-let native: NativeMessages | undefined;
+
+let host: NativeWindowHost | undefined;
+let unsubscribe: (() => void) | undefined;
 let stopHandshake: (() => void) | undefined;
 let attempts = 0;
+
+const currentSnapshot = (): NativeWindowSnapshot => ({
+  available: available.value,
+  platform: platform.value,
+  maximized: maximized.value,
+  fullscreen: fullscreen.value,
+  titlebarInsetLeft: titlebarInsetLeft.value,
+});
+
 const send = (action: string, edge?: string): void => {
-  native?.postMessage({ type: "chat-archive-window", action, ...(edge === undefined ? {} : { edge }) });
+  host?.postMessage({ type: "chat-archive-window", action, ...(edge === undefined ? {} : { edge }) });
 };
-const toggleMaximize = (): void => { if (available.value) send("toggle-maximize"); };
-const received = (event: MessageEvent<unknown>): void => {
-  const value = event.data;
-  if (typeof value !== "object" || value === null || !("type" in value) || value.type !== "chat-archive-window-state"
-    || !("maximized" in value) || typeof value.maximized !== "boolean") return;
-  if (native !== undefined) rememberNativeWindowSnapshot(native, value.maximized);
-  available.value = true; maximized.value = value.maximized;
-  stopHandshake?.(); stopHandshake = undefined; emit("ready", true);
+
+const toggleMaximize = (): void => {
+  if (available.value) send("toggle-maximize");
 };
+
+const received = (value: unknown): void => {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("type" in value) ||
+    value.type !== "chat-archive-window-state" ||
+    !("maximized" in value) ||
+    typeof value.maximized !== "boolean"
+  ) {
+    return;
+  }
+  const raw = value as {
+    maximized: boolean;
+    platform?: unknown;
+    fullscreen?: unknown;
+    titlebarInsetLeft?: unknown;
+  };
+  const resolvedPlatform: NativeWindowPlatform =
+    raw.platform === "macos" || raw.platform === "windows"
+      ? raw.platform
+      : (host?.platform ?? "windows");
+  const resolvedFullscreen = raw.fullscreen === true;
+  const resolvedInset =
+    resolvedPlatform === "macos"
+      ? resolvedFullscreen
+        ? 0
+        : typeof raw.titlebarInsetLeft === "number" && Number.isFinite(raw.titlebarInsetLeft)
+          ? Math.max(0, Math.round(raw.titlebarInsetLeft))
+          : DEFAULT_MACOS_TITLEBAR_INSET
+      : 0;
+  const snapshot =
+    host !== undefined
+      ? rememberNativeWindowSnapshot(host, {
+          platform: resolvedPlatform,
+          maximized: raw.maximized,
+          fullscreen: resolvedFullscreen,
+          titlebarInsetLeft: resolvedInset,
+        })
+      : {
+          available: true,
+          platform: resolvedPlatform,
+          maximized: raw.maximized,
+          fullscreen: resolvedFullscreen,
+          titlebarInsetLeft: resolvedInset,
+        };
+  available.value = snapshot.available;
+  platform.value = snapshot.platform;
+  maximized.value = snapshot.maximized;
+  fullscreen.value = snapshot.fullscreen;
+  titlebarInsetLeft.value = snapshot.titlebarInsetLeft;
+  syncDocumentMacosChrome(snapshot);
+  stopHandshake?.();
+  stopHandshake = undefined;
+  emit("chromeChange", snapshot);
+  if (snapshot.platform === "windows") emit("ready", true);
+};
+
 onMounted(() => {
-  native = getNativeWebView();
-  if (native === undefined) return;
-  native.addEventListener("message", received);
-  if (available.value) emit("ready", true);
+  host = getNativeWindowHost();
+  if (host === undefined) return;
+  unsubscribe = host.subscribe(received);
+  const initial = currentSnapshot();
+  if (initial.available) {
+    syncDocumentMacosChrome(initial);
+    emit("chromeChange", initial);
+    if (initial.platform === "windows") emit("ready", true);
+  }
   const handshake = (): void => {
-    send("state"); attempts++;
-    if (attempts >= 20) { stopHandshake?.(); stopHandshake = undefined; }
+    send("state");
+    attempts++;
+    if (attempts >= 20) {
+      stopHandshake?.();
+      stopHandshake = undefined;
+    }
   };
   handshake();
-  if (!available.value) stopHandshake = startClock(handshake, 250);
+  if (!available.value || platform.value === "macos") {
+    stopHandshake = startClock(handshake, 250);
+  }
 });
-onBeforeUnmount(() => { stopHandshake?.(); native?.removeEventListener("message", received); });
+
+onBeforeUnmount(() => {
+  stopHandshake?.();
+  unsubscribe?.();
+});
+
 defineExpose({ toggleMaximize });
 </script>
 
 <template>
   <div
-    v-if="available"
+    v-if="showsWindowsButtons"
     class="native-window-controls"
     role="group"
     aria-label="窗口控制"
@@ -90,7 +182,7 @@ defineExpose({ toggleMaximize });
     </button>
   </div>
   <Teleport
-    v-if="available && !maximized"
+    v-if="showsWindowsButtons && !maximized"
     to="body"
   >
     <div

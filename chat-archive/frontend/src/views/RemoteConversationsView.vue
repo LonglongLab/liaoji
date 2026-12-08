@@ -1087,7 +1087,7 @@ const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
         <template v-if="firstSyncNeeded" #empty>
           <div class="conv-hint">
             <strong>还没有同步的会话</strong>
-            <p>电脑已连接时，在桌面聊记点击「立即同步」。</p>
+            <p>电脑已连接时，在桌面聊册点击「立即同步」。</p>
             <AppAction to="/remote/settings#devices" variant="quiet">连接电脑</AppAction>
           </div>
         </template>

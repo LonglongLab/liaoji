@@ -43,7 +43,11 @@ import {
   workspaceShellMeta,
 } from "@/lib/capabilities";
 import { openPlatformFeedback } from "@/lib/platformFeedback";
-import { readNativeWindowSnapshot } from "@/lib/nativeWindowState";
+import {
+  EMPTY_NATIVE_WINDOW_SNAPSHOT,
+  type NativeWindowSnapshot,
+  readNativeWindowSnapshot,
+} from "@/lib/nativeWindowState";
 import { SYNC_HEALTH_STALE_MS } from "@/lib/syncHealthSnapshot";
 import { useCapabilityStore } from "@/stores/capabilities";
 
@@ -64,9 +68,31 @@ const accountSwitcherOpen = ref(false);
 const supportsNativeControls = computed(
   () => props.variant === "onboarding" || shellMeta.value.supportsLocalChrome,
 );
-const nativeWindowReady = ref(
-  supportsNativeControls.value && readNativeWindowSnapshot().available,
+const windowSnapshot = ref<NativeWindowSnapshot>(
+  supportsNativeControls.value ? readNativeWindowSnapshot() : EMPTY_NATIVE_WINDOW_SNAPSHOT,
 );
+const nativeWindowReady = computed(
+  () => windowSnapshot.value.available && windowSnapshot.value.platform === "windows",
+);
+const macosChromeReady = computed(
+  () => windowSnapshot.value.available && windowSnapshot.value.platform === "macos",
+);
+const macosFullscreen = computed(
+  () => macosChromeReady.value && windowSnapshot.value.fullscreen,
+);
+const titlebarDragReady = computed(() => nativeWindowReady.value || macosChromeReady.value);
+const onNativeChromeChange = (snapshot: NativeWindowSnapshot): void => {
+  windowSnapshot.value = snapshot;
+};
+const onNativeWindowsReady = (ready: boolean): void => {
+  if (ready && windowSnapshot.value.platform !== "macos") {
+    windowSnapshot.value = {
+      ...windowSnapshot.value,
+      available: true,
+      platform: "windows",
+    };
+  }
+};
 const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(null);
 const accountSwitcherTrigger = ref<HTMLElement | null>(null);
 const accountSwitcherWrap = ref<HTMLElement | null>(null);
@@ -259,6 +285,8 @@ onBeforeUnmount(() => {
         class="onboarding-topbar"
         :class="{
           'has-native-controls': nativeWindowReady,
+          'has-macos-chrome': macosChromeReady,
+          'is-macos-fullscreen': macosFullscreen,
           'has-topbar-extra': Boolean($slots['topbar-extra']),
         }"
       >
@@ -274,7 +302,7 @@ onBeforeUnmount(() => {
             aria-hidden="true"
           >
           <div class="brand-name">
-            聊记
+            聊册
           </div>
         </div>
         <div
@@ -288,14 +316,15 @@ onBeforeUnmount(() => {
           <slot name="topbar-extra" />
         </div>
         <div
-          v-if="nativeWindowReady"
+          v-if="titlebarDragReady"
           class="native-title-drag pywebview-drag-region"
           aria-hidden="true"
           @dblclick="nativeControls?.toggleMaximize()"
         />
         <NativeWindowControls
           ref="nativeControls"
-          @ready="nativeWindowReady = $event"
+          @ready="onNativeWindowsReady"
+          @chrome-change="onNativeChromeChange"
         />
       </div>
       <main
@@ -310,7 +339,11 @@ onBeforeUnmount(() => {
     <template v-else>
       <header
         class="app-topbar"
-        :class="{ 'has-native-controls': nativeWindowReady }"
+        :class="{
+          'has-native-controls': nativeWindowReady,
+          'has-macos-chrome': macosChromeReady,
+          'is-macos-fullscreen': macosFullscreen,
+        }"
       >
         <div
           class="brand"
@@ -324,7 +357,7 @@ onBeforeUnmount(() => {
             aria-hidden="true"
           >
           <div class="brand-name">
-            聊记
+            聊册
           </div>
         </div>
         <div
@@ -515,7 +548,7 @@ onBeforeUnmount(() => {
           :class="{ 'is-remote': shellMeta.isRemote }"
         >{{ shellMeta.pillLabel }}</span>
         <div
-          v-if="nativeWindowReady"
+          v-if="titlebarDragReady"
           class="native-title-drag pywebview-drag-region"
           aria-hidden="true"
           @dblclick="nativeControls?.toggleMaximize()"
@@ -592,7 +625,8 @@ onBeforeUnmount(() => {
         <NativeWindowControls
           v-if="shellMeta.supportsLocalChrome"
           ref="nativeControls"
-          @ready="nativeWindowReady = $event"
+          @ready="onNativeWindowsReady"
+          @chrome-change="onNativeChromeChange"
         />
       </header>
       <!-- 对话框不在这棵树上：widget 自己挂一个带 Shadow DOM 的宿主元素到

@@ -233,7 +233,7 @@ def html_body(page: ShareTextPage, token: str) -> str:
         parts.append(
             f'<p><a rel="next" href="/s/{token}?cursor={page.next_cursor}">下一部分</a></p>'
         )
-    parts.append("<footer>这是一份分享的聊天记录 · 由「聊记」生成</footer></main>")
+    parts.append("<footer>这是一份分享的聊天记录 · 由「聊册」生成</footer></main>")
     return "".join(parts)
 
 

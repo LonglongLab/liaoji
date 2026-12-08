@@ -144,6 +144,19 @@ body {
   padding-right: 4px;
 }
 
+[data-macos-chrome="1"] .boot-topbar,
+.boot-topbar.has-macos-chrome {
+  height: 44px;
+  min-height: 44px;
+  gap: 12px;
+  padding: 0 24px 0 var(--macos-titlebar-inset, 78px);
+}
+
+[data-macos-chrome="1"][data-macos-fullscreen="1"] .boot-topbar,
+.boot-topbar.has-macos-chrome.is-macos-fullscreen {
+  padding-left: 24px;
+}
+
 .boot-brand {
   display: flex;
   align-items: center;

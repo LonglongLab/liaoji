@@ -19,19 +19,19 @@ export const agentSetupNextStep = {
   },
   claude: {
     local: "在终端执行接入命令。更新已有配置时，先移除同名连接。",
-    remote: "在终端执行接入命令，再在 Claude Code 中用 /mcp 登录聊记。",
+    remote: "在终端执行接入命令，再在 Claude Code 中用 /mcp 登录聊册。",
   },
   cursor: {
     local: "合并到 ~/.cursor/mcp.json 的 mcpServers，有同名项就替换。",
-    remote: "合并到 ~/.cursor/mcp.json 的 mcpServers，再在 Cursor 的 MCP 设置中登录聊记。",
+    remote: "合并到 ~/.cursor/mcp.json 的 mcpServers，再在 Cursor 的 MCP 设置中登录聊册。",
   },
   other: {
     local: "在客户端添加 Streamable HTTP 连接，填入配置里的地址和请求头。",
-    remote: "在客户端添加 Streamable HTTP 地址，再按提示登录聊记。",
+    remote: "在客户端添加 Streamable HTTP 地址，再按提示登录聊册。",
   },
 } satisfies Record<AgentClient, { local: string; remote: string }>;
 
-export const agentTestPrompt = "请调用聊记 MCP 的 liaoji_get_access_context，告诉我连接是否可用以及当前授权范围。请勿读取聊天正文。";
+export const agentTestPrompt = "请调用聊册 MCP 的 liaoji_get_access_context，告诉我连接是否可用以及当前授权范围。请勿读取聊天正文。";
 
 export function agentClientConfiguration(
   client: AgentClient,

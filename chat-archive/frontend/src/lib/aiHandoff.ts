@@ -92,7 +92,7 @@ export const formatAgentSelectionPrompt = (input: {
     input.handoff.media_count > 0
       ? `，含 ${String(input.handoff.media_count)} 个媒体附件`
       : "";
-  const line1 = `我从聊记中选了 ${String(input.handoff.message_count)} 条消息（${safeDisplayName}，${timeRangeText}${mediaPart}），selection_id: ${input.handoff.selection_id}`;
+  const line1 = `我从聊册中选了 ${String(input.handoff.message_count)} 条消息（${safeDisplayName}，${timeRangeText}${mediaPart}），selection_id: ${input.handoff.selection_id}`;
   const line2 = "请调用 liaoji_get_selection 读取后，按我的要求处理：";
   return `${line1}\n${line2}`;
 };

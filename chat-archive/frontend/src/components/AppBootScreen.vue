@@ -1,13 +1,42 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 
 import brandMark from "@/assets/brand/liaoji-mark.svg";
 import NativeWindowControls from "@/components/NativeWindowControls.vue";
-import { getNativeWebView, readNativeWindowSnapshot } from "@/lib/nativeWindowState";
+import {
+  EMPTY_NATIVE_WINDOW_SNAPSHOT,
+  getNativeWindowHost,
+  type NativeWindowSnapshot,
+  readNativeWindowSnapshot,
+} from "@/lib/nativeWindowState";
 
-const supportsLocalChrome = getNativeWebView() !== undefined;
-const nativeWindowReady = ref(supportsLocalChrome && readNativeWindowSnapshot().available);
+const supportsLocalChrome = getNativeWindowHost() !== undefined;
+const windowSnapshot = ref<NativeWindowSnapshot>(
+  supportsLocalChrome ? readNativeWindowSnapshot() : EMPTY_NATIVE_WINDOW_SNAPSHOT,
+);
+const nativeWindowReady = computed(
+  () => windowSnapshot.value.available && windowSnapshot.value.platform === "windows",
+);
+const macosChromeReady = computed(
+  () => windowSnapshot.value.available && windowSnapshot.value.platform === "macos",
+);
+const macosFullscreen = computed(
+  () => macosChromeReady.value && windowSnapshot.value.fullscreen,
+);
+const titlebarDragReady = computed(() => nativeWindowReady.value || macosChromeReady.value);
 const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(null);
+const onNativeChromeChange = (snapshot: NativeWindowSnapshot): void => {
+  windowSnapshot.value = snapshot;
+};
+const onNativeWindowsReady = (ready: boolean): void => {
+  if (ready && windowSnapshot.value.platform !== "macos") {
+    windowSnapshot.value = {
+      ...windowSnapshot.value,
+      available: true,
+      platform: "windows",
+    };
+  }
+};
 </script>
 
 <template>
@@ -15,11 +44,15 @@ const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(nul
     class="boot-frame"
     role="status"
     aria-live="polite"
-    aria-label="正在加载聊记"
+    aria-label="正在加载聊册"
   >
     <header
       class="boot-topbar"
-      :class="{ 'has-native-controls': nativeWindowReady }"
+      :class="{
+        'has-native-controls': nativeWindowReady,
+        'has-macos-chrome': macosChromeReady,
+        'is-macos-fullscreen': macosFullscreen,
+      }"
     >
       <div
         class="boot-brand"
@@ -30,14 +63,14 @@ const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(nul
           :src="brandMark"
           alt=""
         >
-        <span class="boot-brand-name">聊记</span>
+        <span class="boot-brand-name">聊册</span>
       </div>
       <span
         class="boot-pill-skel"
         aria-hidden="true"
       />
       <div
-        v-if="nativeWindowReady"
+        v-if="titlebarDragReady"
         class="boot-drag pywebview-drag-region"
         aria-hidden="true"
         @dblclick="nativeControls?.toggleMaximize()"
@@ -45,7 +78,8 @@ const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(nul
       <NativeWindowControls
         v-if="supportsLocalChrome"
         ref="nativeControls"
-        @ready="nativeWindowReady = $event"
+        @ready="onNativeWindowsReady"
+        @chrome-change="onNativeChromeChange"
       />
     </header>
     <div class="boot-body">
@@ -70,7 +104,7 @@ const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(nul
             >
           </div>
           <p class="boot-title">
-            聊记
+            聊册
           </p>
           <p class="boot-sub">
             正在加载…

@@ -700,7 +700,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 在系统文件管理器中打开聊记本地数据目录；仅本地端可用。 */
+        /** @description 在系统文件管理器中打开聊册本地数据目录；仅本地端可用。 */
         post: operations["openUninstallDataDir"];
         delete?: never;
         options?: never;
@@ -3687,7 +3687,7 @@ export interface components {
             local_media_bytes: number;
             remote_configured: boolean;
             /**
-             * @description 「先同步」现在跑不动的原因；null 表示跑得动（或没有要同步的）。import_stale： 最近一次导入早于建议结束日期，微信里可能有聊记还没见过的消息，要先导入。
+             * @description 「先同步」现在跑不动的原因；null 表示跑得动（或没有要同步的）。import_stale： 最近一次导入早于建议结束日期，微信里可能有聊册还没见过的消息，要先导入。
              * @enum {string|null}
              */
             sync_blocker: "remote_not_configured" | "import_stale" | "remote_unavailable" | null;
@@ -3714,7 +3714,7 @@ export interface components {
             reason: "wechat_not_found" | "menu_not_found" | "settings_not_found" | "storage_button_not_found" | "overview_not_found" | "chat_data_button_not_found" | "manage_page_not_found" | "search_icon_not_found" | "not_found" | "duplicate" | "tick_unverified" | "not_foreground" | "near_destructive_label" | "line_break_in_text" | "crashed" | "cancelled" | "login_timeout" | "selection_unverified" | null;
             started_at: number | null;
             finished_at: number | null;
-            /** @description 微信旁的浮窗开出来了没有（等待登录时也可打开）。false = 没有第二个窗口可开（浏览器兜底） 或开失败，剩下两步的提示留在聊记的面板里。 */
+            /** @description 微信旁的浮窗开出来了没有（等待登录时也可打开）。false = 没有第二个窗口可开（浏览器兜底） 或开失败，剩下两步的提示留在聊册的面板里。 */
             hint_window: boolean;
         };
         WechatCleanupObserved: {

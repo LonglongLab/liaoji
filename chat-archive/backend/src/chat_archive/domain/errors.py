@@ -332,7 +332,7 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.KEY_METHOD_UNAVAILABLE: "该获取方式当前不可用，请确认微信正在运行后重新检测",
     ErrorCode.KEY_ACQUISITION_FAILED: "取钥未完成，请确认微信已恢复运行并检查系统权限后重试",
     ErrorCode.KEY_COMPATIBILITY_FAILED: (
-        "兼容模式取钥未成功，可能是当前微信版本尚未适配。请确认微信已恢复运行，或等待聊记更新。"
+        "兼容模式取钥未成功，可能是当前微信版本尚未适配。请确认微信已恢复运行，或等待聊册更新。"
     ),
     ErrorCode.KEY_PROTECTION_UNAVAILABLE: "系统凭据保护暂不可用，请先解锁或允许访问系统钥匙串后重试",
     ErrorCode.KEY_DISPLAY_UNAVAILABLE: "本机桌面身份验证暂不可用，密钥仍已隐藏。",
@@ -392,7 +392,7 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.PAIRING_CERTIFICATE_INVALID: "无法验证远端站点的 HTTPS 证书。请联系部署者核对证书和域名。",
     ErrorCode.PAIRING_CONNECTION_TIMEOUT: "连接远端超时。请检查这台电脑能否访问远端站点。",
     ErrorCode.PAIRING_CREDENTIALS_UNAVAILABLE: (
-        "当前电脑无法使用受保护的凭据存储。请从已登录的桌面打开聊记，再尝试连接。"
+        "当前电脑无法使用受保护的凭据存储。请从已登录的桌面打开聊册，再尝试连接。"
     ),
     ErrorCode.PAIRING_CREDENTIALS_SAVE_FAILED: (
         "远端已登记设备，但本机保存失败。请在远端「同步设备」核对并撤销这次登记，再生成配对信息。"
@@ -429,7 +429,7 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.REMOTE_RECORD_MODEL_TOO_OLD: "远程档案的记录模型版本过旧，无法接收本机已构建的批次",
     ErrorCode.REMOTE_PROTOCOL_INCOMPATIBLE: "本机与远程档案的协议不兼容，请更新到兼容版本",
     ErrorCode.LOCAL_CLIENT_TOO_OLD: (
-        "远程服务端协议版本高于当前桌面端，已同步的历史记录完好，请先更新聊记桌面端后再同步"
+        "远程服务端协议版本高于当前桌面端，已同步的历史记录完好，请先更新聊册桌面端后再同步"
     ),
     ErrorCode.REMOTE_STORAGE_INSUFFICIENT: "远程磁盘空间不足以接收本次附件上传",
     ErrorCode.REMOTE_SYNC_CONFLICT: "远程记录的上传位置与本机对不上，这一批被拒收；重试不会好转",
@@ -440,14 +440,14 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.UPDATE_MANIFEST_INVALID: "更新清单格式或来源无效",
     ErrorCode.UPDATE_SIGNATURE_INVALID: "更新签名验证失败，已阻止安装",
     ErrorCode.UPDATE_PACKAGE_INVALID: "更新包完整性或结构验证失败，已阻止安装",
-    ErrorCode.UPDATE_INSTALL_LOCATION_REQUIRED: "请先将聊记拖到应用程序，从那里重新打开后再下载更新",
-    ErrorCode.UPDATE_INSTALL_PERMISSION_REQUIRED: "当前安装位置不可写，请使用可写的应用程序目录安装聊记后再更新",
+    ErrorCode.UPDATE_INSTALL_LOCATION_REQUIRED: "请先将聊册拖到应用程序，从那里重新打开后再下载更新",
+    ErrorCode.UPDATE_INSTALL_PERMISSION_REQUIRED: "当前安装位置不可写，请使用可写的应用程序目录安装聊册后再更新",
     ErrorCode.UPDATE_VERSION_INVALID: "所选更新版本不可用或已过期",
     ErrorCode.UPDATE_ROLLBACK_UNAVAILABLE: "没有可用的上一版本可回滚",
     ErrorCode.UPDATE_STATE_INVALID: "本地更新状态异常，已停止更新",
     ErrorCode.UPDATE_INSTALL_FAILED: "上次更新安装失败，当前版本未改变",
     ErrorCode.UPDATE_INSTALL_INCOMPLETE: "上次更新没有装完整，有文件没有替换上",
-    ErrorCode.UPDATE_RESTART_UNAVAILABLE: "当前运行方式无法自动重启，请手动退出聊记，新版本会在退出时安装",
+    ErrorCode.UPDATE_RESTART_UNAVAILABLE: "当前运行方式无法自动重启，请手动退出聊册，新版本会在退出时安装",
     ErrorCode.UPDATE_RESTART_DECLINED: "已取消重启：有导入或同步正在进行",
     ErrorCode.UPDATE_DISABLED_BY_POLICY: (
         "当前服务端已启用纯不可变模式，已禁止在线应用层写入，请在服务器终端升级镜像"

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: 聊记本地 API
+  title: 聊册本地 API
   version: 0.0.1
 paths:
   /api/v1/agent-access/additions/{ticket}:
@@ -909,7 +909,7 @@ paths:
     post:
       operationId: openUninstallDataDir
       x-chat-archive-deployments: [local]
-      description: 在系统文件管理器中打开聊记本地数据目录；仅本地端可用。
+      description: 在系统文件管理器中打开聊册本地数据目录；仅本地端可用。
       responses:
         "200":
           description: 是否成功打开目录
@@ -5144,7 +5144,7 @@ components:
           enum: [remote_not_configured, import_stale, remote_unavailable, null]
           description: >-
             「先同步」现在跑不动的原因；null 表示跑得动（或没有要同步的）。import_stale：
-            最近一次导入早于建议结束日期，微信里可能有聊记还没见过的消息，要先导入。
+            最近一次导入早于建议结束日期，微信里可能有聊册还没见过的消息，要先导入。
         wechat_running: { type: boolean }
     WechatCleanupDriveStep:
       type: string
@@ -5189,7 +5189,7 @@ components:
           type: boolean
           description: >-
             微信旁的浮窗开出来了没有（等待登录时也可打开）。false = 没有第二个窗口可开（浏览器兜底）
-            或开失败，剩下两步的提示留在聊记的面板里。
+            或开失败，剩下两步的提示留在聊册的面板里。
     WechatCleanupObserved:
       type: object
       additionalProperties: false

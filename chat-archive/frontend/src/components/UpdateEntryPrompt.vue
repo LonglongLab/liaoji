@@ -264,7 +264,7 @@ const restartAndInstall = async (): Promise<void> => {
     await api.installUpdateNow(target);
     restarting.value = true;
   } catch (error: unknown) {
-    actionError.value = errorText(error, "暂时无法重启，退出聊记时仍会自动安装。");
+    actionError.value = errorText(error, "暂时无法重启，退出聊册时仍会自动安装。");
   } finally {
     busy.value = null;
   }
@@ -350,9 +350,9 @@ const goToSettings = (): void => {
           aria-hidden="true"
         >
         <strong v-if="staged !== null">{{ staged }} 已下好</strong>
-        <strong v-else>聊记有新版本 {{ version }}</strong>
+        <strong v-else>聊册有新版本 {{ version }}</strong>
         <p v-if="restarting">
-          正在关闭聊记，安装窗口马上出现……
+          正在关闭聊册，安装窗口马上出现……
         </p>
         <p v-else-if="staged !== null">
           重启安装大约 1 分钟，期间会显示进度

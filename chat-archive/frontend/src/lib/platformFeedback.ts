@@ -148,7 +148,7 @@ export const toFeedbackSubmission = (payload: FeedbackWidgetPayload): FeedbackSu
  * 但系统还没更新 onLine」时也读不到 `navigator.onLine === false`。
  *
  * 不翻的症状：断网提交时用户看到的是「提交失败了，可以点『重试』再来一次」，
- * 标记后，错误说明会指出是聊记到反馈服务的连接失败，用户可以保留内容换个网络重试。
+ * 标记后，错误说明会指出是聊册到反馈服务的连接失败，用户可以保留内容换个网络重试。
  *
  * 用 `code` 这个显式标记而不是伪造一个 `TypeError`：那是 widget 文档里明写留给
  * 宿主的那条缝（「宿主显式标的 `code`」），伪造异常类型是在赌它的实现细节。
@@ -231,12 +231,12 @@ export const submitViaBackendProxy = async (
  */
 export const describePlatformFeedbackError = (error: unknown): string | null => {
   if (error instanceof FeedbackOfflineError) {
-    return "聊记暂时连不上反馈服务。内容和附件已保留，请检查网络或系统代理后点「重试」。";
+    return "聊册暂时连不上反馈服务。内容和附件已保留，请检查网络或系统代理后点「重试」。";
   }
   if (!(error instanceof ArchiveApiError)) return null;
 
   if (error.code === "QUERY_INVALID") {
-    return "这条反馈没有通过聊记的校验。请检查描述和附件后再点「重试」。";
+    return "这条反馈没有通过聊册的校验。请检查描述和附件后再点「重试」。";
   }
 
   if (error.code === "FEEDBACK_UPSTREAM_REJECTED") {

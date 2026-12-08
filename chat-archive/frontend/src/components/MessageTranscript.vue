@@ -2770,7 +2770,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                       :size="12"
                       aria-hidden="true"
                     />
-                    <span>需绑定聊记 MCP</span>
+                    <span>需绑定聊册 MCP</span>
                   </span>
                 </div>
                 <div class="ai-guide-canvas">
@@ -2816,7 +2816,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
                       :size="13"
                       aria-hidden="true"
                     />
-                    <span>AI 通过聊记 MCP 自动读取选中消息</span>
+                    <span>AI 通过聊册 MCP 自动读取选中消息</span>
                     <Check
                       :size="13"
                       :stroke-width="2.4"

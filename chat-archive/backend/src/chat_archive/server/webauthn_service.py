@@ -21,9 +21,9 @@ from urllib.parse import urlsplit
 
 from chat_archive.ports.browser_reauth import BrowserReauthRejected, StoredPasskey
 
-_RP_NAME = "聊记"
+_RP_NAME = "聊册"
 _USER_NAME = "chat-archive"
-_USER_DISPLAY_NAME = "聊记账户"
+_USER_DISPLAY_NAME = "聊册账户"
 _MAX_CREDENTIAL_ID_BYTES = 1024
 _KNOWN_TRANSPORTS = frozenset({"ble", "cable", "hybrid", "internal", "nfc", "smart-card", "usb"})
 

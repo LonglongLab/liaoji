@@ -154,7 +154,7 @@ const tools = ["codex", "claude", "cursor", "other"] as const;
         v-if="copied || !local"
         class="guide-next-step"
       >
-        {{ copied ? agentSetupNextStep[client][local ? "local" : "remote"] : "在工具中配置后登录聊记。" }}
+        {{ copied ? agentSetupNextStep[client][local ? "local" : "remote"] : "在工具中配置后登录聊册。" }}
       </p>
       <div class="guide-actions">
         <div class="guide-support">

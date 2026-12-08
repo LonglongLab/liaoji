@@ -36,7 +36,7 @@ const emit = defineEmits<{ openUninstall: [] }>();
             应用版本
           </div>
           <div class="settings-row-sub">
-            聊记{{ workspace === 'remote' ? '远程' : '本地' }} API {{ contractVersion }}
+            聊册{{ workspace === 'remote' ? '远程' : '本地' }} API {{ contractVersion }}
           </div>
         </div>
         <div class="settings-row-trail">
@@ -205,7 +205,7 @@ const emit = defineEmits<{ openUninstall: [] }>();
       >
         <div class="settings-row-main">
           <div class="settings-row-title">
-            卸载聊记
+            卸载聊册
           </div>
           <div class="settings-row-sub">
             移除应用，并决定是否保留本机聊天档案

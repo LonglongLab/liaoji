@@ -75,9 +75,9 @@ export function driveStopMessage(reason: string | null): string {
     case "selection_unverified":
       return "点了勾选，但没看到它勾上。请确认一下这个会话有没有勾上。";
     case "not_foreground":
-      return "微信被别的窗口挡住了，聊记停了手。请把微信切到前面，自己完成剩下几步。";
+      return "微信被别的窗口挡住了，聊册停了手。请把微信切到前面，自己完成剩下几步。";
     default:
-      return "聊记没能自动走完。请在微信里手动打开清理页，找到这个会话并勾上。";
+      return "聊册没能自动走完。请在微信里手动打开清理页，找到这个会话并勾上。";
   }
 }
 

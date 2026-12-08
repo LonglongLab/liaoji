@@ -205,7 +205,7 @@ onBeforeUnmount(() => {
 
       <footer class="public-share-foot">
         <span>这是一份分享的聊天记录</span> · <span>共 {{ share.message_count }} 条</span> ·
-        <span>{{ shareExpiryFooter(share.expires_at) }}</span> · <span>由「聊记」生成</span>
+        <span>{{ shareExpiryFooter(share.expires_at) }}</span> · <span>由「聊册」生成</span>
       </footer>
 
       <MediaViewer

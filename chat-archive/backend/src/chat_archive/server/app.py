@@ -190,7 +190,7 @@ def create_server_app(
             health_modes.close()
 
     app = FastAPI(
-        title="聊记自建远程服务",
+        title="聊册自建远程服务",
         version=SERVER_VERSION,
         openapi_url=None,
         docs_url=None,

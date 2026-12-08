@@ -501,7 +501,7 @@ export interface WorkspaceShellMeta {
 }
 
 const LOCAL_SHELL_META: WorkspaceShellMeta = {
-  brandAriaLabel: "聊记，本地聊天档案",
+  brandAriaLabel: "聊册，本地聊天档案",
   pillLabel: "本机",
   isRemote: false,
   navAriaLabel: "主导航",
@@ -512,7 +512,7 @@ const LOCAL_SHELL_META: WorkspaceShellMeta = {
 };
 
 const REMOTE_SHELL_META: WorkspaceShellMeta = {
-  brandAriaLabel: "聊记，远程只读聊天档案",
+  brandAriaLabel: "聊册，远程只读聊天档案",
   pillLabel: "远程只读",
   isRemote: true,
   navAriaLabel: "远程档案导航",

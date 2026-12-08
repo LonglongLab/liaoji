@@ -1665,6 +1665,23 @@ a:hover {
 
 /* Windows controls join the app bar only after the native host acknowledges it. */
 .app-topbar.has-native-controls { gap: 10px; padding-right: 4px; }
+
+/* macOS integrated titlebar keeps native traffic lights over the 76px rail (PSU-2.309). */
+.app-topbar.has-macos-chrome {
+  height: 44px;
+  min-height: 44px;
+  gap: 12px;
+  padding: 0 24px 0 var(--macos-titlebar-inset, 78px);
+}
+
+.app-topbar.has-macos-chrome.is-macos-fullscreen {
+  padding-left: 24px;
+}
+
+.app-topbar.has-macos-chrome .account-chip {
+  min-height: 36px;
+}
+
 .native-title-drag { min-width: 32px; height: 100%; flex: 1; user-select: none; }
 .native-title-drag + .topbar-end { margin-left: 0; }
 .native-window-controls { display: flex; flex: none; align-items: center; align-self: stretch; gap: 2px; padding-left: 8px; border-left: 1px solid var(--rule-soft); }
@@ -1721,6 +1738,37 @@ a:hover {
 }
 
 .onboarding-topbar.has-native-controls .additional-archive-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-topbar.has-macos-chrome {
+  display: flex;
+  height: 44px;
+  min-height: 44px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px 0 var(--macos-titlebar-inset, 78px);
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.onboarding-topbar.has-macos-chrome.is-macos-fullscreen {
+  padding-left: 24px;
+}
+
+.onboarding-topbar.has-macos-chrome .brand-row {
+  padding: 0;
+}
+
+.onboarding-topbar.has-macos-chrome .onboarding-topbar-extra {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.onboarding-topbar.has-macos-chrome .additional-archive-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -12748,7 +12796,7 @@ html.is-swipe-back-locked body {
   white-space: nowrap;
 }
 
-/* 进入聊记时的更新提醒（PSU-2.191）。入口仍是原来那颗设置图标；红点与气泡
+/* 进入聊册时的更新提醒（PSU-2.191）。入口仍是原来那颗设置图标；红点与气泡
    都锚在它上面，不占顶栏的排版宽度。 */
 .update-entry {
   position: relative;
@@ -13610,6 +13658,10 @@ html.is-swipe-back-locked body {
     padding: 10px 0 14px;
     border-right: 0;
     background: var(--shell-bg);
+  }
+
+  .app-frame.is-app-shell .icon-nav a {
+    border-radius: var(--radius-nav-item);
   }
 
   .app-frame.is-app-shell .icon-nav a[aria-current="page"],

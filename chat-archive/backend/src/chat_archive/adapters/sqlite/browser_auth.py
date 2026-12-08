@@ -107,7 +107,7 @@ class SqliteBrowserAuthStore:
         busy_timeout_ms: int = 5_000,
         idle_seconds: int = DEFAULT_IDLE_SECONDS,
         absolute_seconds: int = DEFAULT_ABSOLUTE_SECONDS,
-        issuer: str = "聊记归档",
+        issuer: str = "聊册归档",
         account: str = "browser",
         global_failure_limit: int = 20,
         global_failure_window_seconds: int = 60,

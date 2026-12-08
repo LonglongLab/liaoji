@@ -1,4 +1,4 @@
-"""Standalone OpenAI-compatible GPU embedding relay for 留痕 (Liaoji) self-hosted server.
+"""Standalone OpenAI-compatible GPU embedding relay for 聊册 (Liaoji) self-hosted server.
 
 Run this single-file script on a host with a GPU (CUDA / MPS) or dedicated CPU
 and point the self-hosted server's external embedding configuration at it
@@ -609,7 +609,7 @@ def create_server(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Standalone OpenAI-compatible /v1/embeddings GPU relay for 留痕 (Liaoji). "
+            "Standalone OpenAI-compatible /v1/embeddings GPU relay for 聊册 (Liaoji). "
             "Pass --host 0.0.0.0 when exposing to a trusted LAN."
         ),
     )
