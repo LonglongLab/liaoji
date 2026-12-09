@@ -22,6 +22,7 @@ import {
   createSemanticFormState,
   isSpaceMismatchVerification,
   semanticErrorMessage,
+  semanticProbeFailureMessage,
   statusBadgeMeta,
   type SemanticQuickAction,
 } from "@/lib/semanticSettings";
@@ -223,7 +224,7 @@ const runProbeTest = async (): Promise<void> => {
     if (isSpaceMismatchVerification(result)) {
       openMismatchFromVerification(result, payload);
     } else if (!result.reachable) {
-      errorText.value = "未能连接到外部向量端点，请检查地址与密钥。";
+      errorText.value = semanticProbeFailureMessage(result.failure_code);
     } else {
       noticeText.value = "探针握手通过，可无缝复用当前向量空间。";
     }
@@ -443,6 +444,7 @@ const mismatchTargetSpace = computed(() => {
       ref="configFormRef"
       :form="form"
       :has-saved-api-key="config?.has_api_key === true"
+      :api-key-hint="config?.api_key_hint ?? null"
       :busy="busy"
       :verification="verification"
       @select-provider="form.provider = $event; verification = null"

@@ -18,6 +18,26 @@ export interface FeedbackWidgetAttachment {
   readonly dataUrl: string;
 }
 
+export type FaultDiagnosticScalar = string | number | boolean | null;
+
+export interface FaultDiagnosticBreadcrumb {
+  readonly stage: string;
+  readonly status: "ok" | "fail" | "skip" | "warn" | "timeout";
+  readonly ms?: number;
+  readonly code?: string;
+  readonly exit_code?: number;
+  readonly detail?: string;
+}
+
+/** 跨仓结构化故障诊断协议 `diag.v1`（PSU-2.313 / SCN-FWB-193）。 */
+export interface FaultDiagnostic {
+  readonly schema: "diag.v1";
+  readonly fingerprint: readonly string[];
+  readonly tags: Readonly<Record<string, FaultDiagnosticScalar>>;
+  readonly contexts?: Readonly<Record<string, Readonly<Record<string, FaultDiagnosticScalar>>>>;
+  readonly breadcrumbs?: readonly FaultDiagnosticBreadcrumb[];
+}
+
 /**
  * widget 交给宿主 `submit` 的那份载荷。
  *
@@ -25,7 +45,7 @@ export interface FeedbackWidgetAttachment {
  * 连这个键都不出现，免得哪天有人顺手填上它而让占位被跳过。
  *
  * 可选键是**真的会缺席**，不是恒为空——`contact` 空串时不出现，
- * `context` 在宿主没接 `provideContext` 时不出现（`EXC-FWB-027` (3)：
+ * `context` 在宿主没接 `provideContext` 且未传 `diagnostic` 时不出现（`EXC-FWB-027` (3)：
  * 「没有上下文」与「没接钩子」必须分得开，两者的修法不同）。
  */
 export interface FeedbackWidgetPayload {
@@ -38,8 +58,11 @@ export interface FeedbackWidgetPayload {
   /** 已脱敏的页面地址（`SCN-FWB-135`）。宿主**不要再洗第二遍**。 */
   readonly pageUrl?: string;
   readonly userAgent?: string;
-  /** 宿主 `provideContext` 的返回值，放在 `host` 这一格（`EXC-FWB-031`）。 */
-  readonly context?: { readonly host: Record<string, unknown> };
+  /** 宿主 `provideContext` 放在 `host`，结构化诊断放在同级 `diagnostic`（`SCN-FWB-194`）。 */
+  readonly context?: {
+    readonly host?: Record<string, unknown>;
+    readonly diagnostic?: FaultDiagnostic;
+  };
 }
 
 /** 宿主的提交通道要答出来的那份回执。 */
@@ -138,6 +161,14 @@ export interface MountPlatformFeedbackWidgetOptions {
    * 归一不了就返回空串，**绝不回退成真实路径**（真实路径里带会话 id 与分享令牌）。
    */
   routeTemplate?: () => string;
+  /**
+   * 结构化故障诊断摘要（`diag.v1`，widget 0.2.4 / `SCN-FWB-194`）。
+   * 传入且通过白名单校验时：弹窗进入故障上报模式、展示只读摘要与复制按钮，
+   * 并允许用户在描述留空的情况下一键提交。
+   */
+  diagnostic?: FaultDiagnostic | null;
+  /** 初始预选类型（故障上报场景默认 `"bug"`）。 */
+  initialType?: "bug" | "improvement" | "requirement" | "other" | null;
 }
 
 export interface MountedFeedbackWidget {
@@ -163,3 +194,6 @@ export const FEEDBACK_WIDGET_VERSION: string;
 export const WIDGET_VERSION_ATTRIBUTE: string;
 export const BUILT_IN_WIDGET_CONFIG: Readonly<Record<string, unknown>>;
 export function resolveWidgetConfig(remote: unknown): Readonly<Record<string, unknown>>;
+export const DIAGNOSTIC_SCHEMA_VERSION: "diag.v1";
+export function validateDiagnosticPayload(raw: unknown): FaultDiagnostic | null;
+export function formatDiagnosticSummaryText(raw: unknown): string;

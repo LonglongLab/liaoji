@@ -114,6 +114,12 @@ export type ServerUpdateRollbackRequest = components["schemas"]["ServerUpdateRol
 export type FeedbackSubmission = components["schemas"]["FeedbackSubmission"];
 export type FeedbackAttachment = components["schemas"]["FeedbackAttachment"];
 export type FeedbackReceipt = components["schemas"]["FeedbackReceipt"];
+export type DiagnosticScalar = components["schemas"]["DiagnosticScalar"];
+export type DiagnosticBreadcrumb = components["schemas"]["DiagnosticBreadcrumb"];
+export type FaultDiagnostic = components["schemas"]["FaultDiagnostic"];
+export type DiagnosticCheck = components["schemas"]["DiagnosticCheck"];
+export type LastFaultInfo = components["schemas"]["LastFaultInfo"];
+export type DiagnosticsSummary = components["schemas"]["DiagnosticsSummary"];
 
 export interface ConversationListOptions {
   q?: string;
@@ -713,6 +719,10 @@ export interface ArchiveApi {
    */
   submitFeedback(input: FeedbackSubmission): Promise<FeedbackReceipt>;
   /**
+   * 读取只读本地环境体检与最近一次故障诊断摘要（`diag.v1`，PSU-2.313）。仅本地端实现。
+   */
+  getDiagnosticsSummary?(): Promise<DiagnosticsSummary>;
+  /**
    * 给**不经过本封装**的同源请求用的那个 `fetch`：反馈 widget 自己发的配置取数
    * （`configUrl`）与回执页补写联系方式（`contactUrl`）。
    *
@@ -774,10 +784,14 @@ export class ArchiveApiError extends Error {
    */
   readonly rejectedPatterns: readonly string[];
 
+  /** 上游拒收时透传的白名单错误码（例如 `FEEDBACK_DIAGNOSTIC_INVALID`）；其余情况为 null。 */
+  readonly upstreamErrorCode: string | null;
+
   constructor(
     error: PublicError,
     retryAfterSeconds: number | null = null,
     rejectedPatterns: readonly string[] = [],
+    upstreamErrorCode: string | null = null,
   ) {
     super(error.message);
     this.name = "ArchiveApiError";
@@ -787,6 +801,7 @@ export class ArchiveApiError extends Error {
     this.recommendedAction = error.recommended_action ?? null;
     this.jobId = error.job_id ?? null;
     this.rejectedPatterns = rejectedPatterns;
+    this.upstreamErrorCode = upstreamErrorCode;
   }
 
   toJSON(): object {
@@ -895,6 +910,12 @@ const rejectedPatternsFrom = (value: unknown): readonly string[] => {
   return patterns.filter((item): item is string => typeof item === "string");
 };
 
+const upstreamErrorCodeFrom = (value: unknown): string | null => {
+  if (!isRecord(value) || !isRecord(value.upstream)) return null;
+  const code = value.upstream.error;
+  return typeof code === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(code) ? code : null;
+};
+
 const retryAfterFrom = (response: Response): number | null => {
   const raw = response.headers.get("Retry-After");
   if (raw === null) return null;
@@ -912,6 +933,7 @@ const throwEnvelopeError = (
     publicErrorFrom(errorBody),
     retryAfterFrom(response),
     rejectedPatternsFrom(errorBody),
+    upstreamErrorCodeFrom(errorBody),
   );
   if (error.code === "REMOTE_SIGN_IN_REQUIRED") onUnauthenticated?.();
   if (error.code === "REMOTE_REAUTH_REQUIRED") onReauthRequired?.();
@@ -2514,6 +2536,13 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       return unwrap(
         await client.POST("/api/v1/feedback", {
           body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getDiagnosticsSummary() {
+      return unwrap(
+        await client.GET("/api/v1/diagnostics/summary", {
           headers: requestHeaders(),
         }),
       );

@@ -44,6 +44,11 @@ export interface SemanticFormState {
   minScoreThreshold: number;
 }
 
+export const DEFAULT_SEMANTIC_API_MODEL = "BAAI/bge-base-zh-v1.5";
+export const DEFAULT_SEMANTIC_API_TIMEOUT_SECONDS = 30;
+export const DEFAULT_SEMANTIC_API_MAX_CONCURRENCY = 2;
+export const DEFAULT_SEMANTIC_MIN_SCORE_THRESHOLD = 0.45;
+
 export const createSemanticFormState = (
   config: SemanticConfig | null,
 ): SemanticFormState => ({
@@ -52,13 +57,36 @@ export const createSemanticFormState = (
       ? "openai_compatible_api"
       : "builtin_onnx",
   apiBaseUrl: config?.api_base_url ?? "",
-  apiModel: config?.api_model ?? "BAAI/bge-base-zh-v1.5",
+  apiModel: config?.api_model ?? DEFAULT_SEMANTIC_API_MODEL,
   apiKey: "",
   modelMirrorUrl: config?.model_mirror_url ?? "",
-  apiTimeoutSeconds: config?.api_timeout_seconds ?? 30,
-  apiMaxConcurrency: config?.api_max_concurrency ?? 2,
-  minScoreThreshold: config?.min_score_threshold ?? 0.45,
+  apiTimeoutSeconds: config?.api_timeout_seconds ?? DEFAULT_SEMANTIC_API_TIMEOUT_SECONDS,
+  apiMaxConcurrency: config?.api_max_concurrency ?? DEFAULT_SEMANTIC_API_MAX_CONCURRENCY,
+  minScoreThreshold: config?.min_score_threshold ?? DEFAULT_SEMANTIC_MIN_SCORE_THRESHOLD,
 });
+
+export const createLocalSemanticFormState = (
+  config: LocalSemanticConfig | null,
+  remoteDisabled: boolean,
+): LocalSemanticFormState => {
+  let provider: LocalSemanticProviderMode;
+  if (config?.provider === "openai_compatible_api") {
+    provider = "openai_compatible_api";
+  } else if (config?.provider === "remote_archive") {
+    provider = "remote_archive";
+  } else {
+    provider = remoteDisabled ? "openai_compatible_api" : "remote_archive";
+  }
+  return {
+    provider,
+    apiBaseUrl: config?.api_base_url ?? "",
+    apiModel: config?.api_model ?? DEFAULT_SEMANTIC_API_MODEL,
+    apiKey: "",
+    apiTimeoutSeconds: config?.api_timeout_seconds ?? DEFAULT_SEMANTIC_API_TIMEOUT_SECONDS,
+    apiMaxConcurrency: config?.api_max_concurrency ?? DEFAULT_SEMANTIC_API_MAX_CONCURRENCY,
+    minScoreThreshold: config?.min_score_threshold ?? DEFAULT_SEMANTIC_MIN_SCORE_THRESHOLD,
+  };
+};
 
 const trimmedOrNull = (value: string): string | null => {
   const trimmed = value.trim();
@@ -192,6 +220,24 @@ export const hasSavedLocalCustomApi = (config: LocalSemanticConfig | null): bool
   config.api_model !== null &&
   config.api_model.trim() !== "";
 
+export const resolveQuickEnableLocalProvider = (
+  config: LocalSemanticConfig | null,
+  remoteKind: RemoteDiagnosticKind,
+): "remote_archive" | "openai_compatible_api" | null => {
+  if (config?.credentials_readable === false) return null;
+  const hasApi = hasSavedLocalCustomApi(config);
+  const remoteReady = remoteKind === "ready";
+  if (config?.provider === "openai_compatible_api" && hasApi) {
+    return "openai_compatible_api";
+  }
+  if (config?.provider === "remote_archive" && remoteReady) {
+    return "remote_archive";
+  }
+  if (remoteReady) return "remote_archive";
+  if (hasApi) return "openai_compatible_api";
+  return null;
+};
+
 export const resolveLocalSourceKind = (
   config: LocalSemanticConfig | null,
   remoteKind: RemoteDiagnosticKind,
@@ -199,7 +245,8 @@ export const resolveLocalSourceKind = (
 ): LocalSemanticSourceKind => {
   if (config?.credentials_readable === false) return "locked";
   if (
-    config?.provider === "openai_compatible_api" ||
+    (config?.provider === "openai_compatible_api" &&
+      (config.enabled || hasSavedLocalCustomApi(config))) ||
     (hasSavedLocalCustomApi(config) && remoteDisabled)
   ) {
     return "api";
@@ -252,17 +299,28 @@ export const buildLocalSemanticPayload = (
   confirmRebuildOnMismatch: boolean,
   clearIndex = false,
 ): LocalSemanticConfigUpdate => {
-  const provider: LocalSemanticProviderMode = enabled
-    ? form.provider === "openai_compatible_api"
-      ? "openai_compatible_api"
-      : "remote_archive"
-    : "disabled";
+  const baseUrl = trimmedOrNull(form.apiBaseUrl);
+  const model = trimmedOrNull(form.apiModel);
+  const hasCompleteApi = baseUrl !== null && model !== null;
+  let provider: LocalSemanticProviderMode;
+  if (enabled) {
+    provider =
+      form.provider === "openai_compatible_api"
+        ? "openai_compatible_api"
+        : "remote_archive";
+  } else if (form.provider === "openai_compatible_api" && hasCompleteApi) {
+    provider = "openai_compatible_api";
+  } else if (form.provider === "remote_archive") {
+    provider = "remote_archive";
+  } else {
+    provider = "disabled";
+  }
   const isApi = provider === "openai_compatible_api";
   return {
     enabled,
     provider,
-    api_base_url: isApi ? trimmedOrNull(form.apiBaseUrl) : null,
-    api_model: isApi ? trimmedOrNull(form.apiModel) : null,
+    api_base_url: isApi ? baseUrl : null,
+    api_model: isApi ? model : null,
     api_key: isApi && form.apiKey !== "" ? form.apiKey : null,
     api_timeout_seconds: form.apiTimeoutSeconds,
     api_max_concurrency: form.apiMaxConcurrency,
@@ -272,9 +330,23 @@ export const buildLocalSemanticPayload = (
   };
 };
 
-export const localProbeFailureMessage = (failureCode: string | null): string => {
-  if (failureCode === "REMOTE_NOT_CONFIGURED") return "尚未配对远程档案。";
-  if (failureCode === "REMOTE_SEMANTIC_UNSUPPORTED") return "已配对远端不支持语义向量化。";
-  if (failureCode === "SEMANTIC_DISABLED") return "请先在远端设置中开启语义检索。";
-  return "未能连接到向量服务，请检查配置。";
+export const semanticProbeFailureMessage = (failureCode: string | null): string => {
+  switch (failureCode) {
+    case "REMOTE_NOT_CONFIGURED":
+      return "尚未配对远程档案。";
+    case "REMOTE_SEMANTIC_UNSUPPORTED":
+      return "已配对远端不支持语义向量化。";
+    case "SEMANTIC_DISABLED":
+      return "请先在远端设置中开启语义检索。";
+    case "SEMANTIC_CONFIG_INVALID":
+      return "向量接口拒绝了请求，请检查地址、模型与密钥。";
+    case "SEMANTIC_BUSY":
+      return "向量接口当前繁忙或触发限流，请稍后重试。";
+    case "SEMANTIC_CONFIG_UNREADABLE":
+      return "已保存的 API 密钥不可读，请重新输入后再测试。";
+    default:
+      return "未能连接到向量服务，请检查接口地址与密钥。";
+  }
 };
+
+export const localProbeFailureMessage = semanticProbeFailureMessage;

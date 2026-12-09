@@ -2,6 +2,7 @@
 import { ref } from "vue";
 
 import type { SemanticConfigVerification, SemanticProviderMode } from "@/api/archiveApi";
+import SemanticOpenAiApiFields from "@/components/SemanticOpenAiApiFields.vue";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import type { ServerManagementHandle } from "@/components/serverManagement";
 import AppAction from "@/components/ui/AppAction.vue";
@@ -14,6 +15,7 @@ import {
 defineProps<{
   form: SemanticFormState;
   hasSavedApiKey: boolean;
+  apiKeyHint?: string | null;
   busy: boolean;
   verification: SemanticConfigVerification | null;
 }>();
@@ -80,50 +82,16 @@ defineExpose({
       </div>
     </div>
 
-    <template v-if="form.provider === 'openai_compatible_api'">
-      <label class="settings-field is-wide">
-        <span>Base URL</span>
-        <input
-          :value="form.apiBaseUrl"
-          type="url"
-          placeholder="https://example.internal/v1"
-          autocomplete="off"
-          :disabled="busy"
-          @input="onInput('apiBaseUrl', $event)"
-        >
-      </label>
-      <label class="settings-field">
-        <span>Model</span>
-        <input
-          :value="form.apiModel"
-          type="text"
-          placeholder="BAAI/bge-base-zh-v1.5"
-          autocomplete="off"
-          :disabled="busy"
-          @input="onInput('apiModel', $event)"
-        >
-      </label>
-      <label class="settings-field">
-        <span>API Key</span>
-        <input
-          :value="form.apiKey"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="hasSavedApiKey ? '已保存（不回显）；留空保持不变' : '输入 API Key'"
-          :disabled="busy"
-          @input="onInput('apiKey', $event)"
-        >
-      </label>
-      <div
-        class="settings-banner is-wide"
-        role="note"
-      >
-        <div class="settings-banner-main">
-          <strong>外部发送提醒</strong>
-          <p>开启外部 API 后，待检索片段与查询词将发往所填端点。推荐使用局域网或专线私有服务。</p>
-        </div>
-      </div>
-    </template>
+    <SemanticOpenAiApiFields
+      v-if="form.provider === 'openai_compatible_api'"
+      :api-base-url="form.apiBaseUrl"
+      :api-model="form.apiModel"
+      :api-key="form.apiKey"
+      :has-saved-api-key="hasSavedApiKey"
+      :api-key-hint="apiKeyHint ?? null"
+      :busy="busy"
+      @update="(field, value) => emit('update-field', field, value)"
+    />
 
     <template v-else>
       <label class="settings-field is-wide">

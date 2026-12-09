@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import type {
   AccountSummary,
   ArchiveApi,
+  DiagnosticsSummary,
   ImportOptions,
   Job,
   SourceProbe,
@@ -16,6 +17,7 @@ import {
 import { holdsAWorker } from "@/lib/jobStatus";
 import {
   delay,
+  fetchDiagnosticsSummaryBestEffort,
   type FlowError,
   flowErrorFrom,
   followRetryDelayMs,
@@ -42,6 +44,7 @@ interface OnboardingState {
   pendingRetryJobId: string | null;
   lastSequence: number;
   flowError: FlowError | null;
+  lastDiagnosticSummary: DiagnosticsSummary | null;
   accountSwitchError: FlowError | null;
   riskConfirmationOpen: boolean;
   accountSwitchBusy: boolean;
@@ -69,6 +72,7 @@ export const useOnboardingStore = defineStore("onboarding", {
     pendingRetryJobId: null,
     lastSequence: 0,
     flowError: null,
+    lastDiagnosticSummary: null,
     accountSwitchError: null,
     riskConfirmationOpen: false,
     accountSwitchBusy: false,
@@ -114,6 +118,12 @@ export const useOnboardingStore = defineStore("onboarding", {
   actions: {
     clearError(): void {
       this.flowError = null;
+      this.lastDiagnosticSummary = null;
+    },
+    async loadDiagnosticsSummary(api: ArchiveApi): Promise<DiagnosticsSummary | null> {
+      const summary = await fetchDiagnosticsSummaryBestEffort(api);
+      if (summary !== null) this.lastDiagnosticSummary = summary;
+      return summary;
     },
     clearPendingRetry(): void {
       this.pendingRetryJobId = null;
@@ -323,6 +333,10 @@ export const useOnboardingStore = defineStore("onboarding", {
         this.flowError = flowErrorFrom(error);
         this.riskConfirmationOpen = false;
         this.step = "key";
+        const summary = await fetchDiagnosticsSummaryBestEffort(api);
+        if (summary !== null && this.selectedSourceId === selectedAccountId) {
+          this.lastDiagnosticSummary = summary;
+        }
         return;
       } finally {
         this.busy = false;
@@ -540,45 +554,22 @@ export const useOnboardingStore = defineStore("onboarding", {
       }
     },
     async pauseJob(api: ArchiveApi): Promise<boolean> {
-      if (this.currentJob === null || this.selectedSourceId === null || this.busy) {
-        return false;
-      }
-      this.busy = true;
-      this.clearError();
-      try {
-        this.currentJob = await api.pauseJob(this.currentJob.id, this.selectedSourceId);
-        return true;
-      } catch (error: unknown) {
-        this.flowError = flowErrorFrom(error);
-        return false;
-      } finally {
-        this.busy = false;
-      }
+      return this.controlJob((id, acc) => api.pauseJob(id, acc));
     },
     async resumeJob(api: ArchiveApi): Promise<boolean> {
-      if (this.currentJob === null || this.selectedSourceId === null || this.busy) {
-        return false;
-      }
-      this.busy = true;
-      this.clearError();
-      try {
-        this.currentJob = await api.resumeJob(this.currentJob.id, this.selectedSourceId);
-        return true;
-      } catch (error: unknown) {
-        this.flowError = flowErrorFrom(error);
-        return false;
-      } finally {
-        this.busy = false;
-      }
+      return this.controlJob((id, acc) => api.resumeJob(id, acc));
     },
     async cancelJob(api: ArchiveApi): Promise<boolean> {
-      if (this.currentJob === null || this.selectedSourceId === null || this.busy) {
-        return false;
-      }
+      return this.controlJob((id, acc) => api.cancelJob(id, acc));
+    },
+    async controlJob(
+      action: (jobId: string, accountId: string) => Promise<Job>,
+    ): Promise<boolean> {
+      if (this.currentJob === null || this.selectedSourceId === null || this.busy) return false;
       this.busy = true;
       this.clearError();
       try {
-        this.currentJob = await api.cancelJob(this.currentJob.id, this.selectedSourceId);
+        this.currentJob = await action(this.currentJob.id, this.selectedSourceId);
         return true;
       } catch (error: unknown) {
         this.flowError = flowErrorFrom(error);

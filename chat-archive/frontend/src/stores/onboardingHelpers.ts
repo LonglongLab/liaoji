@@ -1,6 +1,8 @@
 import {
   type AccountSummary,
+  type ArchiveApi,
   ArchiveApiError,
+  type DiagnosticsSummary,
   type Job,
 } from "@/api/archiveApi";
 import type { AccountIdentity } from "@/lib/defaultAccount";
@@ -100,4 +102,15 @@ export const flowErrorFrom = (error: unknown): FlowError => {
     retryable: true,
     recommendedAction: "retry",
   };
+};
+
+export const fetchDiagnosticsSummaryBestEffort = async (
+  api: ArchiveApi,
+): Promise<DiagnosticsSummary | null> => {
+  if (typeof api.getDiagnosticsSummary !== "function") return null;
+  try {
+    return await api.getDiagnosticsSummary();
+  } catch {
+    return null;
+  }
 };

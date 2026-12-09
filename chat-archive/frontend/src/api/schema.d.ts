@@ -976,6 +976,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDiagnosticsSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/accounts": {
         parameters: {
             query?: never;
@@ -4912,6 +4928,52 @@ export interface components {
         FeedbackWidgetConfig: {
             [key: string]: unknown;
         };
+        DiagnosticScalar: string | number | boolean | null;
+        DiagnosticBreadcrumb: {
+            stage: string;
+            /** @enum {string} */
+            status: "ok" | "fail" | "skip" | "warn" | "timeout";
+            ms?: number;
+            code?: string;
+            exit_code?: number;
+            detail?: string;
+        };
+        FaultDiagnostic: {
+            /** @constant */
+            schema: "diag.v1";
+            fingerprint: string[];
+            tags: {
+                [key: string]: components["schemas"]["DiagnosticScalar"];
+            };
+            contexts?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["DiagnosticScalar"];
+                };
+            };
+            breadcrumbs?: components["schemas"]["DiagnosticBreadcrumb"][];
+        };
+        DiagnosticCheck: {
+            id: string;
+            /** @enum {string} */
+            status: "ok" | "warn" | "fail" | "skip";
+            code: string;
+        };
+        LastFaultInfo: {
+            domain: string;
+            stage: string;
+            reason_code: string;
+            error_code: string;
+            remediation_title: string;
+            remediation_hint: string;
+            /** Format: date-time */
+            occurred_at: string;
+        };
+        DiagnosticsSummary: {
+            diagnostic: components["schemas"]["FaultDiagnostic"];
+            checks: components["schemas"]["DiagnosticCheck"][];
+            summary_text: string;
+            last_fault: components["schemas"]["LastFaultInfo"] | null;
+        };
         PublicError: {
             code: string;
             message: string;
@@ -6924,6 +6986,27 @@ export interface operations {
                     "application/json": components["schemas"]["FeedbackContactAnswer"] | components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    getDiagnosticsSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 只读本地环境体检与最近一次故障诊断摘要（`diag.v1` 白名单标量协议， PSU-2.313）。不启动、不重启、不关闭微信，响应带 `Cache-Control: no-store`， 永不包含路径、用户名、微信号、聊天内容或密钥材料。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticsSummary"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
         };
     };
     listRemoteArchiveAccounts: {

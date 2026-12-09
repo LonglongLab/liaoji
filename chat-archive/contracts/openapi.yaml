@@ -1266,6 +1266,21 @@ paths:
                 oneOf:
                   - { $ref: "#/components/schemas/FeedbackContactAnswer" }
                   - { $ref: "#/components/schemas/Error" }
+  /api/v1/diagnostics/summary:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getDiagnosticsSummary
+      responses:
+        "200":
+          description: >-
+            只读本地环境体检与最近一次故障诊断摘要（`diag.v1` 白名单标量协议，
+            PSU-2.313）。不启动、不重启、不关闭微信，响应带 `Cache-Control: no-store`，
+            永不包含路径、用户名、微信号、聊天内容或密钥材料。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticsSummary" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/remote/accounts:
     x-chat-archive-deployments: [local, remote]
     get:
@@ -7386,7 +7401,9 @@ components:
         # 谁顺手填上它而让占位被跳过。字段本身留着，是为了不把还没升级、仍然
         # 自己拟标题的调用方 400 掉；给了就原样转发。
         title: { type: string, minLength: 1, maxLength: 240 }
-        description: { type: string, minLength: 1, maxLength: 12000 }
+        # PSU-2.313：携带合法 `context.diagnostic`（`diag.v1`）或附件时允许零正文一键提交；
+        # 三者皆空时由本机校验与平台共同拒收。
+        description: { type: string, minLength: 0, maxLength: 12000 }
         # 空串＝不留联系方式。留了就会随反馈一起离开这台机器，界面须说清这点。
         contact: { type: string, maxLength: 240 }
         submitted_type: { type: string, enum: [bug, improvement, requirement, other, question, unclear] }
@@ -7471,6 +7488,83 @@ components:
       # 缺字段、多字段、坏正则已经各有一套处理。
       type: object
       additionalProperties: true
+    DiagnosticScalar:
+      type: [string, number, boolean, "null"]
+    DiagnosticBreadcrumb:
+      type: object
+      additionalProperties: false
+      required: [stage, status]
+      properties:
+        stage: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+        status: { type: string, enum: [ok, fail, skip, warn, timeout] }
+        ms: { type: integer, minimum: 0 }
+        code: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+        exit_code: { type: integer }
+        detail: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+    FaultDiagnostic:
+      type: object
+      additionalProperties: false
+      required: [schema, fingerprint, tags]
+      properties:
+        schema: { type: string, const: diag.v1 }
+        fingerprint:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+        tags:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/DiagnosticScalar" }
+        contexts:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: { $ref: "#/components/schemas/DiagnosticScalar" }
+        breadcrumbs:
+          type: array
+          maxItems: 24
+          items: { $ref: "#/components/schemas/DiagnosticBreadcrumb" }
+    DiagnosticCheck:
+      type: object
+      additionalProperties: false
+      required: [id, status, code]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+        status: { type: string, enum: [ok, warn, fail, skip] }
+        code: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.:-]+$" }
+    LastFaultInfo:
+      type: object
+      additionalProperties: false
+      required:
+        - domain
+        - stage
+        - reason_code
+        - error_code
+        - remediation_title
+        - remediation_hint
+        - occurred_at
+      properties:
+        domain: { type: string, minLength: 1, maxLength: 64 }
+        stage: { type: string, minLength: 1, maxLength: 64 }
+        reason_code: { type: string, minLength: 1, maxLength: 64 }
+        error_code: { type: string, minLength: 1, maxLength: 64 }
+        remediation_title: { type: string, minLength: 1, maxLength: 160 }
+        remediation_hint: { type: string, minLength: 1, maxLength: 512 }
+        occurred_at: { type: string, format: date-time }
+    DiagnosticsSummary:
+      type: object
+      additionalProperties: false
+      required: [diagnostic, checks, summary_text, last_fault]
+      properties:
+        diagnostic: { $ref: "#/components/schemas/FaultDiagnostic" }
+        checks:
+          type: array
+          items: { $ref: "#/components/schemas/DiagnosticCheck" }
+        summary_text: { type: string, maxLength: 16384 }
+        last_fault:
+          oneOf:
+            - { $ref: "#/components/schemas/LastFaultInfo" }
+            - { type: "null" }
     PublicError:
       # 抽成具名 schema 只是为了能被第二处引用（`FeedbackRejection`），字段与
       # 约束一个都没动——`Error` 的 `additionalProperties: false` 让它无法用

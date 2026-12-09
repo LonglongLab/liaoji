@@ -16,6 +16,7 @@ import {
 } from "@lucide/vue";
 import {
   computed,
+  inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -23,9 +24,9 @@ import {
   toRef,
   watch,
 } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { routerKey, useRoute, useRouter } from "vue-router";
 
-import { useArchiveApi } from "@/api/injection";
+import { archiveApiKey, useArchiveApi } from "@/api/injection";
 import brandMark from "@/assets/brand/liaoji-mark.svg";
 import AppAction from "@/components/ui/AppAction.vue";
 import OpenRemoteWeb from "@/components/OpenRemoteWeb.vue";
@@ -60,8 +61,8 @@ const props = withDefaults(defineProps<{
 });
 
 const route = props.variant === "app" ? useRoute() : null;
-const router = props.variant === "app" ? useRouter() : null;
-const api = props.variant === "app" ? useArchiveApi() : null;
+const router = props.variant === "app" ? useRouter() : inject(routerKey, null);
+const api = props.variant === "app" ? useArchiveApi() : inject(archiveApiKey, null);
 const queryClient = props.variant === "app" ? useQueryClient() : null;
 const shellMeta = computed(() => workspaceShellMeta(props.mode));
 const accountSwitcherOpen = ref(false);
@@ -170,18 +171,49 @@ const showsRemoteWebEntry = computed(() =>
  * 入口在那一端永远不出现（那半个界面跑在别人的手机浏览器里，它既出不去，
  * 也不该替这台机器的用户发反馈）。这是声明过的 profile 差异，不是漏实现。
  */
-const feedbackAvailable = computed(
-  () =>
-    props.variant === "app" &&
-    capabilityState(capabilities.deployment, capabilities.states, "feedback") !==
-      "unsupported",
-);
+const feedbackAvailable = computed(() => {
+  if (api === null) return false;
+  if (props.variant === "onboarding") {
+    return (
+      capabilities.deployment === "local" &&
+      capabilityState(capabilities.deployment, capabilities.states, "feedback") !== "unsupported"
+    );
+  }
+  return (
+    capabilityState(capabilities.deployment, capabilities.states, "feedback") !== "unsupported"
+  );
+});
 /**
  * 反馈 UI 由平台统一下发（`SCN-FWB-118`），本仓只挂这一个入口。
+ * 引导页（`variant === 'onboarding'`）点顶栏反馈时，若本机诊断汇总存在最近故障或失败项，
+ * 自动附带最新脱敏诊断摘要（`diag.v1`）并默认切到「报错」模式；环境正常时仍走普通反馈。
  */
-const openFeedback = (): void => {
-  if (api === null) return;
-  void openPlatformFeedback(api, router);
+let feedbackOpening = false;
+const openFeedback = async (): Promise<void> => {
+  if (api === null || feedbackOpening) return;
+  feedbackOpening = true;
+  try {
+    if (props.variant === "onboarding" && typeof api.getDiagnosticsSummary === "function") {
+      try {
+        const summary = await api.getDiagnosticsSummary();
+        const hasProblem =
+          summary.last_fault !== null ||
+          summary.checks.some((check) => check.status === "fail");
+        if (hasProblem) {
+          await openPlatformFeedback(api, router, {
+            diagnostic: summary.diagnostic,
+            initialType: "bug",
+          });
+          return;
+        }
+      } catch {
+        // 诊断汇总获取失败不阻断正常反馈入口。
+      }
+    }
+    await openPlatformFeedback(api, router);
+  } finally {
+    feedbackOpening = false;
+  }
 };
 
 const toggleAccountSwitcher = (): void => {
@@ -321,6 +353,27 @@ onBeforeUnmount(() => {
           aria-hidden="true"
           @dblclick="nativeControls?.toggleMaximize()"
         />
+        <div
+          v-if="feedbackAvailable"
+          class="onboarding-topbar-end"
+        >
+          <button
+            data-feedback-action="反馈"
+            class="topbar-feedback onboarding-feedback"
+            type="button"
+            aria-label="遇到问题？反馈"
+            title="反馈问题"
+            @click="openFeedback"
+          >
+            <MessageCircle
+              data-feedback-unmask="system-icon"
+              :size="15"
+              :stroke-width="1.8"
+              aria-hidden="true"
+            />
+            <span>遇到问题？反馈</span>
+          </button>
+        </div>
         <NativeWindowControls
           ref="nativeControls"
           @ready="onNativeWindowsReady"

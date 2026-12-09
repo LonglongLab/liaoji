@@ -50,7 +50,12 @@
 import templateUiCopy from "virtual:feedback-ui-copy";
 import type { Router } from "vue-router";
 
-import type { ArchiveApi, FeedbackAttachment, FeedbackSubmission } from "@/api/archiveApi";
+import type {
+  ArchiveApi,
+  FaultDiagnostic,
+  FeedbackAttachment,
+  FeedbackSubmission,
+} from "@/api/archiveApi";
 import { ArchiveApiError } from "@/api/archiveApi";
 import { CAPABILITY_MANIFEST } from "@/lib/capabilities";
 import type {
@@ -240,6 +245,9 @@ export const describePlatformFeedbackError = (error: unknown): string | null => 
   }
 
   if (error.code === "FEEDBACK_UPSTREAM_REJECTED") {
+    if (error.upstreamErrorCode === "FEEDBACK_DIAGNOSTIC_INVALID") {
+      return "附带的故障诊断摘要格式未通过平台校验。请关闭后重试，或直接用文字描述遇到的问题。";
+    }
     // 模式名照 `feedback.py` 的白名单（`[A-Za-z0-9_.-]`）原样列出：它是用户唯一
     // 能拿去核对的线索，去掉它这句话就退化成「反正被拒了」。
     const patterns =
@@ -371,6 +379,13 @@ export const isPlatformFeedbackOpen = (): boolean => mounted !== null;
  * 抽成可替换的函数只为测试：真产物在 happy-dom 里跑不起来（Shadow DOM + rrweb），
  * 而交互判据本来就不该写在 jsdom/happy-dom 里——那一层会对着坏实现点头。
  */
+export interface OpenPlatformFeedbackOptions {
+  /** 可选的结构化故障诊断摘要（`diag.v1`，PSU-2.313）。 */
+  readonly diagnostic?: FaultDiagnostic | null;
+  /** 可选的预选反馈类型（故障一键上报默认 `"bug"`）。 */
+  readonly initialType?: "bug" | "improvement" | "requirement" | "other" | null;
+}
+
 type MountFn = (options: {
   projectId: string;
   configUrl: string;
@@ -385,6 +400,8 @@ type MountFn = (options: {
   fetchImpl?: typeof globalThis.fetch;
   uiCopy: string[];
   routeTemplate: () => string;
+  diagnostic?: FaultDiagnostic | null;
+  initialType?: "bug" | "improvement" | "requirement" | "other" | null;
 }) => Promise<MountedFeedbackWidget>;
 
 let loadMount: () => Promise<MountFn> = async () =>
@@ -420,6 +437,7 @@ export const openPlatformFeedback = async (
   // 由调用方注入而不是 import `@/router`：那边 import 了全部视图，视图又经 AppShell
   // import 回这里，直接 import 就是一个环。
   router: Router | null = null,
+  options?: OpenPlatformFeedbackOptions,
 ): Promise<void> => {
   if (mounted !== null || opening) return;
   opening = true;
@@ -438,6 +456,8 @@ export const openPlatformFeedback = async (
       //   `wxid_…` 不再被洗掉 → 提交 100% 被平台拒收；补写联系方式恒 401。两件事都
       //   没有任何报错（见 `ArchiveApi.sameOriginFetch`）。
       ...(api.sameOriginFetch === undefined ? {} : { fetchImpl: api.sameOriginFetch }),
+      ...(options?.diagnostic === undefined ? {} : { diagnostic: options.diagnostic }),
+      ...(options?.initialType === undefined ? {} : { initialType: options.initialType }),
       submit: (payload) => submitViaBackendProxy(api, payload),
       provideContext: providePlatformFeedbackContext,
       // 不接这一行，被平台脱敏门禁拒收时界面只会说「可以点重试」——而重试
