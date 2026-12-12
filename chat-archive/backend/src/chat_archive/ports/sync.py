@@ -26,6 +26,9 @@ FORWARD_MEDIA_MIN_VERSION = 14
 FORWARD_MEDIA_ENRICHMENT_MIN_VERSION = 15
 FORWARD_MEDIA_PUBLICATION_MIN_VERSION = 16
 FORWARD_MEDIA_BATCH_VERIFY_MIN_VERSION = 17
+# 微信收藏跨端单向追加同步（记录模型 v19，PSU-2.317 二期，仅 self_hosted_sqlite）。
+FAVORITES_MIN_VERSION = 19
+FAVORITE_SLICE_ROWS = 100
 
 # The two versions that changed the *upload* bytes, named rather than compared
 # against ``LOCAL_RECORD_MODEL_VERSION``. That shortcut held only while this

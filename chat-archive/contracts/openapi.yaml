@@ -3819,6 +3819,326 @@ paths:
       responses:
         "204": { description: 在本机文件管理器中打开导出目录 }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites:
+    get:
+      operationId: listFavorites
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, note, article, file, record, media, voice, text, other]
+        - name: cache_state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, uncached]
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 200 }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: 本机微信收藏分页列表与源状态（PSU-2.317 一期）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteListResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/refresh:
+    post:
+      operationId: refreshFavorites
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 立即从本机微信增量刷新收藏档案（PSU-2.317 一期）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteRefreshResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/summary:
+    get:
+      operationId: getFavoritesPreloadSummary
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 本机微信收藏未缓存附件明细、聊天归档可静默回填估算与受控预热可用性（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSummary" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/backfill:
+    post:
+      operationId: backfillFavoritesFromChat
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 零点击从本机/已配对远程聊天归档静默回填同源收藏附件（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteBackfillResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/session:
+    get:
+      operationId: getFavoritesPreloadSession
+      responses:
+        "200":
+          description: 读取当前微信收藏补齐/挂机预热会话快照（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/start:
+    post:
+      operationId: startFavoritesPreload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FavoritePreloadStartRequest" }
+      responses:
+        "202":
+          description: 启动微信收藏后台目录监听或受控「图片与视频」挂机预热（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/pause:
+    post:
+      operationId: pauseFavoritesPreload
+      responses:
+        "200":
+          description: 暂停正在运行的收藏预热会话（保留断点，PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/resume:
+    post:
+      operationId: resumeFavoritesPreload
+      responses:
+        "200":
+          description: 从断点恢复已暂停的收藏预热会话（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/preload/stop:
+    post:
+      operationId: stopFavoritesPreload
+      responses:
+        "200":
+          description: 停止当前收藏预热或目录监听会话并释放浮窗（PSU-2.318）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/export-markdown:
+    post:
+      operationId: exportFavoritesMarkdown
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FavoriteMarkdownExportRequest" }
+      responses:
+        "200":
+          description: 单条或多选收藏导出（纯文字直出 .md，含附件打包 .zip）
+          content:
+            text/markdown:
+              schema: { type: string }
+            application/zip:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/search/semantic:
+    get:
+      operationId: searchLocalFavoritesSemantic
+      summary: 本地微信收藏轻量语义检索（PSU-2.317 二期）
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: category
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/FavoriteCategory" }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: 微信收藏语义命中列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteSemanticSearchPage" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/remote/favorites:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-remote-profiles: [self_hosted_sqlite]
+    get:
+      operationId: listRemoteFavorites
+      summary: 远程只读微信收藏列表（仅 self_hosted_sqlite v19，PSU-2.317 二期）
+      parameters:
+        - name: source_account_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: category
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/FavoriteCategory" }
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 200 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, maxLength: 512 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: 远程只读收藏列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteListResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/remote/favorites/{favorite_id}:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-remote-profiles: [self_hosted_sqlite]
+    get:
+      operationId: getRemoteFavorite
+      summary: 远程只读微信收藏详情（仅 self_hosted_sqlite v19，PSU-2.317 二期）
+      parameters:
+        - name: favorite_id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+        - name: source_account_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200":
+          description: 远程只读收藏详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteDetail" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/remote/favorites/export-markdown:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-remote-profiles: [self_hosted_sqlite]
+    post:
+      operationId: exportRemoteFavoritesMarkdown
+      summary: 导出远程只读微信收藏为 Markdown（PSU-2.317 二期）
+      parameters:
+        - name: source_account_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FavoriteMarkdownExportRequest" }
+      responses:
+        "200":
+          description: 单条或多选收藏 Markdown 导出
+          content:
+            text/markdown:
+              schema: { type: string }
+            application/zip:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/remote/favorites/search/semantic:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-remote-profiles: [self_hosted_sqlite]
+    get:
+      operationId: searchRemoteFavoritesSemantic
+      summary: 远程只读微信收藏语义检索（仅 self_hosted_sqlite v19，PSU-2.317 二期）
+      parameters:
+        - name: source_account_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: category
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/FavoriteCategory" }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: 远程微信收藏语义命中列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteSemanticSearchPage" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/{favorite_id}:
+    get:
+      operationId: getFavorite
+      parameters:
+        - { name: favorite_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 单条微信收藏完整详情（含净化笔记 HTML、结构化卡片、附件列表、正文快照与来源回跳）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteDetail" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/{favorite_id}/attachments/{attachment_id}:
+    get:
+      operationId: getFavoriteAttachment
+      parameters:
+        - { name: favorite_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { name: attachment_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { $ref: "#/components/parameters/AccountId" }
+        - name: variant
+          in: query
+          required: false
+          schema: { type: string, enum: [original, thumbnail] }
+      responses:
+        "200":
+          description: 本机已缓存收藏附件二进制流
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/favorites/{favorite_id}/article-snapshot:
+    post:
+      operationId: fetchFavoriteArticleSnapshot
+      parameters:
+        - { name: favorite_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 对单条 mp.weixin.qq.com 公众号收藏按需拉取并净化正文快照
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteArticleSnapshot" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
 components:
   parameters:
     AccountId:
@@ -5260,10 +5580,10 @@ components:
       type: string
       enum:
         [wechat-decryption, source-scan, windows-keystore, onboarding,
-         local-overview, local-conversations, local-search, local-stats,
+         local-overview, local-conversations, local-favorites, local-search, local-stats,
          local-export, local-settings, media-cache, safe-unload, remote-stats, remote-export,
          incremental-sync, sync-health, archive-status, object-storage-config,
-         attachment-view, remote-conversations, remote-search, feedback,
+         attachment-view, remote-conversations, remote-favorites, remote-search, feedback,
          password-login, totp, browser-session, device-revocation,
          presigned-url, object-storage-credentials, remote-backup,
          share, local-shares, remote-shares, wechat-cleanup, backup-management, pairing-code,
@@ -5296,6 +5616,10 @@ components:
           maxItems: 500
           uniqueItems: true
           items: { type: string }
+        allow_favorites:
+          type: boolean
+          default: false
+          description: 独立微信收藏检索授权开关（默认关闭，与聊天会话授权完全解耦，PSU-2.317 二期）。
     AgentAccessGrant:
       type: object
       required: [id, account_id, version, scope]
@@ -7874,3 +8198,324 @@ components:
         remote_semantic_enabled: { type: [boolean, "null"] }
         remote_semantic_state: { type: [string, "null"] }
         remote_vector_space_id: { type: [string, "null"] }
+    FavoriteCategory:
+      type: string
+      enum: [note, article, file, record, media, voice, text, other]
+    FavoriteSourceState:
+      type: string
+      enum: [ready, uninitialized, locked, error]
+    FavoriteSourceJump:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, message_id, display_name]
+      properties:
+        conversation_id: { type: string }
+        message_id: { type: [string, "null"] }
+        display_name: { type: string }
+    FavoriteAttachment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - ordinal
+        - kind
+        - data_id
+        - file_name
+        - mime_type
+        - size
+        - duration_ms
+        - cache_status
+        - has_thumbnail
+        - content_url
+        - thumbnail_url
+      properties:
+        id: { type: string }
+        ordinal: { type: integer, minimum: 0 }
+        kind: { type: string, enum: [image, voice, video, file, emoji, html, other] }
+        data_id: { type: [string, "null"] }
+        file_name: { type: [string, "null"] }
+        mime_type: { type: [string, "null"] }
+        size: { type: [integer, "null"], minimum: 0 }
+        duration_ms: { type: [integer, "null"], minimum: 0 }
+        cache_status: { type: string, enum: [ready, uncached, failed] }
+        has_thumbnail: { type: boolean }
+        content_url: { type: [string, "null"] }
+        thumbnail_url: { type: [string, "null"] }
+        blob_id: { type: [string, "null"] }
+        thumb_blob_id: { type: [string, "null"] }
+    FavoriteArticleSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - favorite_id
+        - source_url
+        - status
+        - article_title
+        - author
+        - content_html_sanitized
+        - content_text
+        - failure_reason
+        - fetched_at
+      properties:
+        favorite_id: { type: string }
+        source_url: { type: string }
+        status: { type: string, enum: [ready, blocked_verification, failed] }
+        article_title: { type: [string, "null"] }
+        author: { type: [string, "null"] }
+        content_html_sanitized: { type: [string, "null"] }
+        content_text: { type: [string, "null"] }
+        failure_reason: { type: [string, "null"] }
+        fetched_at: { type: integer, minimum: 0 }
+    FavoriteSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fav_type
+        - type_label
+        - category
+        - title
+        - summary
+        - source_display_name
+        - source_url
+        - favorited_at
+        - attachment_count
+        - uncached_attachment_count
+        - has_article_snapshot
+        - can_fetch_article
+        - has_source_jump
+        - source_deleted
+      properties:
+        id: { type: string }
+        fav_type: { type: integer }
+        type_label: { type: string }
+        category: { $ref: "#/components/schemas/FavoriteCategory" }
+        title: { type: string }
+        summary: { type: string }
+        source_display_name: { type: [string, "null"] }
+        source_url: { type: [string, "null"] }
+        favorited_at: { type: integer, minimum: 0 }
+        attachment_count: { type: integer, minimum: 0 }
+        uncached_attachment_count: { type: integer, minimum: 0 }
+        has_article_snapshot: { type: boolean }
+        can_fetch_article: { type: boolean }
+        has_source_jump: { type: boolean }
+        source_deleted: { type: boolean }
+    FavoriteDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fav_type
+        - type_label
+        - category
+        - title
+        - summary
+        - content_text
+        - note_html_sanitized
+        - payload
+        - source_display_name
+        - source_url
+        - favorited_at
+        - can_fetch_article
+        - source_deleted
+        - source_jump
+        - attachments
+        - article_snapshot
+      properties:
+        id: { type: string }
+        fav_type: { type: integer }
+        type_label: { type: string }
+        category: { $ref: "#/components/schemas/FavoriteCategory" }
+        title: { type: string }
+        summary: { type: string }
+        content_text: { type: string }
+        note_html_sanitized: { type: [string, "null"] }
+        payload:
+          type: [object, "null"]
+          additionalProperties: true
+        source_display_name: { type: [string, "null"] }
+        source_url: { type: [string, "null"] }
+        favorited_at: { type: integer, minimum: 0 }
+        can_fetch_article: { type: boolean }
+        source_deleted: { type: boolean }
+        source_jump:
+          oneOf:
+            - { $ref: "#/components/schemas/FavoriteSourceJump" }
+            - { type: "null" }
+        attachments:
+          type: array
+          items: { $ref: "#/components/schemas/FavoriteAttachment" }
+        article_snapshot:
+          oneOf:
+            - { $ref: "#/components/schemas/FavoriteArticleSnapshot" }
+            - { type: "null" }
+    FavoriteListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - source_state
+        - total_count
+        - last_synced_at
+        - last_error_code
+        - category_counts
+        - items
+        - next_cursor
+        - has_more
+      properties:
+        source_state: { $ref: "#/components/schemas/FavoriteSourceState" }
+        total_count: { type: integer, minimum: 0 }
+        last_synced_at: { type: [integer, "null"], minimum: 0 }
+        last_error_code: { type: [string, "null"] }
+        category_counts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/FavoriteSummary" }
+        next_cursor: { type: [string, "null"] }
+        has_more: { type: boolean }
+        uncached_item_count: { type: integer, minimum: 0 }
+        uncached_attachment_count: { type: integer, minimum: 0 }
+    FavoritePreloadSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - uncached_item_count
+        - uncached_attachment_count
+        - uncached_media_item_count
+        - uncached_media_attachment_count
+        - uncached_record_attachment_count
+        - uncached_file_attachment_count
+        - uncached_bytes
+        - backfill_candidate_count
+        - wechat_running
+        - automation_available
+        - automation_reason
+      properties:
+        uncached_item_count: { type: integer, minimum: 0 }
+        uncached_attachment_count: { type: integer, minimum: 0 }
+        uncached_media_item_count: { type: integer, minimum: 0 }
+        uncached_media_attachment_count: { type: integer, minimum: 0 }
+        uncached_record_attachment_count: { type: integer, minimum: 0 }
+        uncached_file_attachment_count: { type: integer, minimum: 0 }
+        uncached_bytes: { type: integer, minimum: 0 }
+        backfill_candidate_count: { type: integer, minimum: 0 }
+        wechat_running: { type: boolean }
+        automation_available: { type: boolean }
+        automation_reason: { type: [string, "null"] }
+    FavoriteBackfillResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - recovered_count
+        - recovered_local_count
+        - recovered_wechat_count
+        - recovered_remote_count
+        - remaining_uncached_count
+      properties:
+        recovered_count: { type: integer, minimum: 0 }
+        recovered_local_count: { type: integer, minimum: 0 }
+        recovered_wechat_count: { type: integer, minimum: 0 }
+        recovered_remote_count: { type: integer, minimum: 0 }
+        remaining_uncached_count: { type: integer, minimum: 0 }
+    FavoritePreloadStartRequest:
+      type: object
+      additionalProperties: false
+      required: [account_id, mode]
+      properties:
+        account_id: { type: string, minLength: 1, maxLength: 128 }
+        mode:
+          type: string
+          enum: [watch_only, auto_media]
+        max_items: { type: integer, minimum: 1, maximum: 500, default: 200 }
+    FavoritePreloadSession:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - mode
+        - account_id
+        - session_id
+        - step
+        - strategy
+        - reason
+        - backfill_recovered_count
+        - recovered_count
+        - processed_steps
+        - initial_uncached_count
+        - remaining_uncached_count
+        - remaining_media_count
+        - started_at
+        - updated_at
+        - finished_at
+      properties:
+        state:
+          type: string
+          enum: [idle, running, paused, completed, stopped]
+        mode:
+          type: [string, "null"]
+          enum: [watch_only, auto_media, null]
+        account_id: { type: [string, "null"] }
+        session_id: { type: [string, "null"] }
+        step: { type: [string, "null"] }
+        strategy: { type: [string, "null"] }
+        reason: { type: [string, "null"] }
+        backfill_recovered_count: { type: integer, minimum: 0 }
+        recovered_count: { type: integer, minimum: 0 }
+        processed_steps: { type: integer, minimum: 0 }
+        initial_uncached_count: { type: integer, minimum: 0 }
+        remaining_uncached_count: { type: integer, minimum: 0 }
+        remaining_media_count: { type: integer, minimum: 0 }
+        started_at: { type: [integer, "null"], minimum: 0 }
+        updated_at: { type: [integer, "null"], minimum: 0 }
+        finished_at: { type: [integer, "null"], minimum: 0 }
+    FavoriteRefreshResponse:
+      type: object
+      additionalProperties: false
+      required: [source_state, synced_count, total_count, last_synced_at, last_error_code]
+      properties:
+        source_state: { $ref: "#/components/schemas/FavoriteSourceState" }
+        synced_count: { type: integer, minimum: 0 }
+        total_count: { type: integer, minimum: 0 }
+        last_synced_at: { type: [integer, "null"], minimum: 0 }
+        last_error_code: { type: [string, "null"] }
+    FavoriteMarkdownExportRequest:
+      type: object
+      additionalProperties: false
+      required: [favorite_ids]
+      properties:
+        favorite_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string, minLength: 1, maxLength: 128 }
+        include_media: { type: boolean, default: true }
+    FavoriteSemanticHit:
+      type: object
+      additionalProperties: false
+      required:
+        [favorite_id, fav_type, type_label, category, title, snippet,
+         source_display_name, favorited_at, score, relevance_tier]
+      properties:
+        favorite_id: { type: string }
+        fav_type: { type: integer }
+        type_label: { type: string }
+        category: { $ref: "#/components/schemas/FavoriteCategory" }
+        title: { type: string }
+        snippet: { type: string }
+        source_display_name: { type: [string, "null"] }
+        favorited_at: { type: integer }
+        score: { type: number }
+        relevance_tier: { type: string, enum: [high, medium, low] }
+    FavoriteSemanticSearchPage:
+      type: object
+      additionalProperties: false
+      required: [items, semantic_status]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/FavoriteSemanticHit" }
+        semantic_status:
+          type: string
+          enum: [ready, building, disabled, unavailable, space_mismatch, degraded, busy]

@@ -1562,3 +1562,174 @@ class AnchoredMetadataStore(Protocol):
         record_key: str,
         source_account_id: str | None = None,
     ) -> StoredRecord | None: ...
+
+
+@dataclass(frozen=True)
+class FavoriteAttachmentSyncInput:
+    attachment_id: str
+    ordinal: int
+    kind: str
+    data_id: str | None
+    file_name: str | None
+    mime_type: str | None
+    size: int | None
+    duration_ms: int | None
+    blob_id: str | None
+    thumb_blob_id: str | None
+    cache_status: str
+
+
+@dataclass(frozen=True)
+class FavoriteArticleSyncInput:
+    source_url: str
+    status: str
+    article_title: str | None
+    author: str | None
+    content_html_sanitized: str | None
+    content_text: str | None
+    failure_reason: str | None
+    fetched_at: int
+
+
+@dataclass(frozen=True)
+class FavoriteSyncInput:
+    favorite_id: str
+    fav_type: int
+    category: str
+    type_label: str
+    title: str
+    summary: str
+    content_text: str = field(repr=False)
+    note_html_sanitized: str | None = field(default=None, repr=False)
+    payload_json: str | None = field(default=None, repr=False)
+    source_conversation_uid: str | None = None
+    source_sender_uid: str | None = None
+    source_display_name: str | None = None
+    source_message_key: str | None = None
+    source_url: str | None = None
+    favorited_at: int = 0
+    updated_at: int = 0
+    source_deleted_at: int | None = None
+    content_hash: str = ""
+    attachments: tuple[FavoriteAttachmentSyncInput, ...] = ()
+    article_snapshot: FavoriteArticleSyncInput | None = None
+
+
+@dataclass(frozen=True)
+class StoredFavoriteAttachment:
+    attachment_id: str
+    ordinal: int
+    kind: str
+    data_id: str | None
+    file_name: str | None
+    mime_type: str | None
+    size: int | None
+    duration_ms: int | None
+    blob_id: str | None
+    thumb_blob_id: str | None
+    cache_status: str
+
+
+@dataclass(frozen=True)
+class StoredFavoriteArticle:
+    source_url: str
+    status: str
+    article_title: str | None
+    author: str | None
+    content_html_sanitized: str | None = field(repr=False)
+    content_text: str | None = field(repr=False)
+    failure_reason: str | None = None
+    fetched_at: int = 0
+
+
+@dataclass(frozen=True)
+class StoredFavoriteSummary:
+    id: str
+    source_account_id: str
+    fav_type: int
+    type_label: str
+    category: str
+    title: str
+    summary: str
+    source_display_name: str | None
+    source_url: str | None
+    favorited_at: int
+    attachment_count: int
+    uncached_attachment_count: int
+    has_article_snapshot: bool
+    has_source_jump: bool
+    source_deleted: bool
+
+
+@dataclass(frozen=True)
+class StoredFavoriteDetail:
+    id: str
+    source_account_id: str
+    fav_type: int
+    type_label: str
+    category: str
+    title: str
+    summary: str
+    content_text: str = field(repr=False)
+    note_html_sanitized: str | None = field(default=None, repr=False)
+    payload_json: str | None = field(default=None, repr=False)
+    source_display_name: str | None = None
+    source_url: str | None = None
+    favorited_at: int = 0
+    updated_at: int = 0
+    source_deleted: bool = False
+    source_conversation_uid: str | None = None
+    source_message_key: str | None = None
+    attachments: tuple[StoredFavoriteAttachment, ...] = ()
+    article_snapshot: StoredFavoriteArticle | None = None
+
+
+@dataclass(frozen=True)
+class StoredFavoritePage:
+    total_count: int
+    category_counts: Mapping[str, int]
+    items: tuple[StoredFavoriteSummary, ...]
+    next_cursor: str | None
+    has_more: bool
+
+
+@runtime_checkable
+class FavoritesMetadataStore(Protocol):
+    """自托管 SQLite 微信收藏单向追加存储协议（记录模型 v19，PSU-2.317 二期）。
+
+    PostgreSQL 保持冻结 v1 不实现此协议。
+    """
+
+    def publish_favorites(
+        self,
+        archive_id: str,
+        source_account_id: str,
+        items: Sequence[FavoriteSyncInput],
+    ) -> int: ...
+
+    def list_favorites(
+        self,
+        archive_id: str,
+        *,
+        source_account_id: str | None = None,
+        category: str | None = None,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> StoredFavoritePage: ...
+
+    def get_favorite(
+        self,
+        archive_id: str,
+        favorite_id: str,
+        *,
+        source_account_id: str | None = None,
+    ) -> StoredFavoriteDetail | None: ...
+
+    def list_favorites_for_semantic(
+        self,
+        archive_id: str,
+        *,
+        source_account_id: str | None = None,
+        limit: int = 500,
+    ) -> tuple[StoredFavoriteDetail, ...]: ...

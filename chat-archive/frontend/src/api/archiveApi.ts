@@ -33,9 +33,15 @@ export type PublicError = components["schemas"]["Error"]["error"];
 export type ConversationSummary = components["schemas"]["ConversationSummary"];
 export type ConversationDetail = components["schemas"]["ConversationDetail"];
 export type ConversationPage = components["schemas"]["ConversationPage"];
-export type AgentAccessStatus = components["schemas"]["AgentAccessStatus"];
-export type AgentAccessGrant = components["schemas"]["AgentAccessGrant"];
-export type AgentChatScope = components["schemas"]["AgentChatScope"];
+export type AgentChatScope = Omit<components["schemas"]["AgentChatScope"], "allow_favorites"> & {
+  allow_favorites?: boolean;
+};
+export type AgentAccessGrant = Omit<components["schemas"]["AgentAccessGrant"], "scope"> & {
+  scope: AgentChatScope | null;
+};
+export type AgentAccessStatus = Omit<components["schemas"]["AgentAccessStatus"], "grants"> & {
+  grants: AgentAccessGrant[];
+};
 export type CreateAgentSelectionHandoffRequest = components["schemas"]["CreateAgentSelectionHandoffRequest"];
 export type AgentSelectionHandoff = components["schemas"]["AgentSelectionHandoff"];
 export type ConversationMember = components["schemas"]["ConversationMember"];
@@ -120,6 +126,48 @@ export type FaultDiagnostic = components["schemas"]["FaultDiagnostic"];
 export type DiagnosticCheck = components["schemas"]["DiagnosticCheck"];
 export type LastFaultInfo = components["schemas"]["LastFaultInfo"];
 export type DiagnosticsSummary = components["schemas"]["DiagnosticsSummary"];
+export type FavoriteCategory = components["schemas"]["FavoriteCategory"];
+export type FavoriteSourceState = components["schemas"]["FavoriteSourceState"];
+export type FavoriteSourceJump = components["schemas"]["FavoriteSourceJump"];
+export type FavoriteAttachment = components["schemas"]["FavoriteAttachment"];
+export type FavoriteArticleSnapshot = components["schemas"]["FavoriteArticleSnapshot"];
+export type FavoriteSummary = components["schemas"]["FavoriteSummary"];
+export type FavoriteDetail = components["schemas"]["FavoriteDetail"];
+export type FavoriteListResponse = components["schemas"]["FavoriteListResponse"];
+export type FavoriteRefreshResponse = components["schemas"]["FavoriteRefreshResponse"];
+export type FavoriteMarkdownExportRequest = components["schemas"]["FavoriteMarkdownExportRequest"];
+export type FavoriteSemanticHit = components["schemas"]["FavoriteSemanticHit"];
+export type FavoriteSemanticSearchPage = components["schemas"]["FavoriteSemanticSearchPage"];
+export type FavoritePreloadSummary = components["schemas"]["FavoritePreloadSummary"];
+export type FavoriteBackfillResponse = components["schemas"]["FavoriteBackfillResponse"];
+export type FavoritePreloadSession = components["schemas"]["FavoritePreloadSession"];
+export type FavoritePreloadStartRequest = components["schemas"]["FavoritePreloadStartRequest"];
+export type FavoriteCacheState = "all" | "uncached";
+
+export interface FavoriteListOptions {
+  category?: FavoriteCategory | null;
+  cacheState?: FavoriteCacheState | null;
+  q?: string;
+  cursor?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export interface RemoteFavoriteListOptions extends FavoriteListOptions {
+  sourceAccountId?: string | null;
+}
+
+export interface FavoriteSemanticSearchOptions {
+  category?: FavoriteCategory | null;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export interface FavoriteMarkdownExportResult {
+  blob: Blob;
+  filename: string;
+  mediaType: string;
+}
 
 export interface ConversationListOptions {
   q?: string;
@@ -722,6 +770,83 @@ export interface ArchiveApi {
    * 读取只读本地环境体检与最近一次故障诊断摘要（`diag.v1`，PSU-2.313）。仅本地端实现。
    */
   getDiagnosticsSummary?(): Promise<DiagnosticsSummary>;
+  /** 列出当前账号的本地微信收藏（PSU-2.317）。仅本地端实现。 */
+  listFavorites?(
+    accountId: string,
+    options?: FavoriteListOptions,
+  ): Promise<FavoriteListResponse>;
+  /** 立即增量刷新当前账号的本地微信收藏（PSU-2.317）。仅本地端实现。 */
+  refreshFavorites?(accountId: string): Promise<FavoriteRefreshResponse>;
+  /** 查询当前账号未缓存收藏统计、聊天归档可回填数与自动预热可用性（PSU-2.318）。仅本地端实现。 */
+  getFavoritesPreloadSummary?(
+    accountId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<FavoritePreloadSummary>;
+  /** 零点击从聊天归档静默回填同源收藏附件（PSU-2.318）。仅本地端实现。 */
+  backfillFavoritesFromChat?(accountId: string): Promise<FavoriteBackfillResponse>;
+  /** 读取当前收藏预热 / 监听会话状态（PSU-2.318）。仅本地端实现。 */
+  getFavoritesPreloadSession?(options?: { signal?: AbortSignal }): Promise<FavoritePreloadSession>;
+  /** 启动后台目录监听或受控「图片与视频」挂机预热（PSU-2.318）。仅本地端实现。 */
+  startFavoritesPreload?(input: {
+    accountId: string;
+    mode: "watch_only" | "auto_media";
+    maxItems?: number;
+  }): Promise<FavoritePreloadSession>;
+  /** 暂停正在运行的收藏预热会话（PSU-2.318）。仅本地端实现。 */
+  pauseFavoritesPreload?(): Promise<FavoritePreloadSession>;
+  /** 从断点继续已暂停的收藏预热会话（PSU-2.318）。仅本地端实现。 */
+  resumeFavoritesPreload?(): Promise<FavoritePreloadSession>;
+  /** 停止当前收藏预热或监听会话（PSU-2.318）。仅本地端实现。 */
+  stopFavoritesPreload?(): Promise<FavoritePreloadSession>;
+  /** 读取单条微信收藏详情与附件/快照状态（PSU-2.317）。仅本地端实现。 */
+  getFavorite?(
+    favoriteId: string,
+    accountId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<FavoriteDetail>;
+  /** 读取单条收藏附件（或缩略图）字节流（PSU-2.317）。仅本地端实现。 */
+  getFavoriteAttachment?(
+    favoriteId: string,
+    attachmentId: string,
+    accountId: string,
+    options?: MediaRequestOptions & { variant?: "original" | "thumbnail" },
+  ): Promise<Blob>;
+  /** 用户主动触发单篇公众号文章正文留存（PSU-2.317）。仅本地端实现。 */
+  fetchFavoriteArticleSnapshot?(
+    favoriteId: string,
+    accountId: string,
+  ): Promise<FavoriteArticleSnapshot>;
+  /** 导出单条或多条微信收藏为 Markdown / ZIP（PSU-2.317）。仅本地端实现。 */
+  exportFavoritesMarkdown?(
+    accountId: string,
+    input: { favoriteIds: string[]; includeMedia?: boolean },
+  ): Promise<FavoriteMarkdownExportResult>;
+  /** 本地收藏语义检索（PSU-2.317 二期，默认关闭零开销）。 */
+  searchLocalFavoritesSemantic?(
+    accountId: string,
+    q: string,
+    options?: FavoriteSemanticSearchOptions,
+  ): Promise<FavoriteSemanticSearchPage>;
+  /** 列出远端已同步的微信收藏（自托管 SQLite v19，PSU-2.317 二期）。 */
+  listRemoteFavorites?(
+    options?: RemoteFavoriteListOptions,
+  ): Promise<FavoriteListResponse>;
+  /** 读取远端单条微信收藏详情（自托管 SQLite v19，PSU-2.317 二期）。 */
+  getRemoteFavorite?(
+    favoriteId: string,
+    options?: { sourceAccountId?: string | null; signal?: AbortSignal },
+  ): Promise<FavoriteDetail>;
+  /** 导出远端单条或多条微信收藏为 Markdown / ZIP（PSU-2.317 二期）。 */
+  exportRemoteFavoritesMarkdown?(input: {
+    favoriteIds: string[];
+    includeMedia?: boolean;
+    sourceAccountId?: string | null;
+  }): Promise<FavoriteMarkdownExportResult>;
+  /** 远端收藏语义检索（自托管 SQLite v19，PSU-2.317 二期）。 */
+  searchRemoteFavoritesSemantic?(
+    q: string,
+    options?: FavoriteSemanticSearchOptions & { sourceAccountId?: string | null },
+  ): Promise<FavoriteSemanticSearchPage>;
   /**
    * 给**不经过本封装**的同源请求用的那个 `fetch`：反馈 widget 自己发的配置取数
    * （`configUrl`）与回执页补写联系方式（`contactUrl`）。
@@ -1109,13 +1234,23 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     },
     async createAgentGrant(accountId, scope, operationId) {
       return unwrap(await client.POST("/api/v1/agent-access/grants", {
-        headers: requestHeaders(), body: { account_id: accountId, scope, operation_id: operationId },
+        headers: requestHeaders(),
+        body: {
+          account_id: accountId,
+          scope: { ...scope, allow_favorites: scope.allow_favorites ?? false },
+          operation_id: operationId,
+        },
       }));
     },
     async updateAgentGrant(id, version, operationId, scope) {
       return unwrap(await client.PUT("/api/v1/agent-access/grants/{grant_id}", {
-        params: { path: { grant_id: id } }, headers: requestHeaders(),
-        body: { version, operation_id: operationId, scope },
+        params: { path: { grant_id: id } },
+        headers: requestHeaders(),
+        body: {
+          version,
+          operation_id: operationId,
+          scope: scope === null ? null : { ...scope, allow_favorites: scope.allow_favorites ?? false },
+        },
       }));
     },
     async issueAgentCredential(id, resetOperationId) {
@@ -2544,6 +2679,316 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       return unwrap(
         await client.GET("/api/v1/diagnostics/summary", {
           headers: requestHeaders(),
+        }),
+      );
+    },
+    async listFavorites(accountId, favoriteOptions = {}) {
+      const query: {
+        account_id: string;
+        category?: FavoriteCategory;
+        cache_state?: FavoriteCacheState;
+        q?: string;
+        cursor?: string;
+        limit?: number;
+      } = { account_id: accountId };
+      if (favoriteOptions.category !== undefined && favoriteOptions.category !== null) {
+        query.category = favoriteOptions.category;
+      }
+      if (favoriteOptions.cacheState !== undefined && favoriteOptions.cacheState !== null) {
+        query.cache_state = favoriteOptions.cacheState;
+      }
+      if (favoriteOptions.q !== undefined && favoriteOptions.q.trim() !== "") {
+        query.q = favoriteOptions.q.trim();
+      }
+      if (favoriteOptions.cursor !== undefined && favoriteOptions.cursor !== "") {
+        query.cursor = favoriteOptions.cursor;
+      }
+      if (favoriteOptions.limit !== undefined) {
+        query.limit = favoriteOptions.limit;
+      }
+      return unwrap(
+        await client.GET("/api/v1/favorites", {
+          params: { query },
+          headers: requestHeaders(),
+          ...(favoriteOptions.signal === undefined ? {} : { signal: favoriteOptions.signal }),
+        }),
+      );
+    },
+    async refreshFavorites(accountId) {
+      return unwrap(
+        await client.POST("/api/v1/favorites/refresh", {
+          params: { query: { account_id: accountId } },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getFavoritesPreloadSummary(accountId, summaryOptions = {}) {
+      return unwrap(
+        await client.GET("/api/v1/favorites/preload/summary", {
+          params: { query: { account_id: accountId } },
+          headers: requestHeaders(),
+          ...(summaryOptions.signal === undefined ? {} : { signal: summaryOptions.signal }),
+        }),
+      );
+    },
+    async backfillFavoritesFromChat(accountId) {
+      return unwrap(
+        await client.POST("/api/v1/favorites/preload/backfill", {
+          params: { query: { account_id: accountId } },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getFavoritesPreloadSession(sessionOptions = {}) {
+      return unwrap(
+        await client.GET("/api/v1/favorites/preload/session", {
+          headers: requestHeaders(),
+          ...(sessionOptions.signal === undefined ? {} : { signal: sessionOptions.signal }),
+        }),
+      );
+    },
+    async startFavoritesPreload(input) {
+      return unwrap(
+        await client.POST("/api/v1/favorites/preload/start", {
+          body: {
+            account_id: input.accountId,
+            mode: input.mode,
+            max_items: input.maxItems ?? 200,
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async pauseFavoritesPreload() {
+      return unwrap(
+        await client.POST("/api/v1/favorites/preload/pause", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async resumeFavoritesPreload() {
+      return unwrap(
+        await client.POST("/api/v1/favorites/preload/resume", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async stopFavoritesPreload() {
+      return unwrap(
+        await client.POST("/api/v1/favorites/preload/stop", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getFavorite(favoriteId, accountId, detailOptions = {}) {
+      return unwrap(
+        await client.GET("/api/v1/favorites/{favorite_id}", {
+          params: {
+            path: { favorite_id: favoriteId },
+            query: { account_id: accountId },
+          },
+          headers: requestHeaders(),
+          ...(detailOptions.signal === undefined ? {} : { signal: detailOptions.signal }),
+        }),
+      );
+    },
+    async getFavoriteAttachment(favoriteId, attachmentId, accountId, mediaOptions = {}) {
+      const query = new URLSearchParams({ account_id: accountId });
+      if (mediaOptions.variant !== undefined) {
+        query.set("variant", mediaOptions.variant);
+      }
+      const response = await fetchImpl(
+        new Request(
+          `${options.baseUrl ?? ""}/api/v1/favorites/${encodeURIComponent(favoriteId)}/attachments/${encodeURIComponent(attachmentId)}?${query}`,
+          {
+            headers: requestHeaders(),
+            ...(mediaOptions.signal === undefined ? {} : { signal: mediaOptions.signal }),
+          },
+        ),
+      );
+      if (!response.ok) {
+        await throwResponseError(response);
+      }
+      return response.blob();
+    },
+    async fetchFavoriteArticleSnapshot(favoriteId, accountId) {
+      return unwrap(
+        await client.POST("/api/v1/favorites/{favorite_id}/article-snapshot", {
+          params: {
+            path: { favorite_id: favoriteId },
+            query: { account_id: accountId },
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async exportFavoritesMarkdown(accountId, input) {
+      const headers = new Headers(requestHeaders());
+      headers.set("Content-Type", "application/json");
+      const query = new URLSearchParams({ account_id: accountId });
+      const response = await fetchImpl(
+        new Request(`${options.baseUrl ?? ""}/api/v1/favorites/export-markdown?${query}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            favorite_ids: input.favoriteIds,
+            include_media: input.includeMedia ?? true,
+          }),
+        }),
+      );
+      if (!response.ok) {
+        await throwResponseError(response);
+      }
+      const mediaType = response.headers.get("Content-Type") ?? "application/octet-stream";
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const utf8Match = /filename\*=UTF-8''([^;\r\n]+)/i.exec(disposition);
+      const quotedMatch = /filename="([^"]+)"/i.exec(disposition);
+      let filename = mediaType.includes("zip") ? "wechat-favorites.zip" : "wechat-favorite.md";
+      if (utf8Match?.[1] !== undefined) {
+        try {
+          filename = decodeURIComponent(utf8Match[1]);
+        } catch {
+          filename = utf8Match[1];
+        }
+      } else if (quotedMatch?.[1] !== undefined) {
+        filename = quotedMatch[1];
+      }
+      return {
+        blob: await response.blob(),
+        filename,
+        mediaType,
+      };
+    },
+    async searchLocalFavoritesSemantic(accountId, q, semOptions = {}) {
+      const query: {
+        account_id: string;
+        q: string;
+        category?: FavoriteCategory;
+        limit?: number;
+      } = { account_id: accountId, q };
+      if (semOptions.category !== undefined && semOptions.category !== null) {
+        query.category = semOptions.category;
+      }
+      if (semOptions.limit !== undefined) {
+        query.limit = semOptions.limit;
+      }
+      return unwrap(
+        await client.GET("/api/v1/favorites/search/semantic", {
+          params: { query },
+          headers: requestHeaders(),
+          ...(semOptions.signal === undefined ? {} : { signal: semOptions.signal }),
+        }),
+      );
+    },
+    async listRemoteFavorites(favoriteOptions = {}) {
+      const query: {
+        source_account_id?: string;
+        category?: FavoriteCategory;
+        q?: string;
+        cursor?: string;
+        limit?: number;
+      } = {};
+      if (favoriteOptions.sourceAccountId !== undefined && favoriteOptions.sourceAccountId !== null && favoriteOptions.sourceAccountId !== "") {
+        query.source_account_id = favoriteOptions.sourceAccountId;
+      }
+      if (favoriteOptions.category !== undefined && favoriteOptions.category !== null) {
+        query.category = favoriteOptions.category;
+      }
+      if (favoriteOptions.q !== undefined && favoriteOptions.q.trim() !== "") {
+        query.q = favoriteOptions.q.trim();
+      }
+      if (favoriteOptions.cursor !== undefined && favoriteOptions.cursor !== "") {
+        query.cursor = favoriteOptions.cursor;
+      }
+      if (favoriteOptions.limit !== undefined) {
+        query.limit = favoriteOptions.limit;
+      }
+      return unwrap(
+        await client.GET("/api/v1/remote/favorites", {
+          params: { query },
+          headers: requestHeaders(),
+          ...(favoriteOptions.signal === undefined ? {} : { signal: favoriteOptions.signal }),
+        }),
+      );
+    },
+    async getRemoteFavorite(favoriteId, detailOptions = {}) {
+      const query: { source_account_id?: string } = {};
+      if (detailOptions.sourceAccountId !== undefined && detailOptions.sourceAccountId !== null && detailOptions.sourceAccountId !== "") {
+        query.source_account_id = detailOptions.sourceAccountId;
+      }
+      return unwrap(
+        await client.GET("/api/v1/remote/favorites/{favorite_id}", {
+          params: {
+            path: { favorite_id: favoriteId },
+            query,
+          },
+          headers: requestHeaders(),
+          ...(detailOptions.signal === undefined ? {} : { signal: detailOptions.signal }),
+        }),
+      );
+    },
+    async exportRemoteFavoritesMarkdown(input) {
+      const headers = new Headers(requestHeaders());
+      headers.set("Content-Type", "application/json");
+      const query = new URLSearchParams();
+      if (input.sourceAccountId !== undefined && input.sourceAccountId !== null && input.sourceAccountId !== "") {
+        query.set("source_account_id", input.sourceAccountId);
+      }
+      const suffix = query.toString() === "" ? "" : `?${query.toString()}`;
+      const response = await fetchImpl(
+        new Request(`${options.baseUrl ?? ""}/api/v1/remote/favorites/export-markdown${suffix}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            favorite_ids: input.favoriteIds,
+            include_media: input.includeMedia ?? true,
+          }),
+        }),
+      );
+      if (!response.ok) {
+        await throwResponseError(response);
+      }
+      const mediaType = response.headers.get("Content-Type") ?? "application/octet-stream";
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const utf8Match = /filename\*=UTF-8''([^;\r\n]+)/i.exec(disposition);
+      const quotedMatch = /filename="([^"]+)"/i.exec(disposition);
+      let filename = mediaType.includes("zip") ? "wechat-favorites.zip" : "wechat-favorite.md";
+      if (utf8Match?.[1] !== undefined) {
+        try {
+          filename = decodeURIComponent(utf8Match[1]);
+        } catch {
+          filename = utf8Match[1];
+        }
+      } else if (quotedMatch?.[1] !== undefined) {
+        filename = quotedMatch[1];
+      }
+      return {
+        blob: await response.blob(),
+        filename,
+        mediaType,
+      };
+    },
+    async searchRemoteFavoritesSemantic(q, semOptions = {}) {
+      const query: {
+        q: string;
+        source_account_id?: string;
+        category?: FavoriteCategory;
+        limit?: number;
+      } = { q };
+      if (semOptions.sourceAccountId !== undefined && semOptions.sourceAccountId !== null && semOptions.sourceAccountId !== "") {
+        query.source_account_id = semOptions.sourceAccountId;
+      }
+      if (semOptions.category !== undefined && semOptions.category !== null) {
+        query.category = semOptions.category;
+      }
+      if (semOptions.limit !== undefined) {
+        query.limit = semOptions.limit;
+      }
+      return unwrap(
+        await client.GET("/api/v1/remote/favorites/search/semantic", {
+          params: { query },
+          headers: requestHeaders(),
+          ...(semOptions.signal === undefined ? {} : { signal: semOptions.signal }),
         }),
       );
     },

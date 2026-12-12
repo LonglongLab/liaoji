@@ -2,8 +2,10 @@
 import { useQueryClient } from "@tanstack/vue-query";
 import {
   BarChart2,
+  Bookmark,
   Check,
   ChevronDown,
+  Ellipsis,
   LayoutGrid,
   Link2,
   MessageCircle,
@@ -36,6 +38,7 @@ import SyncProgressBanner from "@/components/SyncProgressBanner.vue";
 import UpdateEntryPrompt from "@/components/UpdateEntryPrompt.vue";
 import NativeWindowControls from "@/components/NativeWindowControls.vue";
 import { useAccountSwitcher } from "@/composables/useAccountSwitcher";
+import { useModalFocus } from "@/composables/useModalFocus";
 import {
   canOpenRemoteWeb,
   capabilityState,
@@ -43,8 +46,10 @@ import {
   visibleNavItems,
   workspaceShellMeta,
 } from "@/lib/capabilities";
+import { openDiagnosticFeedback } from "@/lib/diagnosticFeedback";
 import { openPlatformFeedback } from "@/lib/platformFeedback";
 import {
+  createNativeTitlebarDragController,
   EMPTY_NATIVE_WINDOW_SNAPSHOT,
   type NativeWindowSnapshot,
   readNativeWindowSnapshot,
@@ -95,6 +100,15 @@ const onNativeWindowsReady = (ready: boolean): void => {
   }
 };
 const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(null);
+const titlebarDrag = createNativeTitlebarDragController({
+  isReady: () => titlebarDragReady.value,
+  startDrag: () => {
+    nativeControls.value?.startDrag();
+  },
+  toggleMaximize: () => {
+    nativeControls.value?.toggleMaximize();
+  },
+});
 const accountSwitcherTrigger = ref<HTMLElement | null>(null);
 const accountSwitcherWrap = ref<HTMLElement | null>(null);
 
@@ -149,11 +163,43 @@ const navItems = computed(() =>
 const NAV_ICONS = {
   overview: LayoutGrid,
   conversations: MessageSquare,
+  favorites: Bookmark,
   search: Search,
   export: Upload,
   shares: Link2,
   stats: BarChart2,
 } as const;
+/** H5 底部导航严格控制在 ≤ 5 项（方案 A，PSU-2.317）：超出 5 项时第 5 格收口为「更多」上滑抽屉。 */
+const MOBILE_NAV_MAX = 5;
+const hasMobileOverflow = computed(() => navItems.value.length > MOBILE_NAV_MAX);
+const mobileOverflowItems = computed(() =>
+  hasMobileOverflow.value ? navItems.value.slice(MOBILE_NAV_MAX - 1) : [],
+);
+const mobileOverflowIds = computed(
+  () => new Set(mobileOverflowItems.value.map((item) => item.id)),
+);
+const mobileOverflowActive = computed(() =>
+  mobileOverflowItems.value.some((item) => currentPath.value === item.to),
+);
+const mobileMoreOpen = ref(false);
+const mobileMoreTrigger = ref<HTMLElement | null>(null);
+const closeMobileMore = (restoreFocus = false): void => {
+  if (!mobileMoreOpen.value) return;
+  mobileMoreOpen.value = false;
+  if (restoreFocus) {
+    void nextTick(() => mobileMoreTrigger.value?.focus());
+  }
+};
+const {
+  container: mobileMoreSheet,
+  initial: mobileMoreInitial,
+  onKeydown: onMobileMoreKeydown,
+} = useModalFocus(mobileMoreOpen, () => closeMobileMore(true));
+void mobileMoreSheet;
+void mobileMoreInitial;
+watch(hasMobileOverflow, (overflow) => {
+  if (!overflow) mobileMoreOpen.value = false;
+});
 // 顶栏两个位置也从清单派生：远程端的设置屏是另一条路由，写死 `/settings`
 // 就会把它漏掉，而漏掉的入口在界面上看不出来。
 const healthEntry = computed(() =>
@@ -185,7 +231,7 @@ const feedbackAvailable = computed(() => {
 });
 /**
  * 反馈 UI 由平台统一下发（`SCN-FWB-118`），本仓只挂这一个入口。
- * 引导页（`variant === 'onboarding'`）点顶栏反馈时，若本机诊断汇总存在最近故障或失败项，
+ * 本机桌面端任意页面点顶栏反馈时，若本机诊断汇总存在最近故障或失败项，
  * 自动附带最新脱敏诊断摘要（`diag.v1`）并默认切到「报错」模式；环境正常时仍走普通反馈。
  */
 let feedbackOpening = false;
@@ -193,24 +239,13 @@ const openFeedback = async (): Promise<void> => {
   if (api === null || feedbackOpening) return;
   feedbackOpening = true;
   try {
-    if (props.variant === "onboarding" && typeof api.getDiagnosticsSummary === "function") {
-      try {
-        const summary = await api.getDiagnosticsSummary();
-        const hasProblem =
-          summary.last_fault !== null ||
-          summary.checks.some((check) => check.status === "fail");
-        if (hasProblem) {
-          await openPlatformFeedback(api, router, {
-            diagnostic: summary.diagnostic,
-            initialType: "bug",
-          });
-          return;
-        }
-      } catch {
-        // 诊断汇总获取失败不阻断正常反馈入口。
-      }
+    if (capabilities.deployment === "local") {
+      await openDiagnosticFeedback(api, router, { forceBug: false });
+      return;
     }
     await openPlatformFeedback(api, router);
+  } catch {
+    // 反馈浮层加载或挂载失败时兜底，避免未捕获 Promise 拒绝。
   } finally {
     feedbackOpening = false;
   }
@@ -284,7 +319,10 @@ const onDocumentKeyDown = (event: KeyboardEvent): void => {
 if (route !== null) {
   watch(
     () => route.fullPath,
-    () => closeAccountSwitcher(false),
+    () => {
+      closeAccountSwitcher(false);
+      closeMobileMore(false);
+    },
   );
 }
 
@@ -294,6 +332,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  titlebarDrag.dispose();
   globalThis.document.removeEventListener("pointerdown", onDocumentPointerDown);
   globalThis.document.removeEventListener("keydown", onDocumentKeyDown);
 });
@@ -321,6 +360,10 @@ onBeforeUnmount(() => {
           'is-macos-fullscreen': macosFullscreen,
           'has-topbar-extra': Boolean($slots['topbar-extra']),
         }"
+        :data-window-drag-region="titlebarDragReady ? 'true' : undefined"
+        @mousedown="titlebarDrag.onMouseDown"
+        @dblclick="titlebarDrag.onDoubleClick"
+        @dragstart="titlebarDrag.onDragStart"
       >
         <div
           class="brand-row"
@@ -349,9 +392,8 @@ onBeforeUnmount(() => {
         </div>
         <div
           v-if="titlebarDragReady"
-          class="native-title-drag pywebview-drag-region"
+          class="native-title-drag"
           aria-hidden="true"
-          @dblclick="nativeControls?.toggleMaximize()"
         />
         <div
           v-if="feedbackAvailable"
@@ -397,6 +439,10 @@ onBeforeUnmount(() => {
           'has-macos-chrome': macosChromeReady,
           'is-macos-fullscreen': macosFullscreen,
         }"
+        :data-window-drag-region="titlebarDragReady ? 'true' : undefined"
+        @mousedown="titlebarDrag.onMouseDown"
+        @dblclick="titlebarDrag.onDoubleClick"
+        @dragstart="titlebarDrag.onDragStart"
       >
         <div
           class="brand"
@@ -602,9 +648,8 @@ onBeforeUnmount(() => {
         >{{ shellMeta.pillLabel }}</span>
         <div
           v-if="titlebarDragReady"
-          class="native-title-drag pywebview-drag-region"
+          class="native-title-drag"
           aria-hidden="true"
-          @dblclick="nativeControls?.toggleMaximize()"
         />
         <div class="topbar-end">
           <div
@@ -697,6 +742,7 @@ onBeforeUnmount(() => {
           >
             <RouterLink
               class="workspace-nav-link"
+              :class="{ 'is-mobile-overflow': mobileOverflowIds.has(item.id) }"
               data-feedback-action="侧栏导航"
               :to="item.to"
               :aria-current="currentPath === item.to ? 'page' : undefined"
@@ -718,6 +764,26 @@ onBeforeUnmount(() => {
               >未配置</small>
             </RouterLink>
           </template>
+          <button
+            v-if="hasMobileOverflow"
+            ref="mobileMoreTrigger"
+            type="button"
+            class="workspace-nav-more"
+            :class="{ 'is-active': mobileOverflowActive || mobileMoreOpen }"
+            data-feedback-action="更多导航"
+            aria-haspopup="dialog"
+            :aria-expanded="mobileMoreOpen ? 'true' : 'false'"
+            :aria-controls="mobileMoreOpen ? 'mobile-nav-more-sheet' : undefined"
+            @click="mobileMoreOpen = !mobileMoreOpen"
+          >
+            <Ellipsis
+              data-feedback-unmask="system-icon"
+              :size="20"
+              :stroke-width="1.8"
+              aria-hidden="true"
+            />
+            更多
+          </button>
         </nav>
         <main
           id="main-content"
@@ -732,6 +798,67 @@ onBeforeUnmount(() => {
           />
         </main>
       </div>
+      <Teleport to="body">
+        <div
+          v-if="mobileMoreOpen && hasMobileOverflow"
+          class="nav-more-backdrop"
+          @pointerdown.self="closeMobileMore(true)"
+        >
+          <section
+            id="mobile-nav-more-sheet"
+            ref="mobileMoreSheet"
+            class="nav-more-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="更多功能"
+            tabindex="-1"
+            @keydown="onMobileMoreKeydown"
+          >
+            <header class="nav-more-head">
+              <strong>更多功能</strong>
+              <button
+                ref="mobileMoreInitial"
+                class="nav-more-close"
+                type="button"
+                aria-label="关闭更多功能"
+                @click="closeMobileMore(true)"
+              >
+                <X
+                  data-feedback-unmask="system-icon"
+                  :size="18"
+                  :stroke-width="1.8"
+                  aria-hidden="true"
+                />
+              </button>
+            </header>
+            <div class="nav-more-list">
+              <RouterLink
+                v-for="item in mobileOverflowItems"
+                :key="item.id"
+                class="workspace-nav-link nav-more-item"
+                data-feedback-action="侧栏导航"
+                :to="item.to"
+                :aria-current="currentPath === item.to ? 'page' : undefined"
+                :data-capability-state="item.state"
+                @click="closeMobileMore(false)"
+              >
+                <component
+                  :is="NAV_ICONS[item.icon]"
+                  data-feedback-unmask="system-icon"
+                  :size="18"
+                  :stroke-width="1.8"
+                  aria-hidden="true"
+                />
+                <span>{{ item.label }}</span>
+                <small
+                  v-if="item.state === 'not_configured'"
+                  class="nav-unconfigured"
+                >未配置</small>
+              </RouterLink>
+            </div>
+          </section>
+        </div>
+      </Teleport>
     </template>
   </div>
 </template>

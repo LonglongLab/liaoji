@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import MiddleFilename from "@/components/MiddleFilename.vue";
-import { Info } from "@lucide/vue";
+import { ChevronLeft, ChevronRight, Download, Info, X } from "@lucide/vue";
 import { computed, nextTick, onBeforeUnmount, ref, toRef, watch } from "vue";
 
 import type { AttachmentSummary } from "@/api/archiveApi";
@@ -398,11 +398,16 @@ onBeforeUnmount(release);
           />
         </button>
         <AppAction
-          class="text-action"
+          class="text-action file-preview-download"
           type="button"
           @click="emit('download', attachment.id)"
         >
-          下载
+          <Download
+            :size="15"
+            :stroke-width="2"
+            aria-hidden="true"
+          />
+          <span>下载</span>
         </AppAction>
         <button
           ref="initial"
@@ -411,7 +416,11 @@ onBeforeUnmount(release);
           aria-label="关闭文件预览"
           @click="close"
         >
-          ×
+          <X
+            :size="18"
+            :stroke-width="2"
+            aria-hidden="true"
+          />
         </button>
       </header>
 
@@ -433,6 +442,7 @@ onBeforeUnmount(release);
         <button
           v-if="mode === 'markdown'"
           class="file-preview-chip"
+          :class="{ 'is-active': !markdownSource }"
           type="button"
           @click="markdownSource = !markdownSource"
         >
@@ -441,6 +451,7 @@ onBeforeUnmount(release);
         <button
           v-if="sourceLines !== null"
           class="file-preview-chip"
+          :class="{ 'is-active': wrapLines }"
           type="button"
           @click="wrapLines = !wrapLines"
         >
@@ -577,25 +588,33 @@ onBeforeUnmount(release);
           </p>
           <div class="file-preview-slide-nav">
             <AppAction
-              class="text-action"
+              class="text-action file-preview-page-btn"
               type="button"
               aria-label="上一页"
               :disabled="pdfPage <= 1"
               @click="stepPdfPage(-1)"
             >
-              ‹
+              <ChevronLeft
+                :size="16"
+                :stroke-width="2"
+                aria-hidden="true"
+              />
             </AppAction>
             <span>
               {{ pdfPage }} / {{ pdfPageCount }}<template v-if="pdfRendering"> · 正在渲染</template>
             </span>
             <AppAction
-              class="text-action"
+              class="text-action file-preview-page-btn"
               type="button"
               aria-label="下一页"
               :disabled="pdfPage >= pdfPageCount"
               @click="stepPdfPage(1)"
             >
-              ›
+              <ChevronRight
+                :size="16"
+                :stroke-width="2"
+                aria-hidden="true"
+              />
             </AppAction>
           </div>
         </div>
@@ -729,23 +748,31 @@ onBeforeUnmount(release);
             </div>
             <div class="file-preview-slide-nav">
               <AppAction
-                class="text-action"
+                class="text-action file-preview-page-btn"
                 type="button"
                 aria-label="上一张"
                 :disabled="slideIndex === 0"
                 @click="stepSlide(-1)"
               >
-                ‹
+                <ChevronLeft
+                  :size="16"
+                  :stroke-width="2"
+                  aria-hidden="true"
+                />
               </AppAction>
               <span>{{ slideIndex + 1 }} / {{ slides.length }}</span>
               <AppAction
-                class="text-action"
+                class="text-action file-preview-page-btn"
                 type="button"
                 aria-label="下一张"
                 :disabled="slideIndex >= slides.length - 1"
                 @click="stepSlide(1)"
               >
-                ›
+                <ChevronRight
+                  :size="16"
+                  :stroke-width="2"
+                  aria-hidden="true"
+                />
               </AppAction>
             </div>
           </div>

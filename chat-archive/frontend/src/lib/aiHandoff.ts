@@ -140,7 +140,11 @@ export const planGrantForConversation = (
     return {
       kind: "update",
       grant: editable,
-      scope: { mode: "selected", conversation_ids: ids },
+      scope: {
+        mode: "selected",
+        conversation_ids: ids,
+        ...(editable.scope.allow_favorites === true ? { allow_favorites: true } : {}),
+      },
     };
   }
   const atLimit = active.some(

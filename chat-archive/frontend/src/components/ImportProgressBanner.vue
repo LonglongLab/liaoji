@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
+import DiagnosticReportLink from "@/components/ui/DiagnosticReportLink.vue";
 import { ChevronDown } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
@@ -360,7 +361,7 @@ onBeforeUnmount(() => {
         <strong data-feedback-unmask="error-code">{{ autoPrefix(failedJob) }}导入未完成（{{ failedJob.error_code ?? "未知错误" }}）</strong>
       </div>
       <p class="task-popover-note">
-        已归档内容保留，可重新设置归档继续。
+        已归档内容保留，可重新设置归档继续。 <DiagnosticReportLink @opened="closeDetails" />
       </p>
       <div class="task-popover-actions">
         <AppAction

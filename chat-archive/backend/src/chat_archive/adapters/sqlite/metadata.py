@@ -48,6 +48,14 @@ from chat_archive.adapters.portable import (
     validate_portable_import_checks,
 )
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.adapters.sqlite.favorites_metadata import (
+    favorites_schema_intact,
+    get_favorite_query,
+    install_favorites_tables,
+    list_favorites_for_semantic_query,
+    list_favorites_query,
+    publish_favorites_tx,
+)
 from chat_archive.adapters.sqlite.guards import (
     DEFAULT_STATEMENT_ABORT_SECONDS,
     BoundedWriterLock,
@@ -78,6 +86,7 @@ from chat_archive.ports.metadata import (
     ConversationPage,
     ConversationPosition,
     ConversationSummary,
+    FavoriteSyncInput,
     ManifestReconciliation,
     MergeBacklog,
     MessagePage,
@@ -93,6 +102,8 @@ from chat_archive.ports.metadata import (
     RecordTranscript,
     RosterInput,
     SequencedRecord,
+    StoredFavoriteDetail,
+    StoredFavoritePage,
     StoredIdentity,
     StoredRecord,
     SyncBatch,
@@ -773,6 +784,7 @@ class SQLiteMetadataStore:
             and "last_message_type" in _cols("archive_conversation_state")
             and bool(_cols("forward_media_publications"))
             and "semantic_change_sequence" in _cols("archive_transcripts")
+            and favorites_schema_intact(connection)
         )
 
     def _initialize(self) -> int:
@@ -783,7 +795,10 @@ class SQLiteMetadataStore:
             connect=lambda: self._connect(wal=True),
             baseline_fn=self._apply_baseline_schema,
             schema_intact=self._schema_intact,
-            migrations=((2, self._install_transcript_change_sequence),),
+            migrations=(
+                (2, self._install_transcript_change_sequence),
+                (3, install_favorites_tables),
+            ),
         )
 
     def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
@@ -1121,6 +1136,7 @@ class SQLiteMetadataStore:
             connection.execute("DROP TABLE IF EXISTS archive_conversation_state")
         self._migrate_conversation_state(connection)
         self._install_transcript_change_sequence(connection)
+        install_favorites_tables(connection)
 
     @staticmethod
     def _install_transcript_change_sequence(connection: sqlite3.Connection) -> None:
@@ -5733,3 +5749,92 @@ class SQLiteMetadataStore:
             portable_imports=self._portable_imports,
             finalize_locked=self._finalize_portable_import_locked,
         )
+
+    def publish_favorites(
+        self,
+        archive_id: str,
+        source_account_id: str,
+        items: Sequence[FavoriteSyncInput],
+    ) -> int:
+        if not archive_id or not source_account_id:
+            raise MetadataValidationError("archive_id and source_account_id are required")
+        if not items or len(items) > 200:
+            raise MetadataValidationError("favorites slice must contain 1..200 items")
+        try:
+            with self._writer_lock, closing(self._connect()) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    accepted = publish_favorites_tx(connection, archive_id, source_account_id, items)
+                    connection.commit()
+                    return accepted
+                except Exception:
+                    connection.rollback()
+                    raise
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise MetadataBusyError("metadata store is busy") from None
+            raise MetadataUnavailableError("failed to persist favorites") from None
+        except sqlite3.Error:
+            raise MetadataUnavailableError("failed to persist favorites") from None
+
+    def list_favorites(
+        self,
+        archive_id: str,
+        *,
+        source_account_id: str | None = None,
+        category: str | None = None,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> StoredFavoritePage:
+        try:
+            with closing(self._connect()) as connection:
+                return list_favorites_query(
+                    connection,
+                    archive_id,
+                    source_account_id=source_account_id,
+                    category=category,
+                    q=q,
+                    cursor=cursor,
+                    limit=limit,
+                )
+        except ValueError as exc:
+            raise MetadataValidationError(str(exc)) from None
+        except sqlite3.Error:
+            raise MetadataUnavailableError("failed to list favorites") from None
+
+    def get_favorite(
+        self,
+        archive_id: str,
+        favorite_id: str,
+        *,
+        source_account_id: str | None = None,
+    ) -> StoredFavoriteDetail | None:
+        try:
+            with closing(self._connect()) as connection:
+                return get_favorite_query(
+                    connection,
+                    archive_id,
+                    favorite_id,
+                    source_account_id=source_account_id,
+                )
+        except sqlite3.Error:
+            raise MetadataUnavailableError("failed to read favorite") from None
+
+    def list_favorites_for_semantic(
+        self,
+        archive_id: str,
+        *,
+        source_account_id: str | None = None,
+        limit: int = 500,
+    ) -> tuple[StoredFavoriteDetail, ...]:
+        try:
+            with closing(self._connect()) as connection:
+                return list_favorites_for_semantic_query(
+                    connection,
+                    archive_id,
+                    source_account_id=source_account_id,
+                    limit=limit,
+                )
+        except sqlite3.Error:
+            raise MetadataUnavailableError("failed to scan favorites") from None

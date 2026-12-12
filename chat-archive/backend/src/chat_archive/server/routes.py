@@ -9,6 +9,7 @@ from chat_archive.ports.metadata import (
     AnchoredMetadataStore,
     BrowsableMetadataStore,
     ConversationDetailMetadataStore,
+    FavoritesMetadataStore,
     RichMetadataStore,
     RosterMetadataStore,
     SearchableMetadataStore,
@@ -67,7 +68,9 @@ def schema_version_of(metadata_store: object) -> str:
 # 纯读侧批量加法，上传字节仍维持 v14。
 # v18（PSU-2.292）= 自托管 SQLite 远端语义检索与私有 /embeddings 服务，
 # 纯服务端与读/推理加法，上行同步字节仍维持 v14。
-RECORD_MODEL_VERSION = 18
+# v19（PSU-2.317）= 自托管 SQLite 微信收藏单向追加同步与只读查询，
+# 独立 /favorites 发布流与 /query/favorites 读端点，冻结 PostgreSQL 保持 1。
+RECORD_MODEL_VERSION = 19
 
 
 def record_model_version_of(metadata_store: object) -> int:
@@ -99,7 +102,7 @@ def record_model_version_of(metadata_store: object) -> int:
         and isinstance(metadata_store, SearchableMetadataStore)
     ):
         if getattr(metadata_store, "supports_forward_media_batch_verify", False):
-            return RECORD_MODEL_VERSION
+            return RECORD_MODEL_VERSION if isinstance(metadata_store, FavoritesMetadataStore) else 18
         if getattr(metadata_store, "supports_forward_media_publications", False):
             return 16
         if getattr(metadata_store, "supports_forward_media_enrichment", False):

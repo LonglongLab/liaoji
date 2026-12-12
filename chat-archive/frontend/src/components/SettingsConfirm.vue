@@ -48,13 +48,13 @@ onUnmounted(() => {
 
 <template>
   <div
-    v-focustrap="{ autoFocus: false }"
     class="settings-confirm-scrim"
     :class="{ 'settings-sheet-scrim': sheet }"
     @click.self="dismissible && close()"
   >
     <div
       ref="dialog"
+      v-focustrap="{ autoFocus: false }"
       class="settings-confirm"
       :class="{ 'settings-sheet': sheet }"
       role="dialog"

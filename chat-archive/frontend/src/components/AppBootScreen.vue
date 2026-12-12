@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 
 import brandMark from "@/assets/brand/liaoji-mark.svg";
 import NativeWindowControls from "@/components/NativeWindowControls.vue";
 import {
+  createNativeTitlebarDragController,
   EMPTY_NATIVE_WINDOW_SNAPSHOT,
   getNativeWindowHost,
   type NativeWindowSnapshot,
@@ -25,6 +26,18 @@ const macosFullscreen = computed(
 );
 const titlebarDragReady = computed(() => nativeWindowReady.value || macosChromeReady.value);
 const nativeControls = ref<InstanceType<typeof NativeWindowControls> | null>(null);
+const titlebarDrag = createNativeTitlebarDragController({
+  isReady: () => titlebarDragReady.value,
+  startDrag: () => {
+    nativeControls.value?.startDrag();
+  },
+  toggleMaximize: () => {
+    nativeControls.value?.toggleMaximize();
+  },
+});
+onBeforeUnmount(() => {
+  titlebarDrag.dispose();
+});
 const onNativeChromeChange = (snapshot: NativeWindowSnapshot): void => {
   windowSnapshot.value = snapshot;
 };
@@ -53,6 +66,10 @@ const onNativeWindowsReady = (ready: boolean): void => {
         'has-macos-chrome': macosChromeReady,
         'is-macos-fullscreen': macosFullscreen,
       }"
+      :data-window-drag-region="titlebarDragReady ? 'true' : undefined"
+      @mousedown="titlebarDrag.onMouseDown"
+      @dblclick="titlebarDrag.onDoubleClick"
+      @dragstart="titlebarDrag.onDragStart"
     >
       <div
         class="boot-brand"
@@ -71,9 +88,8 @@ const onNativeWindowsReady = (ready: boolean): void => {
       />
       <div
         v-if="titlebarDragReady"
-        class="boot-drag pywebview-drag-region"
+        class="boot-drag"
         aria-hidden="true"
-        @dblclick="nativeControls?.toggleMaximize()"
       />
       <NativeWindowControls
         v-if="supportsLocalChrome"

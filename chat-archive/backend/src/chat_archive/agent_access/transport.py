@@ -162,7 +162,7 @@ def register_transport(
                     },
                     "annotations": tool.annotations.to_mcp(),
                 }
-                for name, tool in tools.available_tools().items()
+                for name, tool in tools.available_tools(principal[1]).items()
             ]}
         elif method == "tools/call":
             name = parameters.get("name")

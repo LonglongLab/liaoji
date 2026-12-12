@@ -319,6 +319,28 @@ class SemanticService:
     def is_enabled(self) -> bool:
         return self._config_store.summary().configured
 
+    @property
+    def semantic_db_path(self) -> Path:
+        return self._semantic_db_path
+
+    def embed_for_favorites(
+        self,
+        archive_id: str,
+        texts: Sequence[str],
+        purpose: EmbeddingPurpose,
+    ) -> tuple[str, list[list[float]]]:
+        """Embed texts using the active server semantic provider for favorite search."""
+        result = self.embed_texts(
+            archive_id,
+            texts=texts,
+            purpose=purpose,
+            priority="interactive" if purpose == "query" else "backfill",
+            encoding="float32",
+        )
+        space_id = str(result["vector_space_id"])
+        raw_vecs = cast(list[list[float]], result["embeddings"])
+        return space_id, raw_vecs
+
     @contextmanager
     def _serving_generation(self) -> Generator[None]:
         with self._generation:
@@ -865,6 +887,14 @@ class SemanticService:
             ) as conn:
                 conn.execute("DELETE FROM semantic_sync_watermarks")
                 conn.commit()
+            fav_cache = self._semantic_db_path.with_name("semantic-favorites.sqlite")
+            for suffix in ("", "-wal", "-shm"):
+                candidate = Path(f"{fav_cache}{suffix}")
+                try:
+                    if candidate.exists() and not candidate.is_symlink():
+                        candidate.unlink()
+                except OSError:
+                    continue
 
     def rebuild(
         self,

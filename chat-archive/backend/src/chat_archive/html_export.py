@@ -189,7 +189,20 @@ background:rgb(255 255 255 / 0.12);color:#fff;font-size:13px;cursor:pointer;text
   .reader-app.is-single .reader-main{border-inline:0}
 }
 @media(prefers-reduced-motion:reduce){.reader-sidebar,.offline-mf-details > summary::after,.export-doc-row{transition:none}}
-@media print{.reader-app{height:auto;overflow:visible}.reader-sidebar,.reader-topbar,.reader-pager,.search-panel,.search-nav-bar,.lightbox{display:none!important}.reader-scroll{overflow:visible;padding:0}}
+.print-btn{white-space:nowrap;flex:none}
+.lj-print-root{display:none}
+.lj-print-header{padding:0 0 12px;margin:0 0 14px;border-bottom:1px solid #d4cbb8}
+.lj-print-header h1{margin:0 0 4px;font-size:18px;color:#18181b}
+.lj-print-header p{margin:0;font-size:12px;color:#52525b}
+@media print{
+  @page{margin:14mm}
+  .reader-app{height:auto;overflow:visible}
+  .reader-sidebar,.reader-topbar,.reader-pager,.search-panel,.search-nav-bar,.lightbox,.print-btn{display:none!important}
+  .reader-scroll{overflow:visible;padding:0}
+  body.is-printing .reader-app,body.is-printing .lightbox,body.is-printing .unzip-banner{display:none!important}
+  body.is-printing .lj-print-root{display:block!important}
+  .export-doc-row,.offline-mf,.export-doc-file,.export-doc-card,.offline-mf-details{break-inside:avoid;page-break-inside:avoid}
+}
 """
 
 _READER_SCRIPT = r"""
@@ -221,6 +234,8 @@ _READER_SCRIPT = r"""
   const lightboxImg = document.getElementById('lj-lightbox-img');
   const lightboxOpen = document.getElementById('lj-lightbox-open');
   const lightboxClose = document.getElementById('lj-lightbox-close');
+  const printBtn = document.getElementById('print-btn');
+  const printRoot = document.getElementById('lj-print-root');
 
   const convs = META.conversations || [];
   const pageCache = new Map();
@@ -652,6 +667,83 @@ _READER_SCRIPT = r"""
       }
     });
   }
+
+  const cleanupPrint = () => {
+    document.body.classList.remove('is-printing');
+    if (printRoot) printRoot.innerHTML = '';
+    if (printBtn) { printBtn.disabled = false; printBtn.textContent = '打印 / 存 PDF'; }
+  };
+  let printBusy = false;
+  const runPrint = async () => {
+    if (printBusy || !printRoot) return;
+    const conv = convs[currentConv];
+    if (!conv) { window.print(); return; }
+    if (conv.count > 3000 && typeof window.confirm === 'function') {
+      const ok = window.confirm('当前会话共 ' + conv.count + ' 条消息，生成全量打印视图可能需要数秒，是否继续？');
+      if (!ok) return;
+    }
+    printBusy = true;
+    if (printBtn) { printBtn.disabled = true; printBtn.textContent = '正在准备打印…'; }
+    try {
+      const pages = Math.max(1, Number(conv.pages || 1));
+      const parts = [];
+      for (let p = 1; p <= pages; p++) {
+        parts.push(await loadPageHtml(currentConv, p));
+      }
+      const header = document.createElement('header');
+      header.className = 'lj-print-header';
+      const h1 = document.createElement('h1');
+      h1.textContent = conv.name || META.title || '聊天记录';
+      const metaP = document.createElement('p');
+      const range = conv.first_at && conv.last_at
+        ? (formatDate(conv.first_at) === formatDate(conv.last_at)
+            ? formatDate(conv.first_at)
+            : formatDate(conv.first_at) + ' 至 ' + formatDate(conv.last_at))
+        : '';
+      metaP.textContent = (range ? range + ' · ' : '') + conv.count + ' 条消息 · 离线打印视图';
+      header.appendChild(h1);
+      header.appendChild(metaP);
+      const body = document.createElement('div');
+      body.className = 'export-doc-body';
+      body.innerHTML = parts.join('');
+      body.querySelectorAll('details.offline-mf-details').forEach(el => { el.open = true; });
+      const imgs = Array.from(body.querySelectorAll('img'));
+      imgs.forEach(img => { img.loading = 'eager'; });
+      printRoot.replaceChildren(header, body);
+      document.body.classList.add('is-printing');
+      if (imgs.length > 0) {
+        const waitAll = Promise.all(imgs.map(img => (
+          typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve()
+        )));
+        await Promise.race([waitAll, new Promise(r => setTimeout(r, 4000))]);
+      }
+      let fallbackTimer = null;
+      const onAfter = () => {
+        window.removeEventListener('afterprint', onAfter);
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        printBusy = false;
+        cleanupPrint();
+      };
+      window.addEventListener('afterprint', onAfter);
+      window.print();
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        if (printBusy) {
+          window.removeEventListener('afterprint', onAfter);
+          printBusy = false;
+          cleanupPrint();
+        }
+      }, 60000);
+    } catch {
+      printBusy = false;
+      cleanupPrint();
+      showUnzipHint();
+    }
+  };
+  printBtn?.addEventListener('click', () => { void runPrint(); });
 
   updateHeaderAndPager();
 })();
@@ -1455,7 +1547,8 @@ class HtmlBundleWriter:
                     self.report["missing"] += 1
                     return '<div class="missing">微信专用图片暂时无法转换，没能带上。</div>'
             else:
-                mime = "image/png"
+                detected_converted = plain_image_format(converted[:16])
+                mime = detected_converted[1] if detected_converted is not None else "image/png"
 
         suffix = ".wxgf" if mime == "image/x-wxgf" else _EXTENSIONS.get(mime, ".bin")
         directory = self.root / "附件"
@@ -1481,7 +1574,15 @@ class HtmlBundleWriter:
             )
         self.report["included"] += 1
         relative_path = destination.relative_to(self.root).as_posix()
-        representation = "thumbnail" if used_thumbnail else "png_static" if converted is not None else "original"
+        representation = (
+            "thumbnail"
+            if used_thumbnail
+            else "wxgf_animated"
+            if converted is not None and mime in {"image/webp", "image/gif"}
+            else "png_static"
+            if converted is not None
+            else "original"
+        )
         self.spool.execute(
             "INSERT OR REPLACE INTO assets VALUES(?,?,?,?)",
             (key, relative_path, mime, representation),
@@ -1625,7 +1726,10 @@ class HtmlBundleWriter:
                 'placeholder="搜索聊天记录…">'
                 '<button id="search-clear" class="search-clear" type="button" '
                 'aria-label="清除搜索" hidden>×</button>'
-                '</div></header>'
+                '</div>'
+                '<button id="print-btn" class="pill-btn print-btn" type="button" '
+                'aria-label="打印或另存为 PDF">打印 / 存 PDF</button>'
+                '</header>'
                 '<div id="search-nav-bar" class="search-nav-bar" hidden>'
                 '<span id="search-nav-text"></span>'
                 '<div class="search-nav-actions">'
@@ -1669,6 +1773,7 @@ class HtmlBundleWriter:
                 '<a id="lj-lightbox-open" href="#" target="_blank" rel="noreferrer">在新窗口打开</a>'
                 '<button id="lj-lightbox-close" type="button">关闭</button>'
                 '</div></div>'
+                '<div id="lj-print-root" class="lj-print-root" aria-hidden="true"></div>'
                 f'<script>window.__LJ_EXPORT__={_json(meta_payload)};</script>'
                 f'<script>{_READER_SCRIPT}</script>'
                 '</body></html>'

@@ -455,7 +455,11 @@ def register_remote_routes(
                 return grant_document(grant)
             if grant.scope is None:
                 raise ValueError("grant_scope_missing")
-            scope = ChatScope(mode="selected", conversation_ids=(*grant.scope.conversation_ids, *ids))
+            scope = ChatScope(
+                mode="selected",
+                conversation_ids=(*grant.scope.conversation_ids, *ids),
+                allow_favorites=grant.scope.allow_favorites,
+            )
             return update(grant.id, ChangeGrant(
                 version=grant.version, operation_id=f"addition:{ticket[-96:]}", scope=scope,
             ), request, response)

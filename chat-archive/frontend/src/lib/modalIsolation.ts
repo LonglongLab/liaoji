@@ -1,5 +1,22 @@
 const layers: HTMLElement[] = [];
 const isolated = new WeakMap<HTMLElement, { count: number; previous: boolean }>();
+let externalOverlays = 0;
+
+export const hasExternalOverlay = (): boolean => externalOverlays > 0;
+
+/**
+ * 标记一个独立挂在 `document.body` 上的外部浮层（如平台 `feedback-widget`）正处于顶层，
+ * 让底层 Vue 模态框的 `useModalFocus` 暂时让出焦点与 `Escape`/`Tab` 拦截（PSU-2.316）。
+ */
+export const acquireExternalOverlay = (): (() => void) => {
+  externalOverlays += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    externalOverlays = Math.max(0, externalOverlays - 1);
+  };
+};
 
 /** Keep the original inert state, including when one confirmation opens above another. */
 export const isolateModal = (root: HTMLElement): { isTop: () => boolean; release: () => void } => {
@@ -23,7 +40,7 @@ export const isolateModal = (root: HTMLElement): { isTop: () => boolean; release
   layers.push(root);
   let released = false;
   return {
-    isTop: () => layers.at(-1) === root,
+    isTop: () => externalOverlays === 0 && layers.at(-1) === root,
     release: () => {
       if (released) return;
       released = true;

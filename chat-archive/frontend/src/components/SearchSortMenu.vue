@@ -23,6 +23,7 @@ const selected = computed({
       v-else
       v-model="selected"
       class="search-sort-trigger"
+      overlay-class="search-sort-panel"
       :options="options"
       :filter="false"
       aria-label="结果排序"

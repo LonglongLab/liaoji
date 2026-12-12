@@ -22,7 +22,14 @@ import type { CapabilityId, CapabilityState, Deployment } from "@/api/archiveApi
 export type Workspace = "local" | "remote" | "public";
 
 /** 底部导航的图标键，与 `AppShell.vue` 里那组 svg 一一对应。 */
-export type NavIcon = "overview" | "conversations" | "search" | "export" | "shares" | "stats";
+export type NavIcon =
+  | "overview"
+  | "conversations"
+  | "favorites"
+  | "search"
+  | "export"
+  | "shares"
+  | "stats";
 
 interface NavPlacement {
   readonly label: string;
@@ -123,6 +130,18 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
       route: "conversations",
       path: "/conversations",
       nav: { label: "会话", icon: "conversations", order: 2 },
+      topbar: null,
+    },
+  },
+  "local-favorites": {
+    id: "local-favorites",
+    boundary: "本地微信收藏浏览、正文留存与导出（PSU-2.317）",
+    deployments: LOCAL_ONLY,
+    surface: {
+      workspace: "local",
+      route: "favorites",
+      path: "/favorites",
+      nav: { label: "收藏", icon: "favorites", order: 2.5 },
       topbar: null,
     },
   },
@@ -227,6 +246,18 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
       route: "remote-conversations",
       path: "/remote/conversations",
       nav: { label: "会话", icon: "conversations", order: 1 },
+      topbar: null,
+    },
+  },
+  "remote-favorites": {
+    id: "remote-favorites",
+    boundary: "远程微信收藏浏览与导出（self_hosted_sqlite v19，PSU-2.317 二期）",
+    deployments: REMOTE_ONLY,
+    surface: {
+      workspace: "remote",
+      route: "remote-favorites",
+      path: "/remote/favorites",
+      nav: { label: "收藏", icon: "favorites", order: 1.5 },
       topbar: null,
     },
   },

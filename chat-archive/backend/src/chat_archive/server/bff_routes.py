@@ -27,7 +27,7 @@ from chat_archive.domain.errors import ArchiveError, ErrorCode
 from chat_archive.http_body import read_draft_json, stream_request_to_file
 from chat_archive.ports.browser_auth import BrowserSessionContext
 from chat_archive.ports.device_auth import DeviceAuthStore
-from chat_archive.ports.metadata import MetadataStore
+from chat_archive.ports.metadata import FavoritesMetadataStore, MetadataStore
 from chat_archive.remote_services import (
     MAX_REMOTE_FILTER_VALUES,
     RemoteAppServices,
@@ -43,6 +43,10 @@ from chat_archive.server.backup_config import (
 from chat_archive.server.backup_routes import RECENT_RUN_LIMIT
 from chat_archive.server.browser_management import BrowserManagement
 from chat_archive.server.browser_routes import BrowserGate
+from chat_archive.server.favorite_routes import (
+    register_bff_favorite_routes,
+    supports_remote_favorites,
+)
 from chat_archive.server.inprocess_archive import (
     InProcessRemoteArchiveTransport,
     PresignAttachment,
@@ -196,6 +200,10 @@ def register_bff_routes(
         if workspace is not None:
             claimed.extend({"id": item, "state": "available" if has_archive else "not_configured"}
                            for item in ("remote-stats", "remote-export"))
+        if supports_remote_favorites(metadata_store):
+            claimed.append(
+                {"id": "remote-favorites", "state": "available" if has_archive else "not_configured"}
+            )
         if semantic_service is not None:
             claimed.append({"id": "semantic-management", "state": "available"})
             claimed.append(
@@ -238,6 +246,13 @@ def register_bff_routes(
     if workspace is not None:
         from chat_archive.server.workspace_routes import register_workspace_routes
         register_workspace_routes(app, gate, workspace, _archive_id)
+
+    if supports_remote_favorites(metadata_store) and isinstance(
+        metadata_store, FavoritesMetadataStore
+    ):
+        register_bff_favorite_routes(
+            app, gate, _archive_id, metadata_store, semantic_service=semantic_service
+        )
 
     if backup_config_store is not None:
         store = backup_config_store

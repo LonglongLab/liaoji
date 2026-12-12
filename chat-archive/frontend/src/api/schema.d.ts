@@ -2959,6 +2959,299 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/favorites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listFavorites"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refreshFavorites"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFavoritesPreloadSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["backfillFavoritesFromChat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFavoritesPreloadSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startFavoritesPreload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pauseFavoritesPreload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resumeFavoritesPreload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/preload/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["stopFavoritesPreload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/export-markdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["exportFavoritesMarkdown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/search/semantic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 本地微信收藏轻量语义检索（PSU-2.317 二期） */
+        get: operations["searchLocalFavoritesSemantic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/favorites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 远程只读微信收藏列表（仅 self_hosted_sqlite v19，PSU-2.317 二期） */
+        get: operations["listRemoteFavorites"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/favorites/{favorite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 远程只读微信收藏详情（仅 self_hosted_sqlite v19，PSU-2.317 二期） */
+        get: operations["getRemoteFavorite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/favorites/export-markdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 导出远程只读微信收藏为 Markdown（PSU-2.317 二期） */
+        post: operations["exportRemoteFavoritesMarkdown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/favorites/search/semantic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 远程只读微信收藏语义检索（仅 self_hosted_sqlite v19，PSU-2.317 二期） */
+        get: operations["searchRemoteFavoritesSemantic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/{favorite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFavorite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/{favorite_id}/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFavoriteAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/favorites/{favorite_id}/article-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["fetchFavoriteArticleSnapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3781,7 +4074,7 @@ export interface components {
          * @description 能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。 归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里， 本枚举只固定名字，好让两端说的是同一件事。
          * @enum {string}
          */
-        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search" | "server-updates";
+        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-favorites" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-favorites" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search" | "server-updates";
         Capability: {
             id: components["schemas"]["CapabilityId"];
             /**
@@ -3794,6 +4087,11 @@ export interface components {
             /** @enum {string} */
             mode: "selected" | "all";
             conversation_ids: string[];
+            /**
+             * @description 独立微信收藏检索授权开关（默认关闭，与聊天会话授权完全解耦，PSU-2.317 二期）。
+             * @default false
+             */
+            allow_favorites: boolean;
         };
         AgentAccessGrant: {
             id: string;
@@ -5150,6 +5448,174 @@ export interface components {
             remote_semantic_enabled: boolean | null;
             remote_semantic_state: string | null;
             remote_vector_space_id: string | null;
+        };
+        /** @enum {string} */
+        FavoriteCategory: "note" | "article" | "file" | "record" | "media" | "voice" | "text" | "other";
+        /** @enum {string} */
+        FavoriteSourceState: "ready" | "uninitialized" | "locked" | "error";
+        FavoriteSourceJump: {
+            conversation_id: string;
+            message_id: string | null;
+            display_name: string;
+        };
+        FavoriteAttachment: {
+            id: string;
+            ordinal: number;
+            /** @enum {string} */
+            kind: "image" | "voice" | "video" | "file" | "emoji" | "html" | "other";
+            data_id: string | null;
+            file_name: string | null;
+            mime_type: string | null;
+            size: number | null;
+            duration_ms: number | null;
+            /** @enum {string} */
+            cache_status: "ready" | "uncached" | "failed";
+            has_thumbnail: boolean;
+            content_url: string | null;
+            thumbnail_url: string | null;
+            blob_id?: string | null;
+            thumb_blob_id?: string | null;
+        };
+        FavoriteArticleSnapshot: {
+            favorite_id: string;
+            source_url: string;
+            /** @enum {string} */
+            status: "ready" | "blocked_verification" | "failed";
+            article_title: string | null;
+            author: string | null;
+            content_html_sanitized: string | null;
+            content_text: string | null;
+            failure_reason: string | null;
+            fetched_at: number;
+        };
+        FavoriteSummary: {
+            id: string;
+            fav_type: number;
+            type_label: string;
+            category: components["schemas"]["FavoriteCategory"];
+            title: string;
+            summary: string;
+            source_display_name: string | null;
+            source_url: string | null;
+            favorited_at: number;
+            attachment_count: number;
+            uncached_attachment_count: number;
+            has_article_snapshot: boolean;
+            can_fetch_article: boolean;
+            has_source_jump: boolean;
+            source_deleted: boolean;
+        };
+        FavoriteDetail: {
+            id: string;
+            fav_type: number;
+            type_label: string;
+            category: components["schemas"]["FavoriteCategory"];
+            title: string;
+            summary: string;
+            content_text: string;
+            note_html_sanitized: string | null;
+            payload: {
+                [key: string]: unknown;
+            } | null;
+            source_display_name: string | null;
+            source_url: string | null;
+            favorited_at: number;
+            can_fetch_article: boolean;
+            source_deleted: boolean;
+            source_jump: components["schemas"]["FavoriteSourceJump"] | null;
+            attachments: components["schemas"]["FavoriteAttachment"][];
+            article_snapshot: components["schemas"]["FavoriteArticleSnapshot"] | null;
+        };
+        FavoriteListResponse: {
+            source_state: components["schemas"]["FavoriteSourceState"];
+            total_count: number;
+            last_synced_at: number | null;
+            last_error_code: string | null;
+            category_counts: {
+                [key: string]: number;
+            };
+            items: components["schemas"]["FavoriteSummary"][];
+            next_cursor: string | null;
+            has_more: boolean;
+            uncached_item_count?: number;
+            uncached_attachment_count?: number;
+        };
+        FavoritePreloadSummary: {
+            uncached_item_count: number;
+            uncached_attachment_count: number;
+            uncached_media_item_count: number;
+            uncached_media_attachment_count: number;
+            uncached_record_attachment_count: number;
+            uncached_file_attachment_count: number;
+            uncached_bytes: number;
+            backfill_candidate_count: number;
+            wechat_running: boolean;
+            automation_available: boolean;
+            automation_reason: string | null;
+        };
+        FavoriteBackfillResponse: {
+            recovered_count: number;
+            recovered_local_count: number;
+            recovered_wechat_count: number;
+            recovered_remote_count: number;
+            remaining_uncached_count: number;
+        };
+        FavoritePreloadStartRequest: {
+            account_id: string;
+            /** @enum {string} */
+            mode: "watch_only" | "auto_media";
+            /** @default 200 */
+            max_items: number;
+        };
+        FavoritePreloadSession: {
+            /** @enum {string} */
+            state: "idle" | "running" | "paused" | "completed" | "stopped";
+            /** @enum {string|null} */
+            mode: "watch_only" | "auto_media" | null;
+            account_id: string | null;
+            session_id: string | null;
+            step: string | null;
+            strategy: string | null;
+            reason: string | null;
+            backfill_recovered_count: number;
+            recovered_count: number;
+            processed_steps: number;
+            initial_uncached_count: number;
+            remaining_uncached_count: number;
+            remaining_media_count: number;
+            started_at: number | null;
+            updated_at: number | null;
+            finished_at: number | null;
+        };
+        FavoriteRefreshResponse: {
+            source_state: components["schemas"]["FavoriteSourceState"];
+            synced_count: number;
+            total_count: number;
+            last_synced_at: number | null;
+            last_error_code: string | null;
+        };
+        FavoriteMarkdownExportRequest: {
+            favorite_ids: string[];
+            /** @default true */
+            include_media: boolean;
+        };
+        FavoriteSemanticHit: {
+            favorite_id: string;
+            fav_type: number;
+            type_label: string;
+            category: components["schemas"]["FavoriteCategory"];
+            title: string;
+            snippet: string;
+            source_display_name: string | null;
+            favorited_at: number;
+            score: number;
+            /** @enum {string} */
+            relevance_tier: "high" | "medium" | "low";
+        };
+        FavoriteSemanticSearchPage: {
+            items: components["schemas"]["FavoriteSemanticHit"][];
+            /** @enum {string} */
+            semantic_status: "ready" | "building" | "disabled" | "unavailable" | "space_mismatch" | "degraded" | "busy";
         };
     };
     responses: {
@@ -10296,6 +10762,459 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    listFavorites: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+                category?: "all" | "note" | "article" | "file" | "record" | "media" | "voice" | "text" | "other";
+                cache_state?: "all" | "uncached";
+                q?: string;
+                /** @description 不透明游标；非法或过期返回 CURSOR_INVALID */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机微信收藏分页列表与源状态（PSU-2.317 一期） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteListResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    refreshFavorites: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 立即从本机微信增量刷新收藏档案（PSU-2.317 一期） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteRefreshResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getFavoritesPreloadSummary: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机微信收藏未缓存附件明细、聊天归档可静默回填估算与受控预热可用性（PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSummary"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    backfillFavoritesFromChat: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 零点击从本机/已配对远程聊天归档静默回填同源收藏附件（PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteBackfillResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getFavoritesPreloadSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 读取当前微信收藏补齐/挂机预热会话快照（PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSession"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    startFavoritesPreload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FavoritePreloadStartRequest"];
+            };
+        };
+        responses: {
+            /** @description 启动微信收藏后台目录监听或受控「图片与视频」挂机预热（PSU-2.318） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSession"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    pauseFavoritesPreload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 暂停正在运行的收藏预热会话（保留断点，PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSession"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    resumeFavoritesPreload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 从断点恢复已暂停的收藏预热会话（PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSession"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    stopFavoritesPreload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 停止当前收藏预热或目录监听会话并释放浮窗（PSU-2.318） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoritePreloadSession"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    exportFavoritesMarkdown: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FavoriteMarkdownExportRequest"];
+            };
+        };
+        responses: {
+            /** @description 单条或多选收藏导出（纯文字直出 .md，含附件打包 .zip） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                    "application/zip": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    searchLocalFavoritesSemantic: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+                q: string;
+                category?: components["schemas"]["FavoriteCategory"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 微信收藏语义命中列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteSemanticSearchPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    listRemoteFavorites: {
+        parameters: {
+            query?: {
+                source_account_id?: string;
+                category?: components["schemas"]["FavoriteCategory"];
+                q?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 远程只读收藏列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteListResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRemoteFavorite: {
+        parameters: {
+            query?: {
+                source_account_id?: string;
+            };
+            header?: never;
+            path: {
+                favorite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 远程只读收藏详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteDetail"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    exportRemoteFavoritesMarkdown: {
+        parameters: {
+            query?: {
+                source_account_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FavoriteMarkdownExportRequest"];
+            };
+        };
+        responses: {
+            /** @description 单条或多选收藏 Markdown 导出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                    "application/zip": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    searchRemoteFavoritesSemantic: {
+        parameters: {
+            query: {
+                source_account_id?: string;
+                q: string;
+                category?: components["schemas"]["FavoriteCategory"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 远程微信收藏语义命中列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteSemanticSearchPage"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getFavorite: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path: {
+                favorite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单条微信收藏完整详情（含净化笔记 HTML、结构化卡片、附件列表、正文快照与来源回跳） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteDetail"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getFavoriteAttachment: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+                variant?: "original" | "thumbnail";
+            };
+            header?: never;
+            path: {
+                favorite_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机已缓存收藏附件二进制流 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    fetchFavoriteArticleSnapshot: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path: {
+                favorite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 对单条 mp.weixin.qq.com 公众号收藏按需拉取并净化正文快照 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FavoriteArticleSnapshot"];
+                };
             };
             default: components["responses"]["ErrorResponse"];
         };

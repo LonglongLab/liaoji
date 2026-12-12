@@ -257,7 +257,9 @@ def create_server_app(
         return transport_error_response(request.url.path, ErrorCode.QUERY_INVALID)
 
     @app.exception_handler(MetadataValidationError)
-    def _metadata_validation(_request: Request, _error: MetadataValidationError) -> Response:
+    def _metadata_validation(request: Request, _error: MetadataValidationError) -> Response:
+        if speaks_local_error_contract(request.url.path):
+            return archive_error_response(ArchiveError(ErrorCode.QUERY_INVALID))
         return remote_error_response(RemoteServerError("QUERY_INVALID", "请求批次未通过校验。"))
 
     @app.exception_handler(MetadataConflictError)
@@ -272,7 +274,7 @@ def create_server_app(
         )
 
     @app.exception_handler(MetadataBusyError)
-    def _metadata_busy(_request: Request, _error: MetadataBusyError) -> Response:
+    def _metadata_busy(request: Request, _error: MetadataBusyError) -> Response:
         """写锁排不进去 → 503 + Retry-After（PSU-2.98）。
 
         映射写在这里而**不是** `domain/errors.py` 的 `_HTTP_STATUS`：那张表是
@@ -285,6 +287,12 @@ def create_server_app(
         一样——2026-09-07 那一小时里用户看到的是「远程不可用」，而它把「等一
         会儿」说成了「坏了」。
         """
+        if speaks_local_error_contract(request.url.path):
+            response = archive_error_response(
+                ArchiveError(ErrorCode.REMOTE_UNAVAILABLE, retryable=True)
+            )
+            response.headers["Retry-After"] = "5"
+            return response
         return remote_error_response(
             RemoteServerError(
                 "REMOTE_BUSY",
@@ -296,9 +304,13 @@ def create_server_app(
 
     @app.exception_handler(MetadataUnavailableError)
     def _metadata_unavailable(
-        _request: Request,
+        request: Request,
         _error: MetadataUnavailableError,
     ) -> Response:
+        if speaks_local_error_contract(request.url.path):
+            return archive_error_response(
+                ArchiveError(ErrorCode.REMOTE_UNAVAILABLE, retryable=True)
+            )
         return remote_error_response(
             RemoteServerError(
                 "SERVICE_UNAVAILABLE",
@@ -760,6 +772,10 @@ def create_server_app(
 
     register_sync_routes(app, auth_store, metadata_store)
 
+    from chat_archive.server.favorite_routes import register_favorite_sync_and_query_routes
+
+    register_favorite_sync_and_query_routes(app, auth_store, metadata_store)
+
     if active_semantic is not None:
         from chat_archive.server.semantic_routes import register_semantic_routes
 
@@ -880,7 +896,14 @@ def create_server_app(
 
                 register_remote_routes(
                     app, gate, agent_archive,
-                    RemoteReader(metadata_path, metadata_store, blob_state_store, object_store), oauth,
+                    RemoteReader(
+                        metadata_path,
+                        metadata_store,
+                        blob_state_store,
+                        object_store,
+                        semantic_service=active_semantic,
+                    ),
+                    oauth,
                     management=management,
                     trusted_proxies=trusted_proxies,
                 )

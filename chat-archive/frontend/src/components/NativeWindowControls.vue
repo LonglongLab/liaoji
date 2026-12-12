@@ -49,6 +49,10 @@ const toggleMaximize = (): void => {
   if (available.value) send("toggle-maximize");
 };
 
+const startDrag = (): void => {
+  if (available.value) send("start-drag");
+};
+
 const received = (value: unknown): void => {
   if (
     typeof value !== "object" ||
@@ -135,7 +139,7 @@ onBeforeUnmount(() => {
   unsubscribe?.();
 });
 
-defineExpose({ toggleMaximize });
+defineExpose({ toggleMaximize, startDrag });
 </script>
 
 <template>

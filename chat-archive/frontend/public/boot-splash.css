@@ -137,6 +137,8 @@ body {
   gap: 14px;
   padding: env(safe-area-inset-top) 24px 0;
   background: var(--boot-shell);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .boot-topbar.has-native-controls {
@@ -189,6 +191,7 @@ body {
   min-width: 32px;
   height: 100%;
   flex: 1;
+  -webkit-user-select: none;
   user-select: none;
 }
 

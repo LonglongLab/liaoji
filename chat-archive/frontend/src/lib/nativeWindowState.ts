@@ -202,3 +202,136 @@ export const syncDocumentMacosChrome = (
   delete root.dataset.macosFullscreen;
   root.style.removeProperty("--macos-titlebar-inset");
 };
+
+const INTERACTIVE_TITLEBAR_SELECTOR = [
+  "button",
+  "a",
+  "input",
+  "textarea",
+  "select",
+  "[role='button']",
+  "[role='dialog']",
+  "[contenteditable='true']",
+  ".account-switcher-layer",
+  ".native-window-controls",
+  ".task-pill-popover",
+].join(", ");
+
+export const TITLEBAR_DRAG_THRESHOLD_PX = 3;
+
+export const isInteractiveTitlebarTarget = (
+  target: EventTarget | null,
+  boundary: EventTarget | null = null,
+): boolean => {
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (element === null) return false;
+  const matched = element.closest(INTERACTIVE_TITLEBAR_SELECTOR);
+  if (matched === null) return false;
+  if (boundary instanceof Node) {
+    return boundary.contains(matched);
+  }
+  return true;
+};
+
+export interface NativeTitlebarDragController {
+  onMouseDown: (event: MouseEvent) => void;
+  onDoubleClick: (event: MouseEvent) => void;
+  onDragStart: (event: DragEvent) => void;
+  dispose: () => void;
+}
+
+/**
+ * 统一托管桌面端原生标题栏拖拽与防误选（PSU-2.315）：
+ * - 在非交互顶栏区域按下左键即同步 `preventDefault()` 并清空残留选区，杜绝 WebKit
+ *   因拖拽跨区顺手框选文字及触发文本 `dragstart` 虚影；
+ * - 仅在单次按下（`detail === 1`）并移动达到阈值后发一次原生 `start-drag`（macOS
+ *   走 `performWindowDragWithEvent:`，Windows 走 `WM_NCLBUTTONDOWN/HTCAPTION`），
+ *   立刻卸载临时监听，不吞掉双击缩放/最大化，也不再依赖 `pywebview` 的 JS 挪窗回路。
+ */
+export const createNativeTitlebarDragController = (options: {
+  isReady: () => boolean;
+  startDrag: () => void;
+  toggleMaximize: () => void;
+}): NativeTitlebarDragController => {
+  let cleanupPending: (() => void) | null = null;
+
+  const cancelPending = (): void => {
+    cleanupPending?.();
+    cleanupPending = null;
+  };
+
+  const onMouseDown = (event: MouseEvent): void => {
+    if (!options.isReady() || event.button !== 0) return;
+    if (isInteractiveTitlebarTarget(event.target, event.currentTarget)) return;
+
+    event.preventDefault();
+    const selection = globalThis.getSelection();
+    if (selection !== null && !selection.isCollapsed) {
+      selection.removeAllRanges();
+    }
+
+    cancelPending();
+    if (event.detail !== 1) return;
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+
+    const onMove = (moveEvent: MouseEvent): void => {
+      if ((moveEvent.buttons & 1) === 0) {
+        cancelPending();
+        return;
+      }
+      if (
+        Math.abs(moveEvent.clientX - startX) >= TITLEBAR_DRAG_THRESHOLD_PX ||
+        Math.abs(moveEvent.clientY - startY) >= TITLEBAR_DRAG_THRESHOLD_PX
+      ) {
+        cancelPending();
+        options.startDrag();
+      }
+    };
+
+    const onCancel = (): void => {
+      cancelPending();
+    };
+
+    globalThis.addEventListener("mousemove", onMove);
+    globalThis.addEventListener("mouseup", onCancel);
+    globalThis.addEventListener("blur", onCancel);
+    globalThis.addEventListener("dragstart", onCancel);
+    globalThis.addEventListener("pointercancel", onCancel);
+
+    cleanupPending = () => {
+      globalThis.removeEventListener("mousemove", onMove);
+      globalThis.removeEventListener("mouseup", onCancel);
+      globalThis.removeEventListener("blur", onCancel);
+      globalThis.removeEventListener("dragstart", onCancel);
+      globalThis.removeEventListener("pointercancel", onCancel);
+    };
+  };
+
+  const onDoubleClick = (event: MouseEvent): void => {
+    if (!options.isReady()) return;
+    if (isInteractiveTitlebarTarget(event.target, event.currentTarget)) return;
+    event.preventDefault();
+    cancelPending();
+    options.toggleMaximize();
+  };
+
+  const onDragStart = (event: DragEvent): void => {
+    if (!options.isReady()) return;
+    event.preventDefault();
+    cancelPending();
+  };
+
+  return {
+    onMouseDown,
+    onDoubleClick,
+    onDragStart,
+    dispose: cancelPending,
+  };
+};

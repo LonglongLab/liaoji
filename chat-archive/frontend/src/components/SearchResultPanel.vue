@@ -75,6 +75,11 @@ const props = defineProps<{
    * 滚动位置全没了。
    */
   activeMediaId?: string | null;
+  /** 搜索框前缀文案与占位提示（切换「微信收藏」或融合范围时动态适配）。 */
+  queryPrefix?: string;
+  queryPlaceholder?: string;
+  /** 仅搜微信收藏时隐藏仅适用于聊天消息的排序下拉。 */
+  hideSortToolbar?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -236,7 +241,7 @@ const mediaScopeNotice = computed(() =>
 
     <div class="search-results-search">
       <label class="search-results-query-field">
-        <span class="search-body-label">消息正文</span>
+        <span class="search-body-label">{{ queryPrefix ?? "消息正文" }}</span>
         <Search
           :size="20"
           :stroke-width="1.8"
@@ -249,7 +254,7 @@ const mediaScopeNotice = computed(() =>
           class="search-results-input"
           type="search"
           aria-label="搜索消息正文"
-          placeholder="搜索消息正文"
+          :placeholder="queryPlaceholder ?? '搜索消息正文'"
           @keydown.enter="emit('submit-query', draft)"
         >
       </label>
@@ -306,17 +311,23 @@ const mediaScopeNotice = computed(() =>
     <!-- 整段说明另起一块，落在标题行下面——它原本就是这么排的。 -->
     <slot name="note" />
 
-    <slot name="filters" />
+    <slot name="source-scope" />
 
     <div
-      v-if="indexStatus !== 'not_initialized' || errorText !== null"
-      class="search-results-toolbar"
+      v-if="$slots.filters || (!hideSortToolbar && (indexStatus !== 'not_initialized' || errorText !== null))"
+      class="search-controls-row"
     >
-      <SearchSortMenu
-        :sort="sort"
-        :modes="sortModes"
-        @update:sort="emit('update:sort', $event)"
-      />
+      <slot name="filters" />
+      <div
+        v-if="!hideSortToolbar && (indexStatus !== 'not_initialized' || errorText !== null)"
+        class="search-results-toolbar"
+      >
+        <SearchSortMenu
+          :sort="sort"
+          :modes="sortModes"
+          @update:sort="emit('update:sort', $event)"
+        />
+      </div>
     </div>
 
     <slot

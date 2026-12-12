@@ -6,7 +6,7 @@ import json
 import mimetypes
 import sqlite3
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
 from functools import partial
 from pathlib import Path
@@ -28,6 +28,7 @@ from chat_archive.agent_access.tools import (
     SearchPage,
     SelectionNotFoundError,
     SelectionSummary,
+    ToolError,
     message_document,
     query_deadline,
     transcript_search_excerpt,
@@ -37,14 +38,24 @@ from chat_archive.domain.app_card import AppCard, card_from_json
 from chat_archive.domain.forward_media import card_blob_metadata
 from chat_archive.domain.identity import thumbnail_blob_id
 from chat_archive.ports.blob_state import BlobManifestRecord, BlobStateStore
-from chat_archive.ports.metadata import MessagePosition, StoredRecord
+from chat_archive.ports.metadata import (
+    MessagePosition,
+    MetadataUnavailableError,
+    StoredRecord,
+)
 from chat_archive.ports.objectstore import (
     ObjectStore,
     ObjectStoreError,
     StreamingObjectReader,
 )
 from chat_archive.search import normalize_search_text, parse_search_terms
+from chat_archive.semantic.favorites_semantic import (
+    FavoriteSemanticDoc,
+    search_favorites_semantic,
+)
+from chat_archive.semantic.models import SemanticBusyError, SemanticError
 from chat_archive.server.object_storage_config import ConfigurableObjectStore
+from chat_archive.server.semantic_worker import SemanticService
 
 
 class RemoteReader:
@@ -52,15 +63,17 @@ class RemoteReader:
     search_kinds: tuple[SearchKind, ...] = ("message", "conversation", "person", "file")
     supports_media_prepare: Literal[False] = False
     supports_conversation_sync: Literal[False] = False
+    supports_favorites: Literal[True] = True
 
     def __init__(
         self, path: Path, records: SQLiteMetadataStore, manifests: BlobStateStore,
-        objects: ObjectStore,
+        objects: ObjectStore, *, semantic_service: SemanticService | None = None,
     ) -> None:
         self.path = path.resolve()
         self.records = records
         self.manifests = manifests
         self.objects = objects
+        self._semantic_service = semantic_service
 
     def _connect(self) -> sqlite3.Connection:
         return open_sqlite(self.path, read_only=True)
@@ -438,3 +451,278 @@ class RemoteReader:
             stream.seek(0)
             while chunk := stream.read(64 * 1024):
                 yield chunk
+
+    def search_favorites(self, grant: Grant, args: Search, position: str | None) -> SearchPage:
+        if grant.scope is None or not grant.scope.allow_favorites:
+            raise ToolError("favorites_not_authorized")
+        if args.mode == "semantic":
+            sem_items, sem_status, sem_err = self._search_favorites_semantic(grant, args)
+            return SearchPage(
+                items=sem_items,
+                next_position=None,
+                status="ready",
+                semantic_status=sem_status,
+                semantic_error_code=sem_err,
+            )
+        literal_page = self._search_favorites_literal(grant, args, position)
+        if args.mode != "hybrid" or position is not None:
+            return literal_page
+        sem_items, sem_status, sem_err = self._search_favorites_semantic(grant, args)
+        literal_items = [dict(item) for item in literal_page.items]
+        literal_ids: dict[str, int] = {}
+        for idx, item in enumerate(literal_items):
+            ref = item.get("ref")
+            if isinstance(ref, Mapping):
+                fid = cast(Mapping[str, object], ref).get("favorite_id")
+                if isinstance(fid, str):
+                    literal_ids[fid] = idx
+        supplements: list[Document] = []
+        for sem_doc in sem_items:
+            ref = sem_doc.get("ref")
+            fid = cast(Mapping[str, object], ref).get("favorite_id") if isinstance(ref, Mapping) else None
+            if isinstance(fid, str) and fid in literal_ids:
+                literal_items[literal_ids[fid]]["match_source"] = "literal+semantic"
+            else:
+                supplements.append(sem_doc)
+        return SearchPage(
+            items=literal_items,
+            next_position=literal_page.next_position,
+            status=literal_page.status,
+            semantic_items=supplements,
+            semantic_status=sem_status,
+            semantic_error_code=sem_err,
+        )
+
+    def _search_favorites_literal(
+        self, grant: Grant, args: Search, position: str | None
+    ) -> SearchPage:
+        terms = parse_search_terms(args.query)
+        if not terms:
+            return SearchPage([])
+        with closing(self._connect()) as db:
+            db.set_progress_handler(query_deadline(), 10_000)
+            has_table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_favorites'"
+            ).fetchone()
+            if has_table is None:
+                return SearchPage([], status="ready")
+
+            def _norm(text: str | None) -> str:
+                return normalize_search_text(text or "")
+
+            db.create_function("agent_normalize", 1, _norm, deterministic=True)
+            filters = ["f.archive_id = ?", "f.source_account_id = ?"]
+            params: list[str | int] = [grant.archive_id, grant.account_id]
+            haystack = (
+                "agent_normalize("
+                "coalesce(f.title, '') || ' ' || coalesce(f.summary, '') || ' ' || "
+                "coalesce(f.content_text, '') || ' ' || coalesce(f.source_display_name, '') || ' ' || "
+                "coalesce(f.source_url, '') || ' ' || coalesce(a.content_text, ''))"
+            )
+            for term in terms:
+                filters.append(f"instr({haystack}, ?) > 0")
+                params.append(term)
+            if args.date_from is not None:
+                filters.append("f.favorited_at >= ?")
+                params.append(args.date_from)
+            if args.date_to is not None:
+                filters.append("f.favorited_at <= ?")
+                params.append(args.date_to)
+            if position is not None:
+                ts_raw, _, prev_id = position.partition(":")
+                filters.append("(f.favorited_at < ? OR (f.favorited_at = ? AND f.favorite_id > ?))")
+                params.extend((int(ts_raw), int(ts_raw), prev_id))
+            rows = db.execute(
+                f"""
+                SELECT f.favorite_id, f.fav_type, f.type_label, f.category, f.title, f.summary,
+                       f.content_text, f.source_display_name, f.source_url, f.favorited_at,
+                       f.source_deleted_at
+                FROM archive_favorites f
+                LEFT JOIN archive_favorite_articles a
+                  ON a.archive_id = f.archive_id
+                 AND a.source_account_id = f.source_account_id
+                 AND a.favorite_id = f.favorite_id
+                 AND a.status = 'ready'
+                WHERE {" AND ".join(filters)}
+                ORDER BY f.favorited_at DESC, f.favorite_id ASC
+                LIMIT ?
+                """,
+                (*params, args.limit + 1),
+            ).fetchall()
+        page_rows = rows[: args.limit]
+        items: list[Document] = []
+        for row in page_rows:
+            raw_summary = str(row["summary"] or row["content_text"] or row["title"] or "")
+            items.append(
+                {
+                    "ref": {"favorite_id": str(row["favorite_id"])},
+                    "fav_type": int(row["fav_type"]),
+                    "type_label": str(row["type_label"]),
+                    "category": str(row["category"]),
+                    "title": str(row["title"] or ""),
+                    "summary": raw_summary[:240],
+                    "source_display_name": row["source_display_name"],
+                    "source_url": row["source_url"],
+                    "created_at": int(row["favorited_at"]),
+                    "source_deleted": row["source_deleted_at"] is not None,
+                    "truncated": len(raw_summary) > 240,
+                }
+            )
+        next_pos = (
+            f"{page_rows[-1]['favorited_at']}:{page_rows[-1]['favorite_id']}"
+            if len(rows) > args.limit and page_rows
+            else None
+        )
+        return SearchPage(items, next_pos, "ready")
+
+    def _search_favorites_semantic(
+        self, grant: Grant, args: Search
+    ) -> tuple[list[Document], str, str | None]:
+        sem = self._semantic_service
+        if sem is None or not sem.is_enabled():
+            return [], "disabled", "SEMANTIC_DISABLED"
+        try:
+            details = self.records.list_favorites_for_semantic(
+                grant.archive_id, source_account_id=grant.account_id, limit=500
+            )
+        except MetadataUnavailableError:
+            return [], "unavailable", "METADATA_UNAVAILABLE"
+        docs = tuple(
+            FavoriteSemanticDoc(
+                favorite_id=d.id,
+                fav_type=d.fav_type,
+                type_label=d.type_label,
+                category=d.category,
+                title=d.title,
+                summary=d.summary,
+                content_text=d.content_text,
+                article_text=(
+                    d.article_snapshot.content_text
+                    if d.article_snapshot is not None and d.article_snapshot.status == "ready"
+                    else None
+                ),
+                source_display_name=d.source_display_name,
+                favorited_at=d.favorited_at,
+                content_hash=f"{d.updated_at}:{len(d.content_text)}",
+            )
+            for d in details
+            if (args.date_from is None or d.favorited_at >= args.date_from)
+            and (args.date_to is None or d.favorited_at <= args.date_to)
+        )
+        try:
+            page = search_favorites_semantic(
+                cache_db_path=sem.semantic_db_path.with_name("semantic-favorites.sqlite"),
+                scope_key=f"remote:{grant.archive_id}:{grant.account_id}",
+                query=args.query,
+                docs=docs,
+                embed_fn=lambda texts, purpose: sem.embed_for_favorites(
+                    grant.archive_id, texts, purpose
+                ),
+                limit=args.limit,
+            )
+        except SemanticBusyError:
+            return [], "busy", "SEMANTIC_BUSY"
+        except SemanticError:
+            return [], "unavailable", "SEMANTIC_UNAVAILABLE"
+        status = str(page.get("semantic_status", "ready"))
+        raw_items = page.get("items")
+        if not isinstance(raw_items, list):
+            return [], status, None
+        items: list[Document] = []
+        for entry in cast(list[object], raw_items):
+            if not isinstance(entry, Mapping):
+                continue
+            em = cast(Mapping[str, object], entry)
+            fid = em.get("favorite_id")
+            if not isinstance(fid, str):
+                continue
+            snippet = str(em.get("snippet") or "")
+            items.append(
+                {
+                    "ref": {"favorite_id": fid},
+                    "fav_type": em.get("fav_type"),
+                    "type_label": em.get("type_label"),
+                    "category": em.get("category"),
+                    "title": em.get("title"),
+                    "summary": snippet[:240],
+                    "source_display_name": em.get("source_display_name"),
+                    "created_at": em.get("favorited_at"),
+                    "score": em.get("score"),
+                    "relevance_tier": em.get("relevance_tier"),
+                    "match_source": "semantic",
+                    "truncated": len(snippet) > 240,
+                }
+            )
+        return items, status, None
+
+    def get_favorite(self, grant: Grant, favorite_id: str) -> Document | None:
+        if grant.scope is None or not grant.scope.allow_favorites:
+            raise ToolError("favorites_not_authorized")
+        try:
+            detail = self.records.get_favorite(
+                grant.archive_id, favorite_id, source_account_id=grant.account_id
+            )
+        except MetadataUnavailableError as exc:
+            raise ToolError("unavailable") from exc
+        if detail is None:
+            return None
+        payload_obj: object = None
+        if detail.payload_json:
+            try:
+                payload_obj = json.loads(detail.payload_json)
+            except json.JSONDecodeError:
+                payload_obj = None
+        source_jump: Document | None = None
+        if (
+            detail.source_conversation_uid
+            and detail.source_message_key
+            and grant.scope.allows(detail.source_conversation_uid)
+        ):
+            source_jump = {
+                "conversation_id": detail.source_conversation_uid,
+                "message_id": detail.source_message_key,
+                "display_name": detail.source_display_name or detail.source_conversation_uid,
+            }
+        attachments: list[Document] = [
+            {
+                "attachment_id": att.attachment_id,
+                "ordinal": att.ordinal,
+                "kind": att.kind,
+                "name": att.file_name,
+                "mime_type": att.mime_type,
+                "size": att.size,
+                "duration_ms": att.duration_ms,
+                "status": "ready" if att.blob_id else att.cache_status,
+            }
+            for att in detail.attachments
+        ]
+        article_snapshot: Document | None = (
+            {
+                "source_url": detail.article_snapshot.source_url,
+                "status": detail.article_snapshot.status,
+                "article_title": detail.article_snapshot.article_title,
+                "author": detail.article_snapshot.author,
+                "content_text": detail.article_snapshot.content_text,
+                "failure_reason": detail.article_snapshot.failure_reason,
+                "fetched_at": detail.article_snapshot.fetched_at,
+            }
+            if detail.article_snapshot is not None
+            else None
+        )
+        return {
+            "favorite_id": detail.id,
+            "fav_type": detail.fav_type,
+            "type_label": detail.type_label,
+            "category": detail.category,
+            "title": detail.title,
+            "summary": detail.summary,
+            "content_text": detail.content_text,
+            "payload": payload_obj,
+            "source_display_name": detail.source_display_name,
+            "source_url": detail.source_url,
+            "favorited_at": detail.favorited_at,
+            "source_deleted": detail.source_deleted,
+            "source_jump": source_jump,
+            "attachments": attachments,
+            "article_snapshot": article_snapshot,
+        }

@@ -1,7 +1,7 @@
 """Self-hosted server update lifecycle, Ed25519 layer verification, and pre-upgrade snapshots (PSU-2.307).
 
 Security & architecture invariants:
-- Zero imports from ``chat_archive.local`` or ``chat_archive_boot`` (server import boundary).
+- Zero imports from ``chat_archive.local`` or desktop boot packages (server import boundary).
 - Zero dynamic imports (``importlib``, ``__import__``, ``eval``, ``exec``).
 - Background checker only fetches signed manifests (never auto-applies updates) and waits an
   initial startup delay so cold boots make zero outbound network connections.
@@ -112,7 +112,6 @@ _FORBIDDEN_LAYER_PREFIXES = (
     "chat_archive/adapters/macos/",
     "chat_archive/adapters/pyav/",
     "chat_archive/adapters/pysilk/",
-    "chat_archive_boot/",
 )
 _FORBIDDEN_LAYER_EXACT = frozenset({"chat_archive/media.py"})
 _BINARY_MAGICS = (

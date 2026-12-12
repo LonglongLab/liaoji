@@ -227,6 +227,7 @@ const selectInformation = (event: FocusEvent): void => (event.target as HTMLText
             v-if="copyFailed"
             tone="danger"
             layout="inline"
+            :reportable="false"
           >
             复制失败，请手动复制
           </AppNotice>

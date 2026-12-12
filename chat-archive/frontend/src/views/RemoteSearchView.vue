@@ -14,12 +14,15 @@ import { useArchiveApi } from "@/api/injection";
 import { workspaceKey } from "@/lib/workspaceContext";
 import { errorMessage } from "@/utils/errors";
 import AppShell from "@/components/AppShell.vue";
+import FavoriteSearchSection from "@/components/FavoriteSearchSection.vue";
+import RemoteSearchCapNote from "@/components/RemoteSearchCapNote.vue";
 import RemoteUnconfiguredCard from "@/components/RemoteUnconfiguredCard.vue";
 import SearchDirectory from "@/components/SearchDirectory.vue";
 import SearchFilterBar from "@/components/SearchFilterBar.vue";
 import SearchFilterSheet from "@/components/SearchFilterSheet.vue";
 import SearchResultPanel from "@/components/SearchResultPanel.vue";
 import SearchScopeRail from "@/components/SearchScopeRail.vue";
+import SearchSourceScopeBar from "@/components/SearchSourceScopeBar.vue";
 import SemanticResultSection from "@/components/SemanticResultSection.vue";
 import SemanticSearchAnchor from "@/components/SemanticSearchAnchor.vue";
 import {
@@ -49,6 +52,7 @@ import {
   withSemanticHydrationHits,
 } from "@/lib/semanticSearchMerge";
 import { capabilityState } from "@/lib/capabilities";
+import type { SearchSourceScope } from "@/lib/favorites";
 import { conversationDirectoryEntry } from "@/lib/conversationDirectory";
 import { sharedAvatarStoreVia } from "@/lib/remoteAvatarStore";
 import {
@@ -102,6 +106,7 @@ const archiveId = computed(() => statusQuery.data.value?.archive_id ?? null);
 const capabilities = REMOTE_SEARCH_CAPABILITIES;
 
 const filters = ref<SearchFilters>(EMPTY_FILTERS);
+const sourceScope = ref<SearchSourceScope>("all");
 const queryInput = ref("");
 const query = useDebouncedTrimmed(queryInput);
 const directoryQuery = ref("");
@@ -134,6 +139,15 @@ const semanticEnabled = computed(
       "remote-semantic-search",
     ) === "available",
 );
+const favoritesAvailable = computed(
+  () =>
+    configured.value &&
+    capabilityState(capabilityStore.deployment, capabilityStore.states, "remote-favorites") ===
+      "available",
+);
+watch(favoritesAvailable, (available) => {
+  if (!available && sourceScope.value === "favorites") sourceScope.value = "all";
+});
 const attachmentsAvailable = computed(
   () =>
     capabilityState(capabilityStore.deployment, capabilityStore.states, "attachment-view") ===
@@ -241,11 +255,12 @@ const params = computed<RemoteSearchParams>(() => ({
   dateTo: null,
 }));
 
+const messageSearchEnabled = computed(() => scopeEnabled.value && sourceScope.value !== "favorites");
 const searchQuery = useRemoteSearchQuery(
   api,
   archiveId,
   params,
-  scopeEnabled,
+  messageSearchEnabled,
   accountScope.selectedAccountId,
 );
 const pages = computed(() => searchQuery.data.value?.pages ?? []);
@@ -321,6 +336,7 @@ const semantic = useSemanticSearch({
   api,
   enabled: computed(
     () =>
+      sourceScope.value !== "favorites" &&
       semanticEnabled.value &&
       semanticResultsVisible.value &&
       accountScope.settled.value &&
@@ -495,15 +511,20 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
     <section
       v-else
       class="search-page"
+      :class="{ 'is-favorites-only': sourceScope === 'favorites' }"
     >
       <SearchScopeRail
+        v-if="sourceScope !== 'favorites'"
         class="search-page-rail"
         :filters="filters"
         :capabilities="capabilities"
         @toggle="toggleFilter"
       />
 
-      <div class="search-page-directory">
+      <div
+        v-if="sourceScope !== 'favorites'"
+        class="search-page-directory"
+      >
         <SearchDirectory
           title="会话名录"
           placeholder="筛选会话名称"
@@ -530,26 +551,29 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
 
       <SearchResultPanel
         class="search-page-results"
-        :title="title"
-        :hits="hits"
+        :title="sourceScope === 'favorites' ? '微信收藏' : title"
+        :hits="sourceScope === 'favorites' ? [] : hits"
         :conversation-names="conversationNameMap"
         :query="query"
-        :total-count="totalCount"
+        :total-count="sourceScope === 'favorites' ? 0 : totalCount"
         sort="newest"
         :sort-modes="capabilities.sortModes"
-        :loading="searchLoading"
-        :fetching="searchQuery.isFetching.value"
-        :fetching-more="searchQuery.isFetchingNextPage.value"
-        :has-more="searchQuery.hasNextPage.value"
-        :error-text="errorText"
-        :next-page-error="searchQuery.isFetchNextPageError.value"
+        :loading="sourceScope === 'favorites' ? false : searchLoading"
+        :fetching="sourceScope === 'favorites' ? false : searchQuery.isFetching.value"
+        :fetching-more="sourceScope === 'favorites' ? false : searchQuery.isFetchingNextPage.value"
+        :has-more="sourceScope === 'favorites' ? false : searchQuery.hasNextPage.value"
+        :error-text="sourceScope === 'favorites' ? null : errorText"
+        :next-page-error="sourceScope === 'favorites' ? false : searchQuery.isFetchNextPageError.value"
         :index-status="indexStatus"
         :load-attachment="loadAttachment"
         :load-thumbnail="loadThumbnail"
-        :elapsed-text="elapsedText"
+        :elapsed-text="sourceScope === 'favorites' ? null : elapsedText"
         :dual-hit-ids="semantic.dualHitKeys.value"
         :pause-auto-pagination="anchorJump.pauseAutoPagination.value"
-        :suppress-empty-hint="semantic.uiState.value === 'literal_zero'"
+        :suppress-empty-hint="sourceScope === 'favorites' || semantic.uiState.value === 'literal_zero'"
+        :query-prefix="sourceScope === 'favorites' ? '微信收藏' : sourceScope === 'all' && favoritesAvailable ? '聊天与收藏' : '消息正文'"
+        :query-placeholder="sourceScope === 'favorites' ? '搜索微信收藏标题、正文或来源…' : sourceScope === 'all' && favoritesAvailable ? '搜索消息正文与微信收藏…' : '搜索消息正文'"
+        :hide-sort-toolbar="sourceScope === 'favorites'"
         :active-media-id="mediaLayer.value"
         @open-media-layer="mediaLayer.open"
         @close-media-layer="mediaLayer.close"
@@ -560,10 +584,21 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
         @retry="searchQuery.refetch()"
       >
         <template #semantic-anchor="{ scrollContainer }">
-          <SemanticSearchAnchor :meta="anchorMeta" @jump="anchorJump.jumpToSection(scrollContainer)" />
+          <SemanticSearchAnchor
+            v-if="sourceScope !== 'favorites'"
+            :meta="anchorMeta"
+            @jump="anchorJump.jumpToSection(scrollContainer)"
+          />
+        </template>
+        <template #source-scope>
+          <SearchSourceScopeBar
+            v-if="favoritesAvailable"
+            v-model="sourceScope"
+          />
         </template>
         <template #filters>
           <SearchFilterBar
+            v-if="sourceScope !== 'favorites'"
             :filters="filters"
             :names="names"
             :capabilities="capabilities"
@@ -590,67 +625,17 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
           </button>
         </template>
         <template #note>
-          <!--
-            一段话里塞六件事，手机上就是满屏一堵墙。改成一行一条：做不到的事在
-            前，为什么在后——**一条都不删**，能力差异是如实说出来的，不是藏起来的。
-          -->
-          <section
-            v-show="capNoteOpen"
-            id="remote-search-cap"
-            class="remote-search-cap"
-            role="note"
-          >
-            <header class="remote-search-cap-head">
-              <h2>远程搜索能匹配到什么</h2>
-              <AppAction
-                class="text-action"
-                type="button"
-                @click="closeCapNote"
-              >
-                收起
-              </AppAction>
-            </header>
-            <p class="remote-search-cap-lead">
-              与本机走同一套索引：分页、总数，会话与类型过滤都在。下面几样这一端答不出，界面上因此也不给。
-            </p>
-            <ul class="remote-search-cap-list">
-              <li>
-                <span class="remote-search-cap-what">不能按最旧时间排</span>
-                <span class="remote-search-cap-why">要远端服务端支持，并升一次记录模型</span>
-              </li>
-              <li>
-                <span class="remote-search-cap-what">没有发送人名录</span>
-                <span class="remote-search-cap-why">远端没有那个端点</span>
-              </li>
-              <li>
-                <span class="remote-search-cap-what">文件不分 文稿／表格，也搜不到文件名</span>
-                <span class="remote-search-cap-why">远端只送 blob 标识，归档里没有文件名</span>
-              </li>
-              <li>
-                <span class="remote-search-cap-what">
-                  会话最多同时选 {{ capabilities.maxSelections }} 个
-                </span>
-                <span class="remote-search-cap-why">
-                  本机能选 {{ LOCAL_SEARCH_CAPABILITIES.maxSelections }} 个；这一端的多选是按值扇出成几次跨境请求，每多一个值就多一次往返
-                </span>
-              </li>
-              <li>
-                <span class="remote-search-cap-what">会话名录只按子串匹配</span>
-                <span class="remote-search-cap-why">
-                  本机搜「示软」也能找到「示例软件」，这一端不行——那要改远端两套实现
-                </span>
-              </li>
-            </ul>
-            <p
-              v-if="accountScope.selectedAccountId.value !== null"
-              class="remote-search-cap-foot"
-            >
-              搜索只在左上角当前选中账号的记录里进行。
-            </p>
-          </section>
+          <RemoteSearchCapNote
+            :open="capNoteOpen"
+            :max-selections="capabilities.maxSelections"
+            :local-max-selections="LOCAL_SEARCH_CAPABILITIES.maxSelections"
+            :has-selected-account="accountScope.selectedAccountId.value !== null"
+            @close="closeCapNote"
+          />
         </template>
         <template #semantic-section>
           <SemanticResultSection
+            v-if="sourceScope !== 'favorites'"
             :ui-state="semantic.uiState.value"
             :query="queryInput.trim()"
             :supplement-hits="semantic.supplementHits.value"
@@ -661,6 +646,14 @@ const openSemanticHit = (hit: SemanticSearchHit): void => {
             :error-message="semantic.errorMessage.value"
             @open-hit="openSemanticHit"
             @retry="semantic.retry()"
+          />
+          <FavoriteSearchSection
+            mode="remote"
+            :account-id="accountScope.selectedAccountId.value"
+            :query="query"
+            :scope="sourceScope"
+            :semantic-enabled="semanticEnabled"
+            :enabled="favoritesAvailable"
           />
         </template>
       </SearchResultPanel>

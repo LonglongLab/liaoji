@@ -29,7 +29,7 @@ from chat_archive.domain.app_card import AppCard
 from chat_archive.search import normalize_search_text, parse_search_terms
 
 Source = Literal["local", "remote"]
-SearchKind = Literal["message", "conversation", "person", "file"]
+SearchKind = Literal["message", "conversation", "person", "file", "favorite"]
 SearchMode = Literal["literal", "semantic", "hybrid"]
 PrepareMode = Literal["none", "preview", "original"]
 Document = dict[str, object]
@@ -57,7 +57,8 @@ class Search(Arguments):
     kind: SearchKind = Field(
         description=(
             "Search target: 'message' (text and voice-message transcripts), "
-            "'conversation' (chat or group name), 'person' (contact/sender), or 'file' (attachment name)."
+            "'conversation' (chat or group name), 'person' (contact/sender), "
+            "'file' (attachment name), or 'favorite' (WeChat favorites, when authorized)."
         ),
     )
     query: str = Field(
@@ -93,18 +94,20 @@ class Search(Arguments):
     mode: SearchMode = Field(
         default="literal",
         description=(
-            "Search mode for kind='message': 'literal' (default exact/FTS keyword match), "
-            "'semantic' (vector meaning search when local semantic indexing is enabled), "
+            "Search mode for kind='message' or kind='favorite': 'literal' (default exact/FTS keyword match), "
+            "'semantic' (vector meaning search when semantic indexing is enabled), "
             "or 'hybrid' (literal matches plus deduplicated semantic supplements)."
         ),
     )
 
     @model_validator(mode="after")
     def check_mode(self) -> Search:
-        if self.mode != "literal" and self.kind != "message":
-            raise ValueError("Semantic and hybrid search modes require kind='message'")
+        if self.mode != "literal" and self.kind not in {"message", "favorite"}:
+            raise ValueError("Semantic and hybrid search modes require kind='message' or kind='favorite'")
         if self.mode == "semantic" and self.cursor is not None:
             raise ValueError("Semantic search mode does not support pagination cursors")
+        if self.kind == "favorite" and self.conversation_id is not None:
+            raise ValueError("conversation_id filter is not supported for kind='favorite'")
         return self
 
 
@@ -243,6 +246,12 @@ class GetSelection(Arguments):
     )
 
 
+class FavoriteRef(Arguments):
+    favorite_id: Identifier = Field(
+        description="Stable favorite_id returned by liaoji_search(kind='favorite').",
+    )
+
+
 @dataclass(frozen=True)
 class File:
     ref: FileRef
@@ -336,6 +345,16 @@ class ConversationSyncReader(Protocol):
 class SemanticSearchReader(Protocol):
     @property
     def supports_semantic_search(self) -> bool: ...
+
+
+@runtime_checkable
+class FavoritesAgentReader(Protocol):
+    @property
+    def supports_favorites(self) -> bool: ...
+
+    def search_favorites(self, grant: Grant, args: Search, position: str | None) -> SearchPage: ...
+
+    def get_favorite(self, grant: Grant, favorite_id: str) -> Document | None: ...
 
 
 @dataclass(frozen=True)
@@ -857,6 +876,18 @@ SYNC_CONVERSATION_TOOL = Tool(
     title="增量同步单个微信会话 (Sync One Conversation)",
 )
 
+GET_FAVORITE_TOOL_NAME = "liaoji_get_favorite"
+GET_FAVORITE_TOOL = Tool(
+    "Read one complete WeChat (微信) favorite item by stable favorite_id in Liaoji (聊册), "
+    "including title, summary, full text, note text, saved WeChat article snapshot text (if "
+    "preserved locally), nested chat records, source jump metadata (only when the source chat "
+    "is also authorized), and attachment metadata. Requires explicit favorites authorization.",
+    FavoriteRef,
+    title="读取微信收藏详情 (Get WeChat Favorite)",
+)
+
+FAVORITE_TEXT_LIMIT = 12_000
+
 TEXT_LIMIT = 8_192
 TEXT_FILE_LIMIT = 1_048_576
 IMAGE_LIMIT = 131_072
@@ -980,10 +1011,24 @@ class QueryTools:
     def _can_semantic_search(self) -> bool:
         return isinstance(self.reader, SemanticSearchReader) and self.reader.supports_semantic_search is True
 
-    def available_tools(self) -> dict[str, Tool]:
+    def _supports_favorites_reader(self) -> bool:
+        return isinstance(self.reader, FavoritesAgentReader) and self.reader.supports_favorites is True
+
+    def _can_read_favorites(self, grant: Grant | None = None) -> bool:
+        return (
+            self._supports_favorites_reader()
+            and grant is not None
+            and grant.scope is not None
+            and grant.scope.allow_favorites is True
+        )
+
+    def available_tools(self, grant: Grant | None = None) -> dict[str, Tool]:
+        available = dict(TOOLS)
         if self._can_sync_conversation():
-            return {**TOOLS, SYNC_CONVERSATION_TOOL_NAME: SYNC_CONVERSATION_TOOL}
-        return dict(TOOLS)
+            available[SYNC_CONVERSATION_TOOL_NAME] = SYNC_CONVERSATION_TOOL
+        if self._can_read_favorites(grant):
+            available[GET_FAVORITE_TOOL_NAME] = GET_FAVORITE_TOOL
+        return available
 
     def instructions(self) -> str:
         if self._can_sync_conversation():
@@ -1221,6 +1266,36 @@ class QueryTools:
             "type": "image", "mimeType": kind, "data": base64.b64encode(data).decode(),
         }
 
+    @staticmethod
+    def _bounded_favorite_detail(detail: Document) -> Document:
+        bounded = dict(detail)
+        raw_content = bounded.get("content_text")
+        truncated = False
+        if isinstance(raw_content, str) and len(raw_content) > FAVORITE_TEXT_LIMIT:
+            bounded["content_text"] = raw_content[:FAVORITE_TEXT_LIMIT]
+            truncated = True
+        article = bounded.get("article_snapshot")
+        if isinstance(article, dict):
+            article_copy = dict(cast(dict[str, object], article))
+            art_text = article_copy.get("content_text")
+            if isinstance(art_text, str) and len(art_text) > FAVORITE_TEXT_LIMIT:
+                article_copy["content_text"] = art_text[:FAVORITE_TEXT_LIMIT]
+                article_copy["truncated"] = True
+                truncated = True
+            bounded["article_snapshot"] = article_copy
+        raw_payload = bounded.get("payload")
+        if raw_payload is not None:
+            try:
+                serialized_payload = json.dumps(raw_payload, ensure_ascii=False)
+            except (TypeError, ValueError):
+                serialized_payload = ""
+            if len(serialized_payload) > FAVORITE_TEXT_LIMIT:
+                bounded["payload"] = None
+                truncated = True
+        bounded["truncated"] = truncated
+        bounded.setdefault("status", "ready")
+        return bounded
+
     def call(
         self,
         name: str,
@@ -1231,7 +1306,24 @@ class QueryTools:
         *,
         is_authorized: Callable[[], bool] | None = None,
     ) -> tuple[Document, Document | None]:
-        tool = self.available_tools().get(name)
+        if name == GET_FAVORITE_TOOL_NAME:
+            if not (
+                isinstance(self.reader, FavoritesAgentReader)
+                and self.reader.supports_favorites is True
+            ):
+                raise ToolError("unknown_tool")
+            fav_args = FavoriteRef.model_validate(params)
+            if grant.scope is None:
+                raise ToolError("authorization_required")
+            if not grant.scope.allow_favorites:
+                raise ToolError("favorites_not_authorized")
+            if is_authorized is not None and not is_authorized():
+                raise ToolError("authorization_required")
+            detail = self.reader.get_favorite(grant, fav_args.favorite_id)
+            if detail is None:
+                return {"favorite_id": fav_args.favorite_id, "status": "unavailable"}, None
+            return self._bounded_favorite_detail(detail), None
+        tool = self.available_tools(grant).get(name)
         if tool is None:
             raise ToolError("unknown_tool")
         args = tool.arguments.model_validate(params)
@@ -1239,10 +1331,17 @@ class QueryTools:
             raise ToolError("authorization_required")
         if isinstance(args, AccessContext):
             newest = self.reader.freshness(grant)
+            favorites_authorized = self._can_read_favorites(grant)
+            search_kinds = (
+                (*self.reader.search_kinds, "favorite")
+                if favorites_authorized and "favorite" not in self.reader.search_kinds
+                else self.reader.search_kinds
+            )
             result: Document = {
                 "scope": grant.scope.model_dump(mode="json"), "version": grant.version,
                 "data_freshness": {"latest_message_at": newest},
-                "search_kinds": self.reader.search_kinds,
+                "search_kinds": search_kinds,
+                "favorites_authorized": favorites_authorized,
                 "capabilities": {
                     "conversation_sync": self._can_sync_conversation(),
                     "on_demand_media_prepare": self._can_prepare_media(),
@@ -1259,6 +1358,44 @@ class QueryTools:
                     result["review_url"] = f"{origin}{settings}?mcp_add={quote(ticket)}#agent-access"
             return result, None
         if isinstance(args, Search):
+            if args.kind == "favorite":
+                if not (
+                    isinstance(self.reader, FavoritesAgentReader)
+                    and self.reader.supports_favorites is True
+                ):
+                    raise ToolError("unsupported_search_kind")
+                if not grant.scope.allow_favorites:
+                    raise ToolError("favorites_not_authorized")
+                if args.date_from is not None and args.date_to is not None and args.date_from > args.date_to:
+                    raise ToolError("invalid_date_range")
+                if is_authorized is not None and not is_authorized():
+                    raise ToolError("authorization_required")
+                binding = hashlib.sha256(args.model_dump_json(exclude={"cursor"}).encode()).hexdigest()
+                position = None
+                if args.cursor is not None:
+                    value = self._unseal(args.cursor, binding, connection_id, grant)
+                    if not isinstance(value, str):
+                        raise ToolError("invalid_or_stale_reference")
+                    position = value
+                try:
+                    page = self.reader.search_favorites(grant, args, position)
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+                        raise
+                    page = SearchPage([], status="query_budget_exceeded")
+                cursor = (
+                    self._seal(binding, connection_id, grant, page.next_position)
+                    if page.next_position is not None
+                    else None
+                )
+                fav_response: Document = {"items": page.items, "cursor": cursor, "status": page.status}
+                if page.semantic_items is not None:
+                    fav_response["semantic_items"] = page.semantic_items
+                if page.semantic_status is not None:
+                    fav_response["semantic_status"] = page.semantic_status
+                if page.semantic_error_code is not None:
+                    fav_response["semantic_error_code"] = page.semantic_error_code
+                return fav_response, None
             if args.kind not in self.reader.search_kinds:
                 raise ToolError("unsupported_search_kind")
             if args.date_from is not None and args.date_to is not None and args.date_from > args.date_to:

@@ -3,7 +3,7 @@
 This module has zero imports from ``chat_archive.local`` or ``chat_archive.server``
 so both desktop (checking remote server version drift) and self-hosted server
 (verifying signed manifests and layers) share one authoritative implementation
-without altering the desktop ``chat_archive_boot`` runtime fingerprint.
+without altering the desktop launcher runtime fingerprint.
 """
 
 from __future__ import annotations

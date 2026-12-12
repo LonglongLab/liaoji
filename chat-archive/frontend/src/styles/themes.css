@@ -124,6 +124,11 @@
   --stt-tag-fg: #57534b;
   --stt-tag-border: transparent;
   --stt-divider: rgb(24 24 27 / 0.08);
+  --viewer-canvas: #eceae3;
+  --viewer-dock-bg: #ffffff;
+  --viewer-dock-ink: #18181b;
+  --viewer-dock-muted: #52504a;
+  --viewer-stage-dark: #16181d;
 
   /* 7) 风格几何与字体特征 */
   --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
@@ -263,6 +268,11 @@
   --stt-tag-fg: #4b5563;
   --stt-tag-border: transparent;
   --stt-divider: rgb(15 23 42 / 0.08);
+  --viewer-canvas: #e8ecf2;
+  --viewer-dock-bg: #ffffff;
+  --viewer-dock-ink: #111827;
+  --viewer-dock-muted: #4b5563;
+  --viewer-stage-dark: #141820;
 
   --font-display: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -401,6 +411,11 @@
   --stt-tag-fg: #47474f;
   --stt-tag-border: transparent;
   --stt-divider: rgb(24 24 27 / 0.09);
+  --viewer-canvas: #e9e9ed;
+  --viewer-dock-bg: #ffffff;
+  --viewer-dock-ink: #18181b;
+  --viewer-dock-muted: #52525b;
+  --viewer-stage-dark: #151518;
 
   --font-display: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -539,6 +554,11 @@
   --stt-tag-fg: #595146;
   --stt-tag-border: transparent;
   --stt-divider: rgb(34 31 27 / 0.09);
+  --viewer-canvas: #e9e3d8;
+  --viewer-dock-bg: #fcfbf9;
+  --viewer-dock-ink: #221f1b;
+  --viewer-dock-muted: #595248;
+  --viewer-stage-dark: #1b1814;
 
   --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
   --font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -677,6 +697,11 @@
   --stt-tag-fg: #b8c0ce;
   --stt-tag-border: rgb(255 255 255 / 0.08);
   --stt-divider: rgb(255 255 255 / 0.09);
+  --viewer-canvas: #0d0f14;
+  --viewer-dock-bg: #232833;
+  --viewer-dock-ink: #f4f6fa;
+  --viewer-dock-muted: #a3acb9;
+  --viewer-stage-dark: #0a0c10;
 
   --font-display: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-body: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;

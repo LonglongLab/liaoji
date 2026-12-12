@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, ChevronRight, Ellipsis, Link2, Plug, Plus, ShieldCheck, SlidersHorizontal, UserRound, X } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { piniaSymbol } from "pinia";
 
 import { ArchiveApiError, type AgentAccessGrant, type AgentAccessStatus, type AgentChatScope } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
@@ -12,9 +13,11 @@ import SettingsConfirm from "@/components/SettingsConfirm.vue";
 import AppAction from "@/components/ui/AppAction.vue";
 import AppSelect from "@/components/ui/AppSelect.vue";
 import { type AgentClient, agentClientConfiguration, agentClients, agentTestPrompt } from "@/lib/agentConnection";
+import { capabilityState } from "@/lib/capabilities";
 import { startClock } from "@/lib/clock";
 import { conversationDirectoryEntry } from "@/lib/conversationDirectory";
 import type { DirectoryEntry } from "@/lib/searchScopes";
+import { useCapabilityStore } from "@/stores/capabilities";
 import { copyText as copyToClipboard } from "@/utils/clipboard";
 
 type AccessPanel = "tools" | "scope" | "config" | "settings" | "grant" | "binding";
@@ -29,6 +32,16 @@ const props = defineProps<{
   additionTicket?: string | undefined;
 }>();
 const api = useArchiveApi();
+const pinia = inject(piniaSymbol, null);
+const capabilityStore = pinia !== null ? useCapabilityStore(pinia) : null;
+const favoritesSupported = computed(() => {
+  if (props.local) {
+    if (capabilityStore === null || capabilityStore.states["local-favorites"] === undefined) return true;
+    return capabilityState(capabilityStore.deployment, capabilityStore.states, "local-favorites") !== "unsupported";
+  }
+  if (capabilityStore === null) return false;
+  return capabilityState(capabilityStore.deployment, capabilityStore.states, "remote-favorites") !== "unsupported";
+});
 const status = ref<AgentAccessStatus>();
 const requester = ref("");
 const additions = ref<{ id: string; name: string }[]>([]);
@@ -38,6 +51,7 @@ const chats = ref<DirectoryEntry[]>([]);
 const selected = ref<string[]>([]);
 const account = ref("");
 const mode = ref<AgentChatScope["mode"]>("selected");
+const allowFavorites = ref(false);
 const draft = ref<AgentAccessGrant | "new" | null>(null);
 const revoke = ref<AgentAccessGrant | null>(null);
 const rotate = ref<{ grantId: string; operationId: string } | null>(null);
@@ -82,8 +96,10 @@ const grants = computed(() => {
 const editorAccountName = computed(() => accounts.value.find(item => item.id === account.value)?.name ?? "未选择账号");
 const grantAccount = (grant: AgentAccessGrant): string =>
   accounts.value.find(item => item.id === grant.account_id)?.name ?? grant.account_id;
-const scopeSummary = (grant: AgentAccessGrant): string =>
-  grant.scope?.mode === "all" ? "全部聊天" : `${String(grant.scope?.conversation_ids.length ?? 0)} 个指定聊天`;
+const scopeSummary = (grant: AgentAccessGrant): string => {
+  const base = grant.scope?.mode === "all" ? "全部聊天" : `${String(grant.scope?.conversation_ids.length ?? 0)} 个指定聊天`;
+  return grant.scope?.allow_favorites === true ? `${base} · 含微信收藏` : base;
+};
 const guideGrant = computed(() => grants.value.find(grant => grant.id === guideGrantId.value && grant.scope !== null));
 const menuGrant = computed(() => grants.value.find(grant => grant.id === menuGrantId.value));
 const guideScopeLabel = computed(() => guideGrant.value && `${grantAccount(guideGrant.value)} · ${scopeSummary(guideGrant.value)}`);
@@ -376,6 +392,7 @@ function edit(grant: AgentAccessGrant | "new", fromGuide = false): void {
   account.value = grant === "new" ? preferredAccount.value : grant.account_id;
   selected.value = grant === "new" ? [] : [...(grant.scope?.conversation_ids ?? [])];
   mode.value = grant === "new" ? "selected" : grant.scope?.mode ?? "selected";
+  allowFavorites.value = grant === "new" ? false : grant.scope?.allow_favorites === true;
   resetChatDirectory();
   void nextTick(() => scopeEditor.value?.focus());
 }
@@ -393,7 +410,9 @@ function leaveScope(): void {
 function cancelScope(): void {
   const original = draft.value;
   if (original && original !== "new" && original.scope
-    && (mode.value !== original.scope.mode || mode.value === "selected"
+    && (mode.value !== original.scope.mode
+      || allowFavorites.value !== Boolean(original.scope.allow_favorites)
+      || mode.value === "selected"
       && (selected.value.length !== original.scope.conversation_ids.length
         || selected.value.some(id => !original.scope?.conversation_ids.includes(id))))) {
     discardScope.value = true;
@@ -418,7 +437,9 @@ async function save(): Promise<void> {
   if (target === null || !canSave.value) return;
   const targetAccount = account.value;
   const scope: AgentChatScope = {
-    mode: mode.value, conversation_ids: mode.value === "all" ? [] : [...selected.value],
+    mode: mode.value,
+    conversation_ids: mode.value === "all" ? [] : [...selected.value],
+    allow_favorites: favoritesSupported.value ? allowFavorites.value : false,
   };
   const signature = JSON.stringify([targetAccount, scope]);
   if (pendingSave?.signature !== signature) {
@@ -899,6 +920,24 @@ onBeforeUnmount(() => {
         >
           <strong>当前账号的全部聊天</strong>
           <p>包含历史、后续消息和未来新增聊天。</p>
+        </div>
+        <div
+          v-if="favoritesSupported"
+          class="agent-favorites-toggle"
+          data-testid="agent-allow-favorites-box"
+        >
+          <label class="agent-favorites-label">
+            <input
+              v-model="allowFavorites"
+              type="checkbox"
+              data-testid="agent-allow-favorites-toggle"
+              :disabled="busy"
+            >
+            <span>
+              <strong>允许 AI 检索微信收藏</strong>
+              <small>默认关闭，与聊天授权完全独立；开启后 AI 可搜索并读取本账号的微信收藏（含已留存正文）。</small>
+            </span>
+          </label>
         </div>
         <p
           v-if="draft === 'new'"
@@ -1605,6 +1644,11 @@ onBeforeUnmount(() => {
 .agent-selected-chats li { display: flex; align-items: center; gap: 4px; max-width: 100%; padding-inline-start: 9px; border-radius: 8px; background: var(--surface-sunken); font-size: .85rem; overflow-wrap: anywhere; }
 .agent-all-scope { border: 1px solid var(--safe-border); border-radius: 10px; padding: 14px; background: var(--safe-bg); }
 .agent-all-scope p { margin: 4px 0 0; color: var(--ink-soft); }
+.agent-favorites-toggle { border: 1px solid var(--rule); border-radius: 10px; padding: 11px 12px; background: var(--surface); }
+.agent-favorites-label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.agent-favorites-label input { width: 18px; height: 18px; margin-top: 2px; flex: none; accent-color: var(--accent-solid); }
+.agent-favorites-label strong { display: block; font-size: .92rem; }
+.agent-favorites-label small { display: block; margin-top: 2px; color: var(--ink-soft); font-size: .82rem; }
 .agent-editor-footer { display: grid; gap: 8px; margin: 0 calc(-1 * var(--editor-padding)); padding: 12px var(--editor-padding); border-top: 1px solid var(--rule-soft); border-radius: 0 0 12px 12px; background: var(--surface-pop); }
 .agent-editor-footer p { margin: 0; }
 .agent-editor-footer .agent-controls { justify-content: flex-end; }

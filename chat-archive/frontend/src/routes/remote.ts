@@ -1,5 +1,6 @@
 import type { RouteRecordRaw } from "vue-router";
 const ExportView = () => import("@/views/ExportView.vue");
+const FavoritesView = () => import("@/views/FavoritesView.vue");
 const RemoteConversationsView = () => import("@/views/RemoteConversationsView.vue");
 const RemoteSearchView = () => import("@/views/RemoteSearchView.vue");
 const RemoteSettingsView = () => import("@/views/RemoteSettingsView.vue");
@@ -27,6 +28,13 @@ export const routes: RouteRecordRaw[] = [
       path: "/remote/conversations",
       name: "remote-conversations",
       component: RemoteConversationsView,
+      meta: { workspace: "remote", canvas: true },
+    },
+    {
+      path: "/remote/favorites",
+      name: "remote-favorites",
+      component: FavoritesView,
+      props: { mode: "remote" },
       meta: { workspace: "remote", canvas: true },
     },
     {

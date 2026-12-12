@@ -47,5 +47,15 @@
     "source_path": "third_party/vant",
     "version": "4.10.2",
     "retrieved_on": "2026-10-03"
+  },
+  {
+    "name": "Moect",
+    "upstream_url": "https://github.com/mofan6/Moect",
+    "role": "Windows 微信 4.x 收藏结构、图片密钥扫描、WXGF 动图导出与离线 HTML 打印参考（仅作公开格式与产品交互研究，全部代码洁净室独立重写，无代码复用）",
+    "license": "GPL-3.0",
+    "source_path": null,
+    "commit": "6c658e07575b1d5ae6001a9f7406b24b0cf0cc7d",
+    "version": "v1.4.0",
+    "retrieved_on": "2026-12-10"
   }
 ]

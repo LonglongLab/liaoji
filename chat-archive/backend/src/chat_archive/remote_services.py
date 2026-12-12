@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import io
 import json
 import threading
 from collections.abc import Mapping, Sequence
@@ -1297,6 +1298,47 @@ class RemoteArchiveFacade:
             expires_at=presigned.expires_at,
             storage_origin=presigned.storage_origin,
         )
+
+    def download_blob_bytes(
+        self,
+        blob_id: str,
+        *,
+        expected_sha256: str | None = None,
+        max_bytes: int = 100 * 1024 * 1024,
+    ) -> bytes | None:
+        """Download one verified remote blob into memory (bounded by `max_bytes`).
+
+        Returns `None` on unpaired, network, size, or digest mismatch so callers
+        such as zero-click favorites backfill fail closed without raising.
+        """
+        if not blob_id or max_bytes <= 0:
+            return None
+        try:
+            profile, _token, client = self._client()
+        except (ArchiveError, RemoteArchiveError):
+            return None
+
+        buf = io.BytesIO()
+        written = 0
+
+        class _BoundedSink:
+            def write(self, data: bytes, /) -> int:
+                nonlocal written
+                if written + len(data) > max_bytes:
+                    raise ValueError("blob_too_large")
+                written += len(data)
+                return buf.write(data)
+
+        try:
+            client.download_blob(profile.archive_id, blob_id, _BoundedSink())
+        except (RemoteArchiveError, ArchiveError, ValueError, OSError):
+            return None
+        payload = buf.getvalue()
+        if expected_sha256:
+            actual = hashlib.sha256(payload).hexdigest()
+            if actual != expected_sha256.strip().lower():
+                return None
+        return payload
 
     def thumbnail_url(self, blob_id: str) -> RemoteThumbnailUrlView:
         """签这条附件的**缩略图**，顺便回答原图在不在。

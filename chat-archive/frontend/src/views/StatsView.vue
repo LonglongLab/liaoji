@@ -258,6 +258,7 @@ watch(workspace.identity, () => {
         v-if="validation"
         tone="danger"
         layout="inline"
+        :reportable="false"
         class="analysis-notice"
       >
         {{ validation }}

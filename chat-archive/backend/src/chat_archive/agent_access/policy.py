@@ -37,6 +37,7 @@ class ChatScope(BaseModel):
 
     mode: Literal["selected", "all"]
     conversation_ids: tuple[Identifier, ...] = Field(default=(), max_length=500)
+    allow_favorites: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def check_mode(self) -> ChatScope:

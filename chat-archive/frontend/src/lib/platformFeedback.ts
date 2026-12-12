@@ -58,6 +58,7 @@ import type {
 } from "@/api/archiveApi";
 import { ArchiveApiError } from "@/api/archiveApi";
 import { CAPABILITY_MANIFEST } from "@/lib/capabilities";
+import { acquireExternalOverlay } from "@/lib/modalIsolation";
 import type {
   FeedbackWidgetPayload,
   FeedbackWidgetReceipt,
@@ -351,6 +352,7 @@ export const currentRouteTemplate = (router: Router | null): string => {
  * 两种都不报错、控制台干净，所以它们只能靠这一个变量被维护对。
  */
 let mounted: MountedFeedbackWidget | null = null;
+let releaseExternalOverlay: (() => void) | null = null;
 
 /**
  * 挂载是异步的（要先拉配置、再动态 import 那份产物），所以在它落地之前**还有一段
@@ -363,6 +365,8 @@ let opening = false;
 export const resetPlatformFeedbackForTests = (): void => {
   mounted?.destroy();
   mounted = null;
+  releaseExternalOverlay?.();
+  releaseExternalOverlay = null;
   opening = false;
 };
 
@@ -441,6 +445,8 @@ export const openPlatformFeedback = async (
 ): Promise<void> => {
   if (mounted !== null || opening) return;
   opening = true;
+  const releaseOverlay = acquireExternalOverlay();
+  releaseExternalOverlay = releaseOverlay;
   try {
     const mount = await loadMount();
     mounted = await mount({
@@ -472,8 +478,18 @@ export const openPlatformFeedback = async (
         // ← 不接这一行，入口就只能点一次。`destroy()` 是幂等的，所以这声通知
         //   只会来一次，不会把下一个实例的句柄误清掉。
         mounted = null;
+        if (releaseExternalOverlay === releaseOverlay) {
+          releaseExternalOverlay = null;
+        }
+        releaseOverlay();
       },
     });
+  } catch (error) {
+    if (releaseExternalOverlay === releaseOverlay) {
+      releaseExternalOverlay = null;
+    }
+    releaseOverlay();
+    throw error;
   } finally {
     opening = false;
   }
