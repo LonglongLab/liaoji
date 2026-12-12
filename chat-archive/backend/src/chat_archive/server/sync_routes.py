@@ -11,6 +11,7 @@ from typing import cast
 from fastapi import FastAPI, Query, Request
 from starlette.concurrency import run_in_threadpool
 
+from chat_archive.domain.tags import MAX_TAG_LENGTH, MAX_TAGS_PER_ENTITY, normalize_tags
 from chat_archive.ports.device_auth import DeviceAuthStore
 from chat_archive.ports.metadata import (
     AccountIdentityMetadataStore,
@@ -352,6 +353,20 @@ def _roster_rows(body: dict[str, object], key: str) -> list[dict[str, object]]:
     return rows
 
 
+def _roster_tags(value: object) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(cast(list[object], value)) > MAX_TAGS_PER_ENTITY:
+        raise RemoteServerError("QUERY_INVALID", "tags 必须是长度合规的字符串数组。")
+    raw_list = cast(list[object], value)
+    cleaned: list[str] = []
+    for item in raw_list:
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > MAX_TAG_LENGTH:
+            raise RemoteServerError("QUERY_INVALID", "tags 包含无效标签项。")
+        cleaned.append(item)
+    return normalize_tags(cleaned)
+
+
 def _roster_input(body: dict[str, object]) -> RosterInput:
     """One slice of an account's address book (record model v8).
 
@@ -368,6 +383,7 @@ def _roster_input(body: dict[str, object]) -> RosterInput:
                 row.get("avatar_blob_id"), required=False, field="avatar_blob_id"
             ),
             updated_at=_roster_updated_at(row.get("updated_at")),
+            tags=_roster_tags(row["tags"]) if "tags" in row else None,
         )
         for row in _roster_rows(body, "identities")
     )

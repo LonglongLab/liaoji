@@ -24,6 +24,7 @@ import {
   accountHeir,
   resolveOpeningAccount,
 } from "@/lib/defaultAccount";
+import { useCapabilityStore } from "@/stores/capabilities";
 import { useRemoteArchiveUiStore } from "@/stores/remoteArchiveUi";
 import { fetchWindowPage, markCursorPage, messagePagePolicy, type MessagePageParam, type BoundedMessagePage } from "@/lib/messageWindow";
 import { installMessageQueryBudget } from "@/lib/messageQueryBudget";
@@ -42,11 +43,21 @@ const validatePageCursor = <T extends { has_more: boolean; next_cursor: string |
   return page;
 };
 
-export const useRemoteArchiveStatusQuery = (api: ArchiveApi) =>
-  useQuery({
+export const REMOTE_STATUS_SEED_STALE_MS = 10_000;
+
+export const useRemoteArchiveStatusQuery = (api: ArchiveApi) => {
+  const capabilities = useCapabilityStore();
+  return useQuery({
     queryKey: ["remote", "status"] as const,
     queryFn: () => api.getRemoteArchiveStatus(),
+    initialData: () => capabilities.remoteStatus ?? undefined,
+    initialDataUpdatedAt: () =>
+      capabilities.remoteStatus !== null ? capabilities.remoteStatusUpdatedAt : undefined,
+    staleTime: computed(() =>
+      capabilities.remoteStatus !== null ? REMOTE_STATUS_SEED_STALE_MS : 0,
+    ),
   });
+};
 
 /**
  * 远程归档的账号维度（记录模型 v3，PSU-2.35b）。
@@ -198,9 +209,15 @@ export const useRemoteConversationsQuery = (
   sourceAccountId: Ref<string | null>,
   filterText: Ref<string> = UNFILTERED,
   retainResults = false,
+  selectedTag?: Ref<string | null>,
 ) => {
-  // 归档、账号和关键词都属于查询键，分页不能混用。
-  const queryKey = computed(() => ["remote", archiveId.value, "conversations", sourceAccountId.value, filterText.value] as const);
+  // 归档、账号、关键词和原生标签都属于查询键，分页不能混用。
+  const queryKey = computed(() => {
+    const tag = selectedTag?.value ?? null;
+    return tag !== null && tag !== ""
+      ? (["remote", archiveId.value, "conversations", sourceAccountId.value, filterText.value, tag] as const)
+      : (["remote", archiveId.value, "conversations", sourceAccountId.value, filterText.value] as const);
+  });
   return useInfiniteQuery<RemoteConversationPage, Error, InfiniteData<RemoteConversationPage>, typeof queryKey.value, string | null>({
     queryKey,
     placeholderData: computed(() => retainResults ? directoryPlaceholder<InfiniteData<RemoteConversationPage, string | null>>(queryKey.value) : undefined),
@@ -208,13 +225,17 @@ export const useRemoteConversationsQuery = (
       () => enabled.value && archiveId.value !== null && archiveId.value !== "",
     ),
     initialPageParam: null,
-    queryFn: async ({ pageParam, queryKey: [, , , account, filter] }): Promise<RemoteConversationPage> => {
+    queryFn: async ({ pageParam, queryKey: key }): Promise<RemoteConversationPage> => {
+      const account = key[3];
+      const filter = key[4];
+      const tag = key[5] ?? null;
       const options: RemoteListOptions = { limit: REMOTE_PAGE_SIZE };
       if (pageParam !== null) options.cursor = pageParam;
       if (account !== null) {
         options.sourceAccountId = account;
       }
       if (filter !== "") options.q = filter;
+      if (tag !== null && tag !== "") options.tag = tag;
       return validatePageCursor(await api.listRemoteConversations(options));
     },
     getNextPageParam: (lastPage) =>

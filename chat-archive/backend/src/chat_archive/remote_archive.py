@@ -19,6 +19,7 @@ from typing import IO, cast
 
 from chat_archive.domain.client_info import SYNC_CLIENT_HEADER, SyncClientInfo
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
+from chat_archive.domain.tags import MatchedMemberTag, normalize_tags
 from chat_archive.http_pool import HttpConnectionPool
 from chat_archive.ports.remote_archive import (
     RemoteAccountsPage,
@@ -586,6 +587,7 @@ class HttpRemoteArchiveClient:
         recent: bool = False,
         after_position: RemoteConversationPosition | None = None,
         query: str | None = None,
+        tag: str | None = None,
         limit: int = 100,
         source_account_id: str | None = None,
     ) -> RemoteConversationPage:
@@ -603,6 +605,8 @@ class HttpRemoteArchiveClient:
             parameters["order"] = "recent"
             if query:
                 parameters["q"] = query
+            if tag:
+                parameters["tag"] = tag
             if after_position is not None:
                 # 两列一起发或都不发，理由同阅读顺序的四列键集。
                 parameters["after_last_created_at"] = str(after_position.last_created_at)
@@ -618,6 +622,7 @@ class HttpRemoteArchiveClient:
         has_more = payload.get("has_more")
         if not isinstance(has_more, bool):
             raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        tag_counts = self._optional_counts_map(payload, "tag_counts")
         if recent:
             raw_position = payload.get("next_position")
             position = None
@@ -628,12 +633,16 @@ class HttpRemoteArchiveClient:
                     conversation_id=self._string(item, "conversation_id"),
                 )
             return RemoteConversationPage(
-                conversations, None, has_more, next_position=position
+                conversations,
+                None,
+                has_more,
+                next_position=position,
+                tag_counts=tag_counts,
             )
         next_id = payload.get("next_conversation_id")
         if next_id is not None and not isinstance(next_id, str):
             raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
-        return RemoteConversationPage(conversations, next_id, has_more)
+        return RemoteConversationPage(conversations, next_id, has_more, tag_counts=tag_counts)
 
     def get_conversation(
         self,
@@ -1586,6 +1595,36 @@ class HttpRemoteArchiveClient:
             server_sequence=message.server_sequence,
         )
 
+    @staticmethod
+    def _optional_counts_map(payload: Mapping[str, object], key: str) -> dict[str, int]:
+        raw = payload.get(key)
+        if raw is None:
+            return {}
+        if not isinstance(raw, Mapping):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        counts: dict[str, int] = {}
+        for k, v in cast(Mapping[str, object], raw).items():
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+            counts[str(k)] = v
+        return counts
+
+    @staticmethod
+    def _optional_matched_member_tag(
+        payload: Mapping[str, object], key: str
+    ) -> MatchedMemberTag | None:
+        raw = payload.get(key)
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        mapping = cast(Mapping[str, object], raw)
+        member_name = mapping.get("member_name")
+        tag = mapping.get("tag")
+        if not isinstance(member_name, str) or not isinstance(tag, str):
+            raise RemoteArchiveError("REMOTE_INVALID_RESPONSE")
+        return MatchedMemberTag(member_name=member_name, tag=tag)
+
     @classmethod
     def _conversation(cls, value: object) -> RemoteConversationSummary:
         item = cls._mapping(value)
@@ -1605,6 +1644,10 @@ class HttpRemoteArchiveClient:
             # 缺席与 null 都收成 None，而 None 是「没有名单」而不是「名单是空的」。
             # 收成 0 就等于替远端声称这个群一个人都没有。
             member_count=cls._optional_count(item, "member_count"),
+            tags=normalize_tags(cls._optional_refs(item, "tags")),
+            matched_member_tag=cls._optional_matched_member_tag(
+                item, "matched_member_tag"
+            ),
         )
 
     @staticmethod

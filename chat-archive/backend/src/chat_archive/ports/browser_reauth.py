@@ -143,9 +143,20 @@ class BrowserReauthStore(Protocol):
         self, session_id: str, purpose: ReauthPurpose, challenge: bytes
     ) -> ReauthChallenge: ...
 
+    def prepare_auth_challenge(
+        self,
+        session_id: str,
+        purpose: Literal["unlock", "manage"],
+        challenge: bytes,
+    ) -> tuple[ReauthChallenge, list[tuple[bytes, tuple[str, ...]]]]: ...
+
     def consume_challenge(
         self, session_id: str, challenge_id: str, purposes: tuple[ReauthPurpose, ...]
     ) -> ReauthChallenge: ...
+
+    def prepare_verification(
+        self, session_id: str, challenge_id: str, purposes: tuple[ReauthPurpose, ...]
+    ) -> tuple[ReauthChallenge, list[StoredPasskey], bytes]: ...
 
     def record_failure(self, session_id: str) -> None: ...
 
@@ -174,9 +185,24 @@ class BrowserReauthStore(Protocol):
         backed_up: bool,
     ) -> ReauthGrantToken | None: ...
 
+    def complete_verification_with_state(
+        self,
+        session_id: str,
+        challenge: ReauthChallenge,
+        *,
+        passkey_id: str,
+        new_sign_count: int,
+        backed_up: bool,
+        existing_grant_value: str | None = None,
+    ) -> tuple[ReauthGrantToken | None, ReauthSessionState]: ...
+
     def unlock_with_password(self, session_id: str) -> ReauthGrantToken:
         """调用方已校验过登录口令：解锁本会话并打开管理用途的新鲜窗口。"""
         ...
+
+    def unlock_with_password_with_state(
+        self, session_id: str
+    ) -> tuple[ReauthGrantToken, ReauthSessionState]: ...
 
     def mark_password_fresh(self, session_id: str) -> None:
         """调用方已校验过登录口令：只打开管理用途的新鲜窗口。"""

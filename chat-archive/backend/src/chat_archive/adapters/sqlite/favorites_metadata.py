@@ -12,6 +12,7 @@ import sqlite3
 import time
 from collections.abc import Sequence
 
+from chat_archive.domain.tags import decode_tags_json, encode_tags_json, sort_tag_counts
 from chat_archive.ports.metadata import (
     FavoriteSyncInput,
     StoredFavoriteArticle,
@@ -51,6 +52,7 @@ def install_favorites_tables(connection: sqlite3.Connection) -> None:
             updated_at INTEGER NOT NULL,
             source_deleted_at INTEGER,
             content_hash TEXT NOT NULL,
+            tags_json TEXT,
             synced_at INTEGER NOT NULL,
             PRIMARY KEY (archive_id, source_account_id, favorite_id)
         )
@@ -115,11 +117,17 @@ def favorites_schema_intact(connection: sqlite3.Connection) -> bool:
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'archive_favorite%'"
         ).fetchall()
     }
-    return {
+    if not {
         "archive_favorites",
         "archive_favorite_attachments",
         "archive_favorite_articles",
-    }.issubset(tables)
+    }.issubset(tables):
+        return False
+    fav_cols = {
+        str(row[1])
+        for row in connection.execute("PRAGMA table_info(archive_favorites)").fetchall()
+    }
+    return "tags_json" in fav_cols
 
 
 def publish_favorites_tx(
@@ -134,7 +142,7 @@ def publish_favorites_tx(
     for item in items:
         existing = connection.execute(
             """
-            SELECT updated_at, source_deleted_at
+            SELECT updated_at, source_deleted_at, tags_json
             FROM archive_favorites
             WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
             """,
@@ -142,6 +150,13 @@ def publish_favorites_tx(
         ).fetchone()
 
         if existing is None or int(item.updated_at) >= int(existing["updated_at"]):
+            # Preserve existing tags when an older v19 sender omits the tags field (`None`);
+            # overwrite/clear explicitly when a v20+ sender supplies a tuple (including empty `()`).
+            resolved_tags_json = (
+                (str(existing["tags_json"]) if existing is not None and existing["tags_json"] is not None else None)
+                if item.tags is None
+                else encode_tags_json(item.tags)
+            )
             # Never erase an existing deleted marker if a stale re-upload lacks it, unless newer update restored it.
             connection.execute(
                 """
@@ -150,8 +165,8 @@ def publish_favorites_tx(
                     type_label, title, summary, content_text, note_html_sanitized,
                     payload_json, source_conversation_uid, source_sender_uid,
                     source_display_name, source_message_key, source_url,
-                    favorited_at, updated_at, source_deleted_at, content_hash, synced_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    favorited_at, updated_at, source_deleted_at, content_hash, tags_json, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(archive_id, source_account_id, favorite_id) DO UPDATE SET
                     fav_type = excluded.fav_type,
                     category = excluded.category,
@@ -170,6 +185,7 @@ def publish_favorites_tx(
                     updated_at = excluded.updated_at,
                     source_deleted_at = excluded.source_deleted_at,
                     content_hash = excluded.content_hash,
+                    tags_json = excluded.tags_json,
                     synced_at = excluded.synced_at
                 """,
                 (
@@ -193,6 +209,7 @@ def publish_favorites_tx(
                     int(item.updated_at),
                     item.source_deleted_at,
                     item.content_hash,
+                    resolved_tags_json,
                     now,
                 ),
             )
@@ -318,6 +335,7 @@ def list_favorites_query(
     source_account_id: str | None = None,
     category: str | None = None,
     q: str | None = None,
+    tag: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
 ) -> StoredFavoritePage:
@@ -340,11 +358,39 @@ def list_favorites_query(
         category_counts[str(row["category"])] = cnt
         total_count += cnt
 
+    tag_count_rows = connection.execute(
+        f"""
+        SELECT je.value AS tag_name, COUNT(*) AS cnt
+        FROM archive_favorites f,
+             json_each(CASE WHEN json_valid(f.tags_json) THEN f.tags_json ELSE '[]' END) AS je
+        WHERE {base_sql} AND f.tags_json IS NOT NULL
+        GROUP BY je.value
+        """,  # noqa: S608
+        base_params,
+    ).fetchall()
+    tag_counts = sort_tag_counts(
+        {
+            str(row["tag_name"]): int(row["cnt"])
+            for row in tag_count_rows
+            if isinstance(row["tag_name"], str) and row["tag_name"].strip()
+        }
+    )
+
     where = list(base_where)
     params: list[object] = list(base_params)
     if category:
         where.append("f.category = ?")
         params.append(category)
+    clean_tag = (tag or "").strip()
+    if clean_tag:
+        where.append(
+            "f.tags_json IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM json_each("
+            "CASE WHEN json_valid(f.tags_json) THEN f.tags_json ELSE '[]' END) AS jt "
+            "WHERE jt.value = ?"
+            ")"
+        )
+        params.append(clean_tag)
     term = (q or "").strip()
     if term:
         like_pat = f"%{_escape_like(term)}%"
@@ -352,12 +398,16 @@ def list_favorites_query(
             "(f.title LIKE ? ESCAPE '\\' OR f.summary LIKE ? ESCAPE '\\' "
             "OR f.content_text LIKE ? ESCAPE '\\' OR COALESCE(f.source_display_name, '') LIKE ? ESCAPE '\\' "
             "OR COALESCE(f.source_url, '') LIKE ? ESCAPE '\\' "
+            "OR (f.tags_json IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM json_each("
+            "CASE WHEN json_valid(f.tags_json) THEN f.tags_json ELSE '[]' END) AS jtq "
+            "WHERE jtq.value LIKE ? ESCAPE '\\')) "
             "OR EXISTS (SELECT 1 FROM archive_favorite_articles a "
             "WHERE a.archive_id = f.archive_id AND a.source_account_id = f.source_account_id "
             "AND a.favorite_id = f.favorite_id AND a.status = 'ready' "
             "AND COALESCE(a.content_text, '') LIKE ? ESCAPE '\\'))"
         )
-        params.extend([like_pat] * 6)
+        params.extend([like_pat] * 7)
 
     parsed_cursor = _parse_cursor(cursor)
     if parsed_cursor is not None:
@@ -374,6 +424,7 @@ def list_favorites_query(
         SELECT f.favorite_id, f.source_account_id, f.fav_type, f.type_label, f.category,
                f.title, f.summary, f.source_display_name, f.source_url, f.favorited_at,
                f.source_conversation_uid, f.source_message_key, f.source_deleted_at,
+               f.tags_json,
                (SELECT COUNT(*) FROM archive_favorite_attachments att
                 WHERE att.archive_id = f.archive_id AND att.source_account_id = f.source_account_id
                   AND att.favorite_id = f.favorite_id AND att.kind != 'html') AS att_count,
@@ -416,6 +467,7 @@ def list_favorites_query(
                 and row["source_message_key"] is not None
             ),
             source_deleted=row["source_deleted_at"] is not None,
+            tags=decode_tags_json(row["tags_json"]),
         )
         for row in page_rows
     )
@@ -434,6 +486,7 @@ def list_favorites_query(
         items=items,
         next_cursor=next_cursor,
         has_more=has_more,
+        tag_counts=tag_counts,
     )
 
 
@@ -528,6 +581,7 @@ def _hydrate_detail(
         ),
         attachments=attachments,
         article_snapshot=article,
+        tags=decode_tags_json(row["tags_json"]),
     )
 
 
@@ -590,3 +644,353 @@ def list_favorites_for_semantic_query(
             (archive_id, clamped),
         ).fetchall()
     return tuple(_hydrate_detail(connection, row) for row in rows)
+
+
+def merge_account_favorites_tx(
+    connection: sqlite3.Connection,
+    archive_id: str,
+    *,
+    loser: str,
+    primary: str,
+) -> int:
+    """Merge loser account favorites, attachments, and article snapshots into primary.
+
+    FK-safe under ``PRAGMA foreign_keys = ON``: inserts/merges parent rows under
+    ``primary`` before copying children, preserves ready blobs and ready article
+    snapshots monotonically regardless of merge order, and removes loser rows in
+    child-before-parent order at the end of the transaction.
+    """
+    if not loser or not primary or loser == primary:
+        return 0
+    loser_rows = connection.execute(
+        """
+        SELECT * FROM archive_favorites
+        WHERE archive_id = ? AND source_account_id = ?
+        ORDER BY favorite_id ASC
+        """,
+        (archive_id, loser),
+    ).fetchall()
+    if not loser_rows:
+        return 0
+
+    for row in loser_rows:
+        fav_id = str(row["favorite_id"])
+        primary_row = connection.execute(
+            """
+            SELECT * FROM archive_favorites
+            WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
+            """,
+            (archive_id, primary, fav_id),
+        ).fetchone()
+        if primary_row is None:
+            connection.execute(
+                """
+                INSERT INTO archive_favorites (
+                    archive_id, source_account_id, favorite_id, fav_type, category,
+                    type_label, title, summary, content_text, note_html_sanitized,
+                    payload_json, source_conversation_uid, source_sender_uid,
+                    source_display_name, source_message_key, source_url,
+                    favorited_at, updated_at, source_deleted_at, content_hash, tags_json, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    archive_id,
+                    primary,
+                    fav_id,
+                    int(row["fav_type"]),
+                    str(row["category"]),
+                    str(row["type_label"]),
+                    str(row["title"]),
+                    str(row["summary"]),
+                    str(row["content_text"]),
+                    row["note_html_sanitized"],
+                    row["payload_json"],
+                    row["source_conversation_uid"],
+                    row["source_sender_uid"],
+                    row["source_display_name"],
+                    row["source_message_key"],
+                    row["source_url"],
+                    int(row["favorited_at"]),
+                    int(row["updated_at"]),
+                    row["source_deleted_at"],
+                    str(row["content_hash"]),
+                    row["tags_json"],
+                    int(row["synced_at"]),
+                ),
+            )
+        else:
+            loser_wins = int(row["updated_at"]) > int(primary_row["updated_at"])
+            winner = row if loser_wins else primary_row
+            fallback = primary_row if loser_wins else row
+            connection.execute(
+                """
+                UPDATE archive_favorites SET
+                    fav_type = ?,
+                    category = ?,
+                    type_label = ?,
+                    title = ?,
+                    summary = ?,
+                    content_text = ?,
+                    note_html_sanitized = ?,
+                    payload_json = ?,
+                    source_conversation_uid = ?,
+                    source_sender_uid = ?,
+                    source_display_name = ?,
+                    source_message_key = ?,
+                    source_url = ?,
+                    favorited_at = ?,
+                    updated_at = ?,
+                    source_deleted_at = ?,
+                    content_hash = ?,
+                    tags_json = ?,
+                    synced_at = ?
+                WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
+                """,
+                (
+                    int(winner["fav_type"]),
+                    str(winner["category"]),
+                    str(winner["type_label"]),
+                    str(winner["title"]),
+                    str(winner["summary"]),
+                    str(winner["content_text"]),
+                    winner["note_html_sanitized"]
+                    if winner["note_html_sanitized"] is not None
+                    else fallback["note_html_sanitized"],
+                    winner["payload_json"]
+                    if winner["payload_json"] is not None
+                    else fallback["payload_json"],
+                    winner["source_conversation_uid"]
+                    if winner["source_conversation_uid"] is not None
+                    else fallback["source_conversation_uid"],
+                    winner["source_sender_uid"]
+                    if winner["source_sender_uid"] is not None
+                    else fallback["source_sender_uid"],
+                    winner["source_display_name"]
+                    if winner["source_display_name"] is not None
+                    else fallback["source_display_name"],
+                    winner["source_message_key"]
+                    if winner["source_message_key"] is not None
+                    else fallback["source_message_key"],
+                    winner["source_url"]
+                    if winner["source_url"] is not None
+                    else fallback["source_url"],
+                    int(winner["favorited_at"]),
+                    int(winner["updated_at"]),
+                    winner["source_deleted_at"],
+                    str(winner["content_hash"]),
+                    winner["tags_json"]
+                    if winner["tags_json"] is not None
+                    else fallback["tags_json"],
+                    max(int(row["synced_at"]), int(primary_row["synced_at"])),
+                    archive_id,
+                    primary,
+                    fav_id,
+                ),
+            )
+
+        # Merge attachments monotonically into primary (preserve already-uploaded blob_id/thumb_blob_id).
+        connection.execute(
+            """
+            INSERT INTO archive_favorite_attachments (
+                archive_id, source_account_id, favorite_id, attachment_id,
+                ordinal, kind, data_id, file_name, mime_type, size,
+                duration_ms, blob_id, thumb_blob_id, cache_status
+            )
+            SELECT archive_id, ?, favorite_id, attachment_id,
+                   ordinal, kind, data_id, file_name, mime_type, size,
+                   duration_ms, blob_id, thumb_blob_id, cache_status
+            FROM archive_favorite_attachments
+            WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
+            ON CONFLICT(archive_id, source_account_id, favorite_id, attachment_id) DO UPDATE SET
+                data_id = COALESCE(archive_favorite_attachments.data_id, excluded.data_id),
+                file_name = COALESCE(archive_favorite_attachments.file_name, excluded.file_name),
+                mime_type = COALESCE(archive_favorite_attachments.mime_type, excluded.mime_type),
+                size = COALESCE(archive_favorite_attachments.size, excluded.size),
+                duration_ms = COALESCE(archive_favorite_attachments.duration_ms, excluded.duration_ms),
+                blob_id = COALESCE(archive_favorite_attachments.blob_id, excluded.blob_id),
+                thumb_blob_id = COALESCE(archive_favorite_attachments.thumb_blob_id, excluded.thumb_blob_id),
+                cache_status = CASE
+                    WHEN archive_favorite_attachments.blob_id IS NOT NULL
+                         OR excluded.blob_id IS NOT NULL THEN 'ready'
+                    ELSE archive_favorite_attachments.cache_status
+                END
+            """,
+            (primary, archive_id, loser, fav_id),
+        )
+
+        # Merge article snapshot monotonically into primary (never downgrade a ready snapshot).
+        loser_art = connection.execute(
+            """
+            SELECT source_url, status, article_title, author, content_html_sanitized,
+                   content_text, failure_reason, fetched_at
+            FROM archive_favorite_articles
+            WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
+            """,
+            (archive_id, loser, fav_id),
+        ).fetchone()
+        if loser_art is not None:
+            primary_art = connection.execute(
+                """
+                SELECT status, fetched_at
+                FROM archive_favorite_articles
+                WHERE archive_id = ? AND source_account_id = ? AND favorite_id = ?
+                """,
+                (archive_id, primary, fav_id),
+            ).fetchone()
+            loser_ready = str(loser_art["status"]) == "ready"
+            primary_ready = primary_art is not None and str(primary_art["status"]) == "ready"
+            should_write = (
+                primary_art is None
+                or (
+                    loser_ready
+                    and (not primary_ready or int(loser_art["fetched_at"]) > int(primary_art["fetched_at"]))
+                )
+                or (
+                    not primary_ready
+                    and not loser_ready
+                    and int(loser_art["fetched_at"]) > int(primary_art["fetched_at"])
+                )
+            )
+            if should_write:
+                connection.execute(
+                    """
+                    INSERT INTO archive_favorite_articles (
+                        archive_id, source_account_id, favorite_id, source_url, status,
+                        article_title, author, content_html_sanitized, content_text,
+                        failure_reason, fetched_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(archive_id, source_account_id, favorite_id) DO UPDATE SET
+                        source_url = excluded.source_url,
+                        status = excluded.status,
+                        article_title = excluded.article_title,
+                        author = excluded.author,
+                        content_html_sanitized = excluded.content_html_sanitized,
+                        content_text = excluded.content_text,
+                        failure_reason = excluded.failure_reason,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    (
+                        archive_id,
+                        primary,
+                        fav_id,
+                        str(loser_art["source_url"]),
+                        str(loser_art["status"]),
+                        loser_art["article_title"],
+                        loser_art["author"],
+                        loser_art["content_html_sanitized"],
+                        loser_art["content_text"],
+                        loser_art["failure_reason"],
+                        int(loser_art["fetched_at"]),
+                    ),
+                )
+
+    # Delete loser child rows first, then parent rows (safe with foreign_keys ON or OFF).
+    connection.execute(
+        "DELETE FROM archive_favorite_attachments WHERE archive_id = ? AND source_account_id = ?",
+        (archive_id, loser),
+    )
+    connection.execute(
+        "DELETE FROM archive_favorite_articles WHERE archive_id = ? AND source_account_id = ?",
+        (archive_id, loser),
+    )
+    connection.execute(
+        "DELETE FROM archive_favorites WHERE archive_id = ? AND source_account_id = ?",
+        (archive_id, loser),
+    )
+    return len(loser_rows)
+
+
+def rehome_favorite_conversation_tx(
+    connection: sqlite3.Connection,
+    archive_id: str,
+    *,
+    loser: str,
+    primary: str,
+) -> int:
+    """Rewrite favorite source_conversation_uid references from loser to primary conversation."""
+    if not loser or not primary or loser == primary:
+        return 0
+    cursor = connection.execute(
+        """
+        UPDATE archive_favorites
+        SET source_conversation_uid = ?
+        WHERE archive_id = ? AND source_conversation_uid = ?
+        """,
+        (primary, archive_id, loser),
+    )
+    return int(cursor.rowcount)
+
+
+def has_unreconciled_merged_favorites(connection: sqlite3.Connection) -> bool:
+    """Fast read-only probe for favorites stranded under loser accounts or loser conversations."""
+    if connection.execute("SELECT 1 FROM archive_favorites LIMIT 1").fetchone() is None:
+        return False
+    acct_hit = connection.execute(
+        """
+        SELECT 1
+        FROM archive_account_links AS l
+        WHERE l.source_account_id <> l.primary_account_id
+          AND EXISTS (
+              SELECT 1 FROM archive_favorites AS f
+              WHERE f.archive_id = l.archive_id AND f.source_account_id = l.source_account_id
+          )
+        LIMIT 1
+        """
+    ).fetchone()
+    if acct_hit is not None:
+        return True
+    conv_hit = connection.execute(
+        """
+        SELECT 1
+        FROM archive_favorites AS f
+        JOIN archive_conversation_links AS l
+          ON l.archive_id = f.archive_id AND l.conversation_id = f.source_conversation_uid
+        WHERE f.source_conversation_uid IS NOT NULL
+          AND l.conversation_id <> l.primary_conversation_id
+        LIMIT 1
+        """
+    ).fetchone()
+    return conv_hit is not None
+
+
+def reconcile_merged_favorites_tx(connection: sqlite3.Connection) -> tuple[int, int]:
+    """Idempotently self-heal stranded favorites across already-converged account/conversation links."""
+    moved_favorites = 0
+    pairs = connection.execute(
+        """
+        SELECT l.archive_id, l.source_account_id, l.primary_account_id
+        FROM archive_account_links AS l
+        WHERE l.source_account_id <> l.primary_account_id
+          AND EXISTS (
+              SELECT 1 FROM archive_favorites AS f
+              WHERE f.archive_id = l.archive_id AND f.source_account_id = l.source_account_id
+          )
+        ORDER BY l.archive_id ASC, l.source_account_id ASC
+        """
+    ).fetchall()
+    for row in pairs:
+        moved_favorites += merge_account_favorites_tx(
+            connection,
+            str(row["archive_id"]),
+            loser=str(row["source_account_id"]),
+            primary=str(row["primary_account_id"]),
+        )
+    conv_cursor = connection.execute(
+        """
+        UPDATE archive_favorites
+        SET source_conversation_uid = (
+            SELECT l.primary_conversation_id
+            FROM archive_conversation_links AS l
+            WHERE l.archive_id = archive_favorites.archive_id
+              AND l.conversation_id = archive_favorites.source_conversation_uid
+        )
+        WHERE source_conversation_uid IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM archive_conversation_links AS l
+              WHERE l.archive_id = archive_favorites.archive_id
+                AND l.conversation_id = archive_favorites.source_conversation_uid
+                AND l.conversation_id <> l.primary_conversation_id
+          )
+        """
+    )
+    return moved_favorites, int(conv_cursor.rowcount)

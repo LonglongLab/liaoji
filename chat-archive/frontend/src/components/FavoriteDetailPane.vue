@@ -42,6 +42,7 @@ const emit = defineEmits<{
   exportSingle: [favoriteId: string];
   fetchArticle: [favoriteId: string];
   retryDetail: [];
+  selectTag: [tag: string];
 }>();
 
 const noteHtmlRef = ref<HTMLElement | null>(null);
@@ -375,6 +376,23 @@ const onJumpSource = (): void => {
             <span v-if="detail.source_display_name">
               来自：<span data-feedback-mask="conversation-name">{{ detail.source_display_name }}</span>
             </span>
+          </div>
+          <div
+            v-if="(detail.tags?.length ?? 0) > 0"
+            class="fav-detail-tags"
+            role="group"
+            aria-label="收藏标签"
+          >
+            <button
+              v-for="tag in detail.tags"
+              :key="tag"
+              type="button"
+              class="fav-detail-tag-btn"
+              data-feedback-action="按标签筛选"
+              @click="emit('selectTag', tag)"
+            >
+              # <span data-feedback-mask="message-preview">{{ tag }}</span>
+            </button>
           </div>
         </header>
 

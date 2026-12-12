@@ -8,16 +8,19 @@ import { capabilityState } from "@/lib/capabilities";
 import { openDiagnosticFeedback } from "@/lib/diagnosticFeedback";
 import { useCapabilityStore } from "@/stores/capabilities";
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** `true` 时使用紧凑文案「反馈 ›」（适用于 `bar` 横条）；默认「排查并反馈 ›」。 */
     compact?: boolean;
     /** `true` 时不附加左侧 6px 句末留白（适用于无正文段落的独立行）。 */
     standalone?: boolean;
+    /** 当前报错提示的后端稳定错误代号（可选，用于后端未记录最近故障时的前端兜底）。 */
+    errorCode?: string | null;
   }>(),
   {
     compact: false,
     standalone: false,
+    errorCode: null,
   },
 );
 
@@ -41,7 +44,10 @@ const handleClick = async (): Promise<void> => {
   busy.value = true;
   emit("opened");
   try {
-    await openDiagnosticFeedback(api, router, { forceBug: true });
+    await openDiagnosticFeedback(api, router, {
+      forceBug: true,
+      ...(props.errorCode !== null ? { errorCode: props.errorCode } : {}),
+    });
   } catch {
     // 反馈浮层加载或挂载失败时静默兜底，避免未捕获 Promise 拒绝。
   } finally {

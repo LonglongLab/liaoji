@@ -51,10 +51,14 @@ from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.adapters.sqlite.favorites_metadata import (
     favorites_schema_intact,
     get_favorite_query,
+    has_unreconciled_merged_favorites,
     install_favorites_tables,
     list_favorites_for_semantic_query,
     list_favorites_query,
+    merge_account_favorites_tx,
     publish_favorites_tx,
+    reconcile_merged_favorites_tx,
+    rehome_favorite_conversation_tx,
 )
 from chat_archive.adapters.sqlite.guards import (
     DEFAULT_STATEMENT_ABORT_SECONDS,
@@ -64,11 +68,17 @@ from chat_archive.adapters.sqlite.schema_version import (
     METADATA_SCHEMA_VERSION,
     ensure_sqlite_schema_version,
 )
-from chat_archive.directory_match import register_directory_match
+from chat_archive.directory_match import first_matching_tag, register_directory_match
 from chat_archive.domain.forward_media import card_media_refs, media_publication
 from chat_archive.domain.identity import thumbnail_blob_id
 from chat_archive.domain.preview import conversation_preview
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
+from chat_archive.domain.tags import (
+    MatchedMemberTag,
+    decode_tags_json,
+    encode_tags_json,
+    sort_tag_counts,
+)
 from chat_archive.ports.metadata import (
     AccountInput,
     ArchiveAccountsSnapshot,
@@ -204,7 +214,7 @@ _CONVERSATION_MERGE_TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # 旗子只是对事实的一次记忆；判据要看事实。列留在表里不再读写。
 #
 # `{account}` 留给调用方：结算按账号进行（`_settle_conversation_merges`），
-# 进度问的是整个归档（`merge_backlog`）。参数个数 = `_CONVERSATION_OWED_TABLES` 的长度。
+# 进度问的是整个归档（`merge_backlog`）。参数个数 = `_CONVERSATION_OWED_TABLES` 的长度 + 1（含 `archive_favorites`）。
 _CONVERSATION_OWED_TABLES: tuple[str, ...] = (
     "archive_conversation_state",
     *(table for table, _ in _CONVERSATION_MERGE_TABLES),
@@ -212,9 +222,15 @@ _CONVERSATION_OWED_TABLES: tuple[str, ...] = (
 _CONVERSATION_MOVE_OWED_SQL = (
     "l.conversation_id <> l.primary_conversation_id AND ("
     + " OR ".join(
-        f"EXISTS (SELECT 1 FROM {table} AS t WHERE t.archive_id = l.archive_id "
-        "AND t.conversation_id = l.conversation_id{account})"
-        for table in _CONVERSATION_OWED_TABLES
+        [
+            *(
+                f"EXISTS (SELECT 1 FROM {table} AS t WHERE t.archive_id = l.archive_id "
+                "AND t.conversation_id = l.conversation_id{account})"
+                for table in _CONVERSATION_OWED_TABLES
+            ),
+            "EXISTS (SELECT 1 FROM archive_favorites AS t WHERE t.archive_id = l.archive_id "
+            "AND t.source_conversation_uid = l.conversation_id{account})",
+        ]
     )
     + ")"
 )
@@ -265,13 +281,19 @@ _logger = logging.getLogger(__name__)
 # 账号下各有一行，**联进来会把状态行乘上账号数**——而外面正在 `SUM(message_count)`，
 # 真机上就这样把 3 / 32 / 46 报成了 6 / 64 / 92。所以那一支改用 EXISTS 问
 # 「有没有一行像」，行数一个都不多。
-_CONTACT_MATCH_JOINED_SQL = "directory_match(ci.display_name, ci.remark, ?) = 1"
+_CONTACT_MATCH_JOINED_SQL = (
+    "(directory_match(ci.display_name, ci.remark, ?) = 1 "
+    "OR (COALESCE(c.is_group, 0) = 0 AND directory_tags_match(ci.tags_json, ?) = 1))"
+)
 _CONTACT_MATCH_EXISTS_SQL = """EXISTS (
         SELECT 1
         FROM archive_identities AS ci
         WHERE ci.archive_id = s.archive_id
           AND ci.uid = pf.contact_uid
-          AND directory_match(ci.display_name, ci.remark, ?) = 1
+          AND (
+              directory_match(ci.display_name, ci.remark, ?) = 1
+              OR (COALESCE(c.is_group, 0) = 0 AND directory_tags_match(ci.tags_json, ?) = 1)
+          )
     )"""
 _NAME_FILTER_SQL = """(
     directory_match(c.display_name, s.conversation_id, ?) = 1
@@ -286,16 +308,42 @@ _NAME_FILTER_SQL = """(
         WHERE m.archive_id = s.archive_id
           AND m.conversation_id = s.conversation_id
           {scope}
-          AND directory_member_match(
-            m.display_name,
-            m.group_alias,
-            mi.display_name,
-            mi.remark,
-            ?
-          ) = 1
+          AND (
+              directory_member_match(
+                m.display_name,
+                m.group_alias,
+                mi.display_name,
+                mi.remark,
+                ?
+              ) = 1
+              OR (COALESCE(c.is_group, 0) = 1 AND directory_tags_match(mi.tags_json, ?) = 1)
+          )
     )
 )"""
-_NAME_FILTER_PATTERNS = 3
+_NAME_FILTER_PATTERNS = 5
+_CONTACT_TAG_JOINED_SQL = "(COALESCE(c.is_group, 0) = 0 AND directory_tags_has_exact(ci.tags_json, ?) = 1)"
+_CONTACT_TAG_EXISTS_SQL = """(COALESCE(c.is_group, 0) = 0 AND EXISTS (
+        SELECT 1
+        FROM archive_identities AS ci
+        WHERE ci.archive_id = s.archive_id
+          AND ci.uid = pf.contact_uid
+          AND directory_tags_has_exact(ci.tags_json, ?) = 1
+    ))"""
+_TAG_FILTER_SQL = """(
+    {contact_tag}
+    OR (COALESCE(c.is_group, 0) = 1 AND EXISTS (
+        SELECT 1
+        FROM archive_conversation_members AS m
+        JOIN archive_identities AS mi
+          ON mi.archive_id = m.archive_id
+         AND mi.source_account_id = m.source_account_id
+         AND mi.uid = m.member_uid
+        WHERE m.archive_id = s.archive_id
+          AND m.conversation_id = s.conversation_id
+          {scope}
+          AND directory_tags_has_exact(mi.tags_json, ?) = 1
+    ))
+)"""
 
 
 
@@ -627,6 +675,7 @@ class SQLiteMetadataStore:
         # finalize self-check compares against what actually landed.
         self._portable_imports: dict[str, PortableImportState] = {}
         self._schema_version = self._initialize()
+        self._reconcile_merged_favorites()
         # 检索索引住在自己的库里（PSU-2.45），缺省与归档库并排。这个参数说的是
         # **放在哪**，不是**要不要**：一个能答 `search_page` 却其实没有索引的
         # store，会让 `record_model_version` 报 7 而请求打进来就炸——能力探测问的
@@ -784,6 +833,7 @@ class SQLiteMetadataStore:
             and "last_message_type" in _cols("archive_conversation_state")
             and bool(_cols("forward_media_publications"))
             and "semantic_change_sequence" in _cols("archive_transcripts")
+            and "tags_json" in _cols("archive_identities")
             and favorites_schema_intact(connection)
         )
 
@@ -798,8 +848,29 @@ class SQLiteMetadataStore:
             migrations=(
                 (2, self._install_transcript_change_sequence),
                 (3, install_favorites_tables),
+                (4, self._install_tags_columns),
             ),
         )
+
+    def _reconcile_merged_favorites(self) -> None:
+        """Self-heal favorites stranded under already-merged loser accounts or conversations."""
+        with closing(self._connect()) as connection:
+            if not has_unreconciled_merged_favorites(connection):
+                return
+        with self._writer_lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                moved_favorites, rewritten_conversations = reconcile_merged_favorites_tx(connection)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        if moved_favorites or rewritten_conversations:
+            _logger.info(
+                "reconciled merged favorites on startup: moved_favorites=%d rewritten_conversations=%d",
+                moved_favorites,
+                rewritten_conversations,
+            )
 
     def _apply_baseline_schema(self, connection: sqlite3.Connection) -> None:
         # Execute each DDL statement individually inside the caller's active
@@ -969,6 +1040,7 @@ class SQLiteMetadataStore:
                 display_name TEXT NOT NULL,
                 remark TEXT,
                 avatar_blob_id TEXT,
+                tags_json TEXT,
                 source_updated_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (archive_id, source_account_id, uid)
@@ -1137,6 +1209,17 @@ class SQLiteMetadataStore:
         self._migrate_conversation_state(connection)
         self._install_transcript_change_sequence(connection)
         install_favorites_tables(connection)
+        self._install_tags_columns(connection)
+
+    @staticmethod
+    def _install_tags_columns(connection: sqlite3.Connection) -> None:
+        """v4 (PSU-2.325): add nullable tags_json columns to identities & favorites."""
+        for table in ("archive_identities", "archive_favorites"):
+            columns = {
+                str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if columns and "tags_json" not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN tags_json TEXT")
 
     @staticmethod
     def _install_transcript_change_sequence(connection: sqlite3.Connection) -> None:
@@ -2902,7 +2985,10 @@ class SQLiteMetadataStore:
 
     @staticmethod
     def _state_conversation(
-        row: sqlite3.Row, *, member_count: int | None = None
+        row: sqlite3.Row,
+        *,
+        member_count: int | None = None,
+        matched_member_tag: MatchedMemberTag | None = None,
     ) -> ConversationSummary:
         """One browse-order list line, off the materialised state.
 
@@ -2916,13 +3002,17 @@ class SQLiteMetadataStore:
         honest gap the local end fills and this one cannot.
         """
         message_type = _optional_text(row["last_message_type"])
+        row_keys = set(row.keys())
+        raw_tags = row["contact_tags_json"] if "contact_tags_json" in row_keys else None
+        is_group = None if row["is_group"] is None else bool(row["is_group"])
+        tags = () if is_group else decode_tags_json(raw_tags)
         return ConversationSummary(
             conversation_id=str(row["conversation_id"]),
             message_count=int(row["message_count"]),
             last_created_at=int(row["last_created_at"]),
             last_server_sequence=int(row["last_server_sequence"]),
             display_name=_optional_text(row["display_name"]),
-            is_group=None if row["is_group"] is None else bool(row["is_group"]),
+            is_group=is_group,
             source_account_id=_optional_text(row["source_account_id"]),
             last_message_type=message_type,
             last_message_preview=conversation_preview(
@@ -2938,7 +3028,184 @@ class SQLiteMetadataStore:
             # 成员数只有详情读会去数：列表一页 100 行,每行一次 COUNT 是在为一个
             # 列表上根本不显示的数字付钱。
             member_count=member_count,
+            tags=tags,
+            matched_member_tag=matched_member_tag,
         )
+
+    @staticmethod
+    def _conversation_tag_counts(
+        connection: sqlite3.Connection,
+        archive_id: str,
+        source_account_id: str | None,
+    ) -> dict[str, int]:
+        """Count distinct conversations (direct + member-tagged groups) per contact tag."""
+        if source_account_id is not None:
+            rows = connection.execute(
+                """
+                SELECT tag_name, COUNT(DISTINCT conversation_id) AS cnt
+                FROM (
+                    SELECT s.conversation_id AS conversation_id, je.value AS tag_name
+                    FROM archive_conversation_state AS s
+                    LEFT JOIN archive_conversations AS c
+                      ON c.archive_id = s.archive_id
+                     AND c.conversation_id = s.conversation_id
+                    JOIN archive_conversation_profiles AS pf
+                      ON pf.archive_id = s.archive_id
+                     AND pf.source_account_id = s.source_account_id
+                     AND pf.conversation_id = s.conversation_id
+                    JOIN archive_identities AS ci
+                      ON ci.archive_id = s.archive_id
+                     AND ci.source_account_id = s.source_account_id
+                     AND ci.uid = pf.contact_uid
+                    JOIN json_each(
+                      CASE WHEN json_valid(ci.tags_json) THEN ci.tags_json ELSE '[]' END
+                    ) AS je
+                    WHERE s.archive_id = ?
+                      AND s.source_account_id = ?
+                      AND COALESCE(c.is_group, 0) = 0
+                      AND ci.tags_json IS NOT NULL
+                    UNION
+                    SELECT s.conversation_id AS conversation_id, je.value AS tag_name
+                    FROM archive_conversation_state AS s
+                    LEFT JOIN archive_conversations AS c
+                      ON c.archive_id = s.archive_id
+                     AND c.conversation_id = s.conversation_id
+                    JOIN archive_conversation_members AS m
+                      ON m.archive_id = s.archive_id
+                     AND m.source_account_id = s.source_account_id
+                     AND m.conversation_id = s.conversation_id
+                    JOIN archive_identities AS mi
+                      ON mi.archive_id = m.archive_id
+                     AND mi.source_account_id = m.source_account_id
+                     AND mi.uid = m.member_uid
+                    JOIN json_each(
+                      CASE WHEN json_valid(mi.tags_json) THEN mi.tags_json ELSE '[]' END
+                    ) AS je
+                    WHERE s.archive_id = ?
+                      AND s.source_account_id = ?
+                      AND COALESCE(c.is_group, 0) = 1
+                      AND mi.tags_json IS NOT NULL
+                )
+                GROUP BY tag_name
+                """,
+                (archive_id, source_account_id, archive_id, source_account_id),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT tag_name, COUNT(DISTINCT conversation_id) AS cnt
+                FROM (
+                    SELECT s.conversation_id AS conversation_id, je.value AS tag_name
+                    FROM archive_conversation_state AS s
+                    LEFT JOIN archive_conversations AS c
+                      ON c.archive_id = s.archive_id
+                     AND c.conversation_id = s.conversation_id
+                    JOIN archive_conversation_profiles AS pf
+                      ON pf.archive_id = s.archive_id
+                     AND pf.conversation_id = s.conversation_id
+                    JOIN archive_identities AS ci
+                      ON ci.archive_id = s.archive_id
+                     AND ci.uid = pf.contact_uid
+                    JOIN json_each(
+                      CASE WHEN json_valid(ci.tags_json) THEN ci.tags_json ELSE '[]' END
+                    ) AS je
+                    WHERE s.archive_id = ?
+                      AND COALESCE(c.is_group, 0) = 0
+                      AND ci.tags_json IS NOT NULL
+                    UNION
+                    SELECT s.conversation_id AS conversation_id, je.value AS tag_name
+                    FROM archive_conversation_state AS s
+                    LEFT JOIN archive_conversations AS c
+                      ON c.archive_id = s.archive_id
+                     AND c.conversation_id = s.conversation_id
+                    JOIN archive_conversation_members AS m
+                      ON m.archive_id = s.archive_id
+                     AND m.conversation_id = s.conversation_id
+                    JOIN archive_identities AS mi
+                      ON mi.archive_id = m.archive_id
+                     AND mi.source_account_id = m.source_account_id
+                     AND mi.uid = m.member_uid
+                    JOIN json_each(
+                      CASE WHEN json_valid(mi.tags_json) THEN mi.tags_json ELSE '[]' END
+                    ) AS je
+                    WHERE s.archive_id = ?
+                      AND COALESCE(c.is_group, 0) = 1
+                      AND mi.tags_json IS NOT NULL
+                )
+                GROUP BY tag_name
+                """,
+                (archive_id, archive_id),
+            ).fetchall()
+        return sort_tag_counts(
+            {
+                str(row["tag_name"]): int(row["cnt"])
+                for row in rows
+                if isinstance(row["tag_name"], str) and row["tag_name"].strip()
+            }
+        )
+
+    @staticmethod
+    def _resolve_matched_member_tags(
+        connection: sqlite3.Connection,
+        archive_id: str,
+        source_account_id: str | None,
+        group_conversation_ids: Sequence[str],
+        *,
+        query: str | None,
+        tag: str | None,
+    ) -> dict[str, MatchedMemberTag]:
+        """Resolve member-tag hint for group rows when filtering by tag or query."""
+        clean_tag = (tag or "").strip()
+        clean_query = (query or "").strip()
+        if not group_conversation_ids or (not clean_tag and not clean_query):
+            return {}
+        placeholders = ",".join("?" for _ in group_conversation_ids)
+        params: list[object] = [archive_id, *group_conversation_ids]
+        account_clause = ""
+        if source_account_id is not None:
+            account_clause = "AND m.source_account_id = ?"
+            params.append(source_account_id)
+        rows = connection.execute(
+            f"""
+            SELECT m.conversation_id, m.member_uid, m.display_name AS member_name,
+                   m.group_alias, mi.display_name AS contact_name, mi.remark, mi.tags_json
+            FROM archive_conversation_members AS m
+            JOIN archive_identities AS mi
+              ON mi.archive_id = m.archive_id
+             AND mi.source_account_id = m.source_account_id
+             AND mi.uid = m.member_uid
+            WHERE m.archive_id = ?
+              AND m.conversation_id IN ({placeholders})
+              {account_clause}
+              AND mi.tags_json IS NOT NULL
+            ORDER BY m.conversation_id ASC, m.is_self ASC, m.member_uid ASC
+            """,  # noqa: S608
+            params,
+        ).fetchall()
+        matched: dict[str, MatchedMemberTag] = {}
+        for row in rows:
+            conv_id = str(row["conversation_id"])
+            if conv_id in matched:
+                continue
+            tags = decode_tags_json(row["tags_json"])
+            if not tags:
+                continue
+            hit_tag: str | None = None
+            if clean_tag and clean_tag in tags:
+                hit_tag = clean_tag
+            elif clean_query:
+                hit_tag = first_matching_tag(tags, clean_query)
+            if hit_tag is None:
+                continue
+            member_label = (
+                _optional_text(row["remark"])
+                or _optional_text(row["contact_name"])
+                or _optional_text(row["group_alias"])
+                or _optional_text(row["member_name"])
+                or str(row["member_uid"])
+            )
+            matched[conv_id] = MatchedMemberTag(member_name=member_label, tag=hit_tag)
+        return matched
 
     def list_conversations_by_recency(
         self,
@@ -2948,6 +3215,7 @@ class SQLiteMetadataStore:
         limit: int,
         source_account_id: str | None = None,
         query: str | None = None,
+        tag: str | None = None,
     ) -> RecentConversationPage:
         """The conversation list as a person reads it: most recently active first.
 
@@ -2957,19 +3225,19 @@ class SQLiteMetadataStore:
         sequence. Because the two columns run in opposite directions the keyset
         cannot be a row-value comparison; it is spelled out instead.
 
-        ``query`` matches the conversation's name, and its opaque id — because
-        the id is what the list *displays* when the name stream has not reached
-        that conversation, and a row you can see has to be a row you can find.
-        The local list additionally matches contact remarks and group members;
-        this end has neither, so it matches on less rather than pretending the
-        two searches are the same one.
+        ``query`` matches the conversation's name, opaque id, contact names/remarks/tags,
+        and group member names/remarks/tags; ``tag`` filters by exact contact native tag.
         """
         if limit <= 0 or limit > 500:
             raise MetadataValidationError("invalid conversation limit")
         if source_account_id == "":
             raise MetadataValidationError("account filter must be non-empty")
+        clean_tag = (tag or "").strip() or None
         with closing(self._connect()) as connection:
             source_account_id = self._as_read_account(
+                connection, archive_id, source_account_id
+            )
+            tag_counts = self._conversation_tag_counts(
                 connection, archive_id, source_account_id
             )
             conditions: list[str] = ["s.archive_id = ?"]
@@ -2984,8 +3252,9 @@ class SQLiteMetadataStore:
             if source_account_id is not None:
                 conditions.append("s.source_account_id = ?")
                 parameters.append(source_account_id)
-            if query:
+            if query or clean_tag:
                 register_directory_match(connection)
+            if query:
                 conditions.append(
                     _NAME_FILTER_SQL.format(
                         scope=account_scope,
@@ -2997,8 +3266,20 @@ class SQLiteMetadataStore:
                     )
                 )
                 # 与本机 `conversations_page` 共用同一套 `directory_match` 匹配口径
-                # （字面 + 拼音 + 群成员），同时保持远端最近活跃序键集游标不变。
+                # （字面 + 拼音 + 群成员 + 联系人原生标签），同时保持远端最近活跃序键集游标不变。
                 parameters.extend((query,) * _NAME_FILTER_PATTERNS)
+            if clean_tag:
+                conditions.append(
+                    _TAG_FILTER_SQL.format(
+                        scope=account_scope,
+                        contact_tag=(
+                            _CONTACT_TAG_JOINED_SQL
+                            if source_account_id is not None
+                            else _CONTACT_TAG_EXISTS_SQL
+                        ),
+                    )
+                )
+                parameters.extend((clean_tag, clean_tag))
             # The rolled-up list compares the *aggregate* activity time, so the
             # keyset has to name it by its select alias rather than by the column.
             # Same predicate, same three parameters, one column expression apart.
@@ -3029,7 +3310,8 @@ class SQLiteMetadataStore:
                            pf.announcement AS announcement,
                            pf.my_group_alias AS my_group_alias,
                            c.display_name AS display_name,
-                           c.is_group AS is_group
+                           c.is_group AS is_group,
+                           ci.tags_json AS contact_tags_json
                     FROM archive_conversation_state AS s
                     LEFT JOIN archive_conversations AS c
                         ON c.archive_id = s.archive_id
@@ -3040,7 +3322,7 @@ class SQLiteMetadataStore:
                         ON pf.archive_id = s.archive_id
                        AND pf.source_account_id = s.source_account_id
                        AND pf.conversation_id = s.conversation_id
-                    -- 单聊对面那个人的身份，名字过滤要匹配它的名字与备注。
+                    -- 单聊对面那个人的身份，名字过滤要匹配它的名字、备注与原生标签。
                     LEFT JOIN archive_identities AS ci
                         ON ci.archive_id = s.archive_id
                        AND ci.uid = pf.contact_uid
@@ -3073,7 +3355,16 @@ class SQLiteMetadataStore:
                            pf.announcement AS announcement,
                            pf.my_group_alias AS my_group_alias,
                            c.display_name AS display_name,
-                           c.is_group AS is_group
+                           c.is_group AS is_group,
+                           (
+                               SELECT ci_sub.tags_json
+                               FROM archive_identities AS ci_sub
+                               WHERE ci_sub.archive_id = s.archive_id
+                                 AND ci_sub.uid = pf.contact_uid
+                                 AND ci_sub.tags_json IS NOT NULL
+                               ORDER BY ci_sub.source_updated_at DESC
+                               LIMIT 1
+                           ) AS contact_tags_json
                     FROM archive_conversation_state AS s
                     LEFT JOIN (
                         SELECT archive_id, conversation_id, display_name,
@@ -3117,8 +3408,35 @@ class SQLiteMetadataStore:
                     """,
                     (*parameters, *keyset_parameters, limit + 1),
                 ).fetchall()
-        has_more = len(rows) > limit
-        conversations = tuple(self._state_conversation(row) for row in rows[:limit])
+            has_more = len(rows) > limit
+            page_rows = rows[:limit]
+            group_ids = [
+                str(r["conversation_id"]) for r in page_rows if bool(r["is_group"])
+            ]
+            member_tag_hints = self._resolve_matched_member_tags(
+                connection,
+                archive_id,
+                source_account_id,
+                group_ids,
+                query=query,
+                tag=clean_tag,
+            )
+        conversations_list = [
+            self._state_conversation(
+                row,
+                matched_member_tag=member_tag_hints.get(str(row["conversation_id"])),
+            )
+            for row in page_rows
+        ]
+        # 单页命中按标签筛选或搜索时，对齐微信原生体验：直接带标签的单聊联系人排在
+        # 通过成员标签关联命中的群聊之前；分页结果（has_more / after）保留严格键集序。
+        if (clean_tag or query) and after is None and not has_more:
+            conversations_list.sort(
+                key=lambda item: (
+                    1 if (item.is_group and item.matched_member_tag is not None) else 0
+                )
+            )
+        conversations = tuple(conversations_list)
         next_position = None
         if conversations:
             last = conversations[-1]
@@ -3126,7 +3444,9 @@ class SQLiteMetadataStore:
                 last_created_at=last.last_created_at,
                 conversation_id=last.conversation_id,
             )
-        return RecentConversationPage(conversations, next_position, has_more)
+        return RecentConversationPage(
+            conversations, next_position, has_more, tag_counts=tag_counts
+        )
 
     def get_conversation(
         self,
@@ -3176,7 +3496,8 @@ class SQLiteMetadataStore:
                            pf.announcement AS announcement,
                            pf.my_group_alias AS my_group_alias,
                            c.display_name AS display_name,
-                           c.is_group AS is_group
+                           c.is_group AS is_group,
+                           ci.tags_json AS contact_tags_json
                     FROM archive_conversation_state AS s
                     LEFT JOIN archive_conversations AS c
                         ON c.archive_id = s.archive_id
@@ -3214,7 +3535,16 @@ class SQLiteMetadataStore:
                            pf.announcement AS announcement,
                            pf.my_group_alias AS my_group_alias,
                            c.display_name AS display_name,
-                           c.is_group AS is_group
+                           c.is_group AS is_group,
+                           (
+                               SELECT ci_sub.tags_json
+                               FROM archive_identities AS ci_sub
+                               WHERE ci_sub.archive_id = s.archive_id
+                                 AND ci_sub.uid = pf.contact_uid
+                                 AND ci_sub.tags_json IS NOT NULL
+                               ORDER BY ci_sub.source_updated_at DESC
+                               LIMIT 1
+                           ) AS contact_tags_json
                     FROM archive_conversation_state AS s
                     LEFT JOIN (
                         SELECT archive_id, conversation_id, display_name,
@@ -3931,6 +4261,7 @@ class SQLiteMetadataStore:
                 "WHERE archive_id = ? AND source_account_id = ?",
                 (primary, archive_id, loser),
             )
+        merge_account_favorites_tx(connection, archive_id, loser=loser, primary=primary)
 
     _RECORD_COLUMNS = (
         "record_key, conversation_id, created_at, content_text, "
@@ -4473,6 +4804,9 @@ class SQLiteMetadataStore:
                 "WHERE archive_id = ? AND conversation_id = ?",
                 (archive_id, loser),
             )
+            rehome_favorite_conversation_tx(
+                connection, archive_id, loser=loser, primary=primary
+            )
             connection.commit()
         except Exception:
             connection.rollback()
@@ -4899,34 +5233,72 @@ class SQLiteMetadataStore:
                     {item.conversation_id for item in roster.members}
                     | {item.conversation_id for item in roster.conversations},
                 )
-                connection.executemany(
-                    """
-                    INSERT INTO archive_identities(
-                        archive_id, source_account_id, uid, display_name, remark,
-                        avatar_blob_id, source_updated_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(archive_id, source_account_id, uid) DO UPDATE SET
-                        display_name = excluded.display_name,
-                        remark = excluded.remark,
-                        avatar_blob_id = excluded.avatar_blob_id,
-                        source_updated_at = excluded.source_updated_at,
-                        updated_at = excluded.updated_at
-                    WHERE excluded.source_updated_at >= archive_identities.source_updated_at
-                    """,
-                    [
-                        (
-                            archive_id,
-                            read_account_id,
-                            item.uid,
-                            item.display_name,
-                            item.remark,
-                            item.avatar_blob_id,
-                            item.updated_at,
-                            now,
-                        )
-                        for item in roster.identities
-                    ],
-                )
+                tagged_identities = [
+                    item for item in roster.identities if item.tags is not None
+                ]
+                legacy_identities = [
+                    item for item in roster.identities if item.tags is None
+                ]
+                if tagged_identities:
+                    connection.executemany(
+                        """
+                        INSERT INTO archive_identities(
+                            archive_id, source_account_id, uid, display_name, remark,
+                            avatar_blob_id, tags_json, source_updated_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(archive_id, source_account_id, uid) DO UPDATE SET
+                            display_name = excluded.display_name,
+                            remark = excluded.remark,
+                            avatar_blob_id = excluded.avatar_blob_id,
+                            tags_json = excluded.tags_json,
+                            source_updated_at = excluded.source_updated_at,
+                            updated_at = excluded.updated_at
+                        WHERE excluded.source_updated_at >= archive_identities.source_updated_at
+                        """,
+                        [
+                            (
+                                archive_id,
+                                read_account_id,
+                                item.uid,
+                                item.display_name,
+                                item.remark,
+                                item.avatar_blob_id,
+                                encode_tags_json(item.tags),
+                                item.updated_at,
+                                now,
+                            )
+                            for item in tagged_identities
+                        ],
+                    )
+                if legacy_identities:
+                    connection.executemany(
+                        """
+                        INSERT INTO archive_identities(
+                            archive_id, source_account_id, uid, display_name, remark,
+                            avatar_blob_id, source_updated_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(archive_id, source_account_id, uid) DO UPDATE SET
+                            display_name = excluded.display_name,
+                            remark = excluded.remark,
+                            avatar_blob_id = excluded.avatar_blob_id,
+                            source_updated_at = excluded.source_updated_at,
+                            updated_at = excluded.updated_at
+                        WHERE excluded.source_updated_at >= archive_identities.source_updated_at
+                        """,
+                        [
+                            (
+                                archive_id,
+                                read_account_id,
+                                item.uid,
+                                item.display_name,
+                                item.remark,
+                                item.avatar_blob_id,
+                                item.updated_at,
+                                now,
+                            )
+                            for item in legacy_identities
+                        ],
+                    )
                 connection.executemany(
                     """
                     INSERT INTO archive_conversation_members(
@@ -5764,7 +6136,33 @@ class SQLiteMetadataStore:
             with self._writer_lock, closing(self._connect()) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    accepted = publish_favorites_tx(connection, archive_id, source_account_id, items)
+                    read_account_id = self._read_account_id(
+                        connection, archive_id, source_account_id
+                    )
+                    conv_uids = {
+                        item.source_conversation_uid
+                        for item in items
+                        if item.source_conversation_uid is not None
+                    }
+                    conv_map = (
+                        self._read_conversation_ids(connection, archive_id, conv_uids)
+                        if conv_uids
+                        else {}
+                    )
+                    translated_items = tuple(
+                        replace(
+                            item,
+                            source_conversation_uid=conv_map[item.source_conversation_uid],
+                        )
+                        if item.source_conversation_uid is not None
+                        and conv_map[item.source_conversation_uid]
+                        != item.source_conversation_uid
+                        else item
+                        for item in items
+                    )
+                    accepted = publish_favorites_tx(
+                        connection, archive_id, read_account_id, translated_items
+                    )
                     connection.commit()
                     return accepted
                 except Exception:
@@ -5784,17 +6182,22 @@ class SQLiteMetadataStore:
         source_account_id: str | None = None,
         category: str | None = None,
         q: str | None = None,
+        tag: str | None = None,
         cursor: str | None = None,
         limit: int = 50,
     ) -> StoredFavoritePage:
         try:
             with closing(self._connect()) as connection:
+                resolved_account = self._as_read_account(
+                    connection, archive_id, source_account_id
+                )
                 return list_favorites_query(
                     connection,
                     archive_id,
-                    source_account_id=source_account_id,
+                    source_account_id=resolved_account,
                     category=category,
                     q=q,
+                    tag=tag,
                     cursor=cursor,
                     limit=limit,
                 )
@@ -5812,12 +6215,22 @@ class SQLiteMetadataStore:
     ) -> StoredFavoriteDetail | None:
         try:
             with closing(self._connect()) as connection:
-                return get_favorite_query(
+                resolved_account = self._as_read_account(
+                    connection, archive_id, source_account_id
+                )
+                detail = get_favorite_query(
                     connection,
                     archive_id,
                     favorite_id,
-                    source_account_id=source_account_id,
+                    source_account_id=resolved_account,
                 )
+                if detail is not None and detail.source_conversation_uid is not None:
+                    resolved_conv = self._as_read_conversation(
+                        connection, archive_id, detail.source_conversation_uid
+                    )
+                    if resolved_conv != detail.source_conversation_uid:
+                        detail = replace(detail, source_conversation_uid=resolved_conv)
+                return detail
         except sqlite3.Error:
             raise MetadataUnavailableError("failed to read favorite") from None
 
@@ -5830,11 +6243,33 @@ class SQLiteMetadataStore:
     ) -> tuple[StoredFavoriteDetail, ...]:
         try:
             with closing(self._connect()) as connection:
-                return list_favorites_for_semantic_query(
+                resolved_account = self._as_read_account(
+                    connection, archive_id, source_account_id
+                )
+                details = list_favorites_for_semantic_query(
                     connection,
                     archive_id,
-                    source_account_id=source_account_id,
+                    source_account_id=resolved_account,
                     limit=limit,
+                )
+                conv_uids = {
+                    detail.source_conversation_uid
+                    for detail in details
+                    if detail.source_conversation_uid is not None
+                }
+                if not conv_uids:
+                    return details
+                conv_map = self._read_conversation_ids(connection, archive_id, conv_uids)
+                return tuple(
+                    replace(
+                        detail,
+                        source_conversation_uid=conv_map[detail.source_conversation_uid],
+                    )
+                    if detail.source_conversation_uid is not None
+                    and conv_map[detail.source_conversation_uid]
+                    != detail.source_conversation_uid
+                    else detail
+                    for detail in details
                 )
         except sqlite3.Error:
             raise MetadataUnavailableError("failed to scan favorites") from None

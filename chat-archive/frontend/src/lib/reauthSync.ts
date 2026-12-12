@@ -41,12 +41,16 @@ export interface ReauthSync {
   readonly dispose: () => void;
 }
 
+/** 刚刚从服务端拿到解锁态的短窗口内，跳入工作区时不再立刻重复请求 /reauth/state（PSU-2.320）。 */
+const FRESH_STATE_SKIP_MS = 5_000;
+
 export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
   const { router, api } = options;
   const channel = options.channel === undefined ? browserReauthChannel() : options.channel;
   const reauth = useReauthStore();
   let expiryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let disposed = false;
+  let recheckSeq = 0;
 
   const onShare = (): boolean => isShareWorkspace(router.currentRoute.value.meta.workspace);
 
@@ -67,13 +71,14 @@ export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
     }, Math.max(1000, until * 1000 - Date.now()));
   };
 
-  const refreshState = async (): Promise<boolean> => {
+  const refreshState = async (startRevision = reauth.mutationRevision): Promise<boolean> => {
     const capabilities = useCapabilityStore();
     if (capabilities.deployment !== "remote" || capabilities.states["browser-session"] !== "available") return true;
     const ok = await reauth.refresh(api);
-    if (disposed || onShare()) return false;
+    if (disposed || onShare() || reauth.mutationRevision !== startRevision) return false;
     if (!ok || reauth.state?.locked) {
       capabilities.authState = "reauth_required";
+      capabilities.clearRemoteStatus();
       showLock();
       return false;
     }
@@ -83,14 +88,20 @@ export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
 
   const recheck = async (): Promise<void> => {
     if (onShare()) return;
+    const seq = ++recheckSeq;
+    const startRevision = reauth.mutationRevision;
     const capabilities = useCapabilityStore();
-    capabilities.loaded = false;
-    await capabilities.ensureLoaded(api);
-    // 等答复的这段时间里人可能已经走到分享页了。
-    if (disposed || onShare()) return;
-    if (!capabilities.$state.loaded) {
+    try {
+      const payload = await api.getCapabilities();
+      // 等答复期间若页面已卸载、切到分享页、发起了更新的 recheck，或本页刚完成了交互解锁/锁定，丢弃旧答复。
+      if (disposed || onShare() || seq !== recheckSeq || reauth.mutationRevision !== startRevision) return;
+      capabilities.applyPayload(payload);
+    } catch {
+      if (disposed || onShare() || seq !== recheckSeq || reauth.mutationRevision !== startRevision) return;
       // A stale authenticated value is not proof after a failed recheck.
+      capabilities.loaded = false;
       capabilities.authState = "reauth_required";
+      capabilities.clearRemoteStatus();
       showLock();
       return;
     }
@@ -101,7 +112,8 @@ export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
     // 退出登录、服务连不上等其余情况交给下一次导航与 401 处理，这里不抢答。
     if (capabilities.authState !== "authenticated") return;
     const current = router.currentRoute.value;
-    if (!(await refreshState())) return;
+    if (!(await refreshState(startRevision))) return;
+    if (seq !== recheckSeq || reauth.mutationRevision !== startRevision) return;
     if (current.path === UNLOCK_PATH) {
       // 别的标签页刚解锁（或关掉了日常解锁）：这一页不用再验，回到原来要去的地方。
       await router.replace(unlockNextPath(current.query.next));
@@ -114,6 +126,8 @@ export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
     const capabilities = useCapabilityStore();
     capabilities.loaded = false;
     capabilities.authState = "reauth_required";
+    capabilities.clearRemoteStatus();
+    reauth.setEntering(false);
     showLock();
     // 同一浏览器的标签页共用一条登录会话与解锁授权：这里过期了，别处也一样。
     announceReauth("locked");
@@ -127,11 +141,22 @@ export const installReauthSync = (options: ReauthSyncOptions): ReauthSync => {
   const stopWatching = watch(() => reauth.state?.unlocked_until, scheduleExpiry);
   const removeAfterEach = router.afterEach((to) => {
     if (to.meta.workspace === "remote" && useCapabilityStore().authState === "authenticated") {
+      if (
+        reauth.state !== null &&
+        !reauth.state.locked &&
+        reauth.lastSyncedAt > 0 &&
+        Date.now() - reauth.lastSyncedAt < FRESH_STATE_SKIP_MS
+      ) {
+        scheduleExpiry();
+        return;
+      }
       void refreshState();
     }
   });
   const onVisible = (): void => {
     if (document.visibilityState !== "visible" || onShare()) return;
+    // 正在等待 Windows Hello / Face ID 或验签通过正在进入工作区：不发破坏性重查。
+    if (reauth.busy || reauth.entering) return;
     const until = reauth.state?.unlocked_until;
     if (until !== null && until !== undefined && until * 1000 <= Date.now()) onReauthRequired();
     void recheck();

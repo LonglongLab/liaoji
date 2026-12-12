@@ -1,6 +1,3 @@
-import { toBlob } from "html-to-image";
-import JSZip from "jszip";
-
 import { currentDocumentTheme, getThemeDefinition, isThemeId, type ThemeId } from "../theme";
 import { sliceLabel, type Slice } from "./slice";
 
@@ -140,6 +137,7 @@ export const exportPaperColor = (target?: HTMLElement): string => {
 export const defaultSliceRender =
   (backgroundColor: string): SliceRender =>
   async (node, options) => {
+    const { toBlob } = await import("html-to-image");
     const blob = await toBlob(node, {
       width: options.width,
       height: options.height,
@@ -192,6 +190,7 @@ export const packSlices = async (
   const only = blobs[0];
   if (only === undefined) throw new Error("nothing to pack");
   if (blobs.length === 1) return { blob: only, fileName: `${baseName}.png` };
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   for (const [index, blob] of blobs.entries()) {
     zip.file(`${baseName}-${String(index + 1)}of${String(blobs.length)}.png`, blob);

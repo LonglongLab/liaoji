@@ -172,12 +172,17 @@
   .export-options-panel > .wizard-body { padding-bottom: 12px; }
   .export-preview-panel > :is(.wizard-heading,.wizard-body) { width: 100%; max-width: 1024px; margin-inline: auto; }
 }
-@media (min-width:901px) and (max-height:700px) {
+@media (min-width:901px) and (max-height:740px) {
   .export-page-heading { padding-block: 6px 0; }
   .export-page-heading .page-title { font-size: 20px; }
+  .export-page-tabs button { min-height: 36px; padding-bottom: 4px; }
   .wizard-heading { padding-block: 0 8px; }
   .wizard-heading p { margin-top: 0; }
   .wizard-steps { padding-top: 0; }
+  .wizard-steps button { min-height: 36px; }
+  .export-chat-filters button { min-height: 36px; }
+  .export-loaded-summary { min-height: 36px; }
+  .export-loaded-summary .text-action { min-height: 36px; }
   .wizard-panel > footer { padding-block: 8px; }
   .export-select-panel .wizard-heading { display: none; }
 }

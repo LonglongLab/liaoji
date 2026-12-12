@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
-import { computed, nextTick, ref, toRef, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, ref, toRef, watch } from "vue";
 
 import type { AttachmentSummary, SearchHit, SearchIndexStatus } from "@/api/archiveApi";
 import { useModalFocus } from "@/composables/useModalFocus";
 import { useDebouncedTrimmed } from "@/composables/useDebouncedValue";
-import MediaViewer from "@/components/MediaViewer.vue";
-import SearchDateCalendar from "@/components/SearchDateCalendar.vue";
 import SearchHitCard from "@/components/SearchHitCard.vue";
 import SearchHitRow from "@/components/SearchHitRow.vue";
 import SearchMediaGrid from "@/components/SearchMediaGrid.vue";
+
+const MediaViewer = defineAsyncComponent(() => import("@/components/MediaViewer.vue"));
+const SearchDateCalendar = defineAsyncComponent(() => import("@/components/SearchDateCalendar.vue"));
 import {
   SEARCH_CATEGORIES,
   categoryLabel,
@@ -196,12 +197,21 @@ const mediaItems = computed<ViewerItem[]>(() =>
   }),
 );
 const mediaViewerOpen = ref(false);
+const mediaViewerMounted = ref(false);
+watch(
+  mediaViewerOpen,
+  (open) => {
+    if (open) mediaViewerMounted.value = true;
+  },
+  { immediate: true },
+);
 const mediaViewerIndex = ref(0);
 
 const showMedia = (attachmentId: string): boolean => {
   const index = mediaItems.value.findIndex((item) => item.attachment.id === attachmentId);
   if (index < 0) return false;
   mediaViewerIndex.value = index;
+  mediaViewerMounted.value = true;
   mediaViewerOpen.value = true;
   return true;
 };
@@ -513,6 +523,7 @@ const loadForViewer = async (attachmentId: string): Promise<Blob> => {
         </template>
       </div>
       <MediaViewer
+        v-if="mediaViewerMounted"
         :open="mediaViewerOpen"
         :items="mediaItems"
         :initial-index="mediaViewerIndex"

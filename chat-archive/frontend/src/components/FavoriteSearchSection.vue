@@ -20,6 +20,7 @@ interface MergedFavoriteHit {
   readonly sourceDisplayName: string | null;
   readonly favoritedAt: number;
   readonly matchBadge: "dual" | "semantic" | null;
+  readonly tags: readonly string[];
 }
 
 const props = defineProps<{
@@ -127,6 +128,7 @@ const mergedHits = computed<MergedFavoriteHit[]>(() => {
     sourceDisplayName: item.source_display_name,
     favoritedAt: item.favorited_at,
     matchBadge: semIdSet.has(item.id) ? "dual" : null,
+    tags: item.tags ?? [],
   }));
   for (const hit of semItems) {
     if (literalIdSet.has(hit.favorite_id)) continue;
@@ -138,6 +140,7 @@ const mergedHits = computed<MergedFavoriteHit[]>(() => {
       sourceDisplayName: hit.source_display_name,
       favoritedAt: hit.favorited_at,
       matchBadge: "semantic",
+      tags: hit.tags ?? [],
     });
   }
   return results;
@@ -281,6 +284,20 @@ const openFavorite = (id: string): void => {
             {{ hit.snippet }}
           </p>
           <div
+            v-if="hit.tags.length > 0"
+            class="fav-search-tags"
+          >
+            <span
+              v-for="tag in hit.tags.slice(0, 3)"
+              :key="tag"
+              class="fav-search-tag-pill"
+            ># <span data-feedback-mask="message-preview">{{ tag }}</span></span>
+            <span
+              v-if="hit.tags.length > 3"
+              class="fav-search-tag-more"
+            >+{{ hit.tags.length - 3 }}</span>
+          </div>
+          <div
             v-if="hit.sourceDisplayName"
             class="fav-search-card-source"
           >
@@ -408,5 +425,27 @@ const openFavorite = (id: string): void => {
 .fav-search-card-source {
   font-size: 0.75rem;
   color: var(--ink-faint);
+}
+
+.fav-search-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.fav-search-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+}
+
+.fav-search-tag-more {
+  color: var(--ink-faint);
+  font-size: 0.72rem;
 }
 </style>

@@ -192,7 +192,7 @@ wheels = [
 
 [[package]]
 name = "chat-archive-server"
-version = "0.2.88"
+version = "0.2.89"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

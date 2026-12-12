@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ShieldCheck } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import { ArchiveApiError } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import PasswordInput from "@/components/PasswordInput.vue";
@@ -29,6 +29,8 @@ const props = withDefaults(
 const emit = defineEmits<{ submit: [] }>();
 const api = useArchiveApi();
 const capabilities = useCapabilityStore();
+const totpInputId = useId();
+const totpHintId = useId();
 const passwordInput = ref<InstanceType<typeof PasswordInput> | null>(null);
 const password = ref("");
 const code = ref("");
@@ -176,24 +178,32 @@ defineExpose({ ready, authorize, requireProof, clear });
           @keydown.enter="onEnter"
         />
       </label>
-      <label
+      <div
         v-if="totp"
         class="proof-field settings-field"
       >
-        <span class="proof-field-label">两步验证码</span>
+        <label
+          :for="totpInputId"
+          class="proof-field-label"
+        >两步验证码</label>
         <input
+          :id="totpInputId"
           v-model="code"
           type="text"
           class="proof-code-input"
           autocomplete="one-time-code"
           spellcheck="false"
           placeholder="6 位验证码或恢复码"
+          :aria-describedby="totpHintId"
           :aria-invalid="errorText !== null ? 'true' : undefined"
           @input="clearError"
           @keydown.enter="onEnter"
         >
-        <small class="proof-hint">打开验证器查看 6 位动态码，也可输入恢复码</small>
-      </label>
+        <small
+          :id="totpHintId"
+          class="proof-hint"
+        >打开验证器查看 6 位动态码，也可输入恢复码</small>
+      </div>
     </div>
   </fieldset>
   <AppNotice

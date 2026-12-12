@@ -3146,10 +3146,6 @@ a:hover {
   background: var(--chat-canvas);
 }
 
-.p07-grid.has-drawer {
-  grid-template-columns: 300px minmax(0, 1fr) 320px;
-}
-
 .conv-list {
   display: flex;
   min-width: 0;
@@ -3470,6 +3466,17 @@ a:hover {
   color: var(--ink-soft);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.conv-tag-match-hint {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.conv-tag-match-hint mark {
+  background: transparent;
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .transcript {
@@ -6185,15 +6192,36 @@ button.merged-forward-nested:focus-visible {
   border-top: 1px solid var(--rule-soft);
 }
 
+/* 会话信息浮层（PSU-2.326）：桌面端为右上角锚定自适应高度悬浮卡片（不挤压聊天区气泡、
+   内容少时自然紧凑、大群展开自动限高内部滚动）；H5 窄屏维持全屏信息页与返回栈。 */
+.info-drawer-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 64px 16px 16px;
+  background: transparent;
+}
+
+.remote-grid .info-drawer-layer {
+  padding-top: 90px;
+}
+
 .info-drawer {
   display: flex;
+  width: min(320px, calc(100% - 32px));
   min-width: 0;
   min-height: 0;
+  max-height: 100%;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
-  border-left: 1px solid var(--rule);
+  padding: 14px 16px 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-card);
   background: var(--paper);
+  box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 
@@ -6201,7 +6229,7 @@ button.merged-forward-nested:focus-visible {
   display: flex;
   min-width: 0;
   min-height: 0;
-  flex: 1;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
@@ -6217,32 +6245,9 @@ button.merged-forward-nested:focus-visible {
   min-width: 0;
   flex: none;
   flex-direction: column;
-  gap: 12px;
-  border-top: 1px solid var(--rule);
-  padding-top: 10px;
-}
-
-.info-actions-main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-}
-
-.info-actions-main .button {
-  display: flex;
-  width: 100%;
-  align-self: stretch;
-  justify-content: space-between;
-  border: 0;
-  border-bottom: 1px solid var(--rule-soft);
-  border-radius: 0;
-  padding: 10px 0;
-  text-align: left;
-}
-
-.info-actions-main .info-search::after,
-.info-actions-main .info-export::after {
-  content: "›";
+  gap: 10px;
+  border-top: 1px solid var(--rule-soft);
+  padding-top: 12px;
 }
 
 .info-drawer-actions .wechat-cleanup {
@@ -6250,52 +6255,52 @@ button.merged-forward-nested:focus-visible {
   padding-top: 0;
 }
 
-.info-drawer-actions:has(.wechat-cleanup-panel) .info-actions-main {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.info-drawer-actions:has(.wechat-cleanup-panel) .info-actions-main .button {
-  justify-content: center;
-  border: 1px solid var(--rule-soft);
-  border-radius: var(--radius-btn);
-  padding: 8px 5px;
-  background: var(--surface-pop);
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.info-drawer-actions:has(.wechat-cleanup-panel) .info-search::after,
-.info-drawer-actions:has(.wechat-cleanup-panel) .info-export::after {
-  display: none;
-}
-
 .info-drawer-head {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  display: flex;
   align-items: center;
-  text-align: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule-soft);
   flex: none;
 }
 
+.info-drawer-head strong {
+  order: 1;
+  font-size: 14px;
+}
+
 .info-drawer-back {
+  order: 2;
   display: grid;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--ink);
+  color: var(--ink-soft);
   cursor: pointer;
   font: inherit;
-  font-size: 22px;
+  font-size: 20px;
   place-items: center;
+}
+
+.info-drawer-head-spacer {
+  display: none;
+}
+
+.info-drawer-icon-mobile {
+  display: none;
+}
+
+.info-drawer-icon-desktop {
+  display: block;
 }
 
 .info-drawer-back:hover {
   background: var(--surface-pop);
+  color: var(--ink);
 }
 
 .info-drawer-back:focus-visible {
@@ -6425,6 +6430,24 @@ button.merged-forward-nested:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.info-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.info-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .member-list {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -6509,19 +6532,8 @@ button.merged-forward-nested:focus-visible {
     padding: 10px 8px;
   }
 
-  .p07-grid,
-  .p07-grid.has-drawer {
+  .p07-grid {
     grid-template-columns: 240px minmax(0, 1fr);
-  }
-
-  .has-drawer .info-drawer {
-    position: fixed;
-    z-index: 30;
-    top: 52px;
-    right: 0;
-    bottom: 0;
-    width: min(320px, 90vw);
-    box-shadow: var(--shadow-pop);
   }
 }
 
@@ -6561,19 +6573,60 @@ button.merged-forward-nested:focus-visible {
     display: none;
   }
 
-  .has-drawer .info-drawer {
+  .has-drawer .info-drawer-layer {
     position: fixed;
+    inset: 0;
     z-index: 50;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
+    display: block;
+    padding: 0;
+    background: var(--paper);
+  }
+
+  .has-drawer .info-drawer {
     width: 100%;
+    height: 100%;
     max-height: none;
     padding: max(8px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
     border: 0;
-    border-left: 0;
     border-radius: 0;
+    box-shadow: none;
+  }
+
+  .has-drawer .info-drawer-body {
+    flex: 1 1 auto;
+  }
+
+  .has-drawer .info-drawer-head {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    padding-bottom: 0;
+    border-bottom: 0;
+    text-align: center;
+  }
+
+  .has-drawer .info-drawer-back {
+    order: 0;
+    width: 44px;
+    height: 44px;
+    color: var(--ink);
+    font-size: 22px;
+  }
+
+  .has-drawer .info-drawer-head strong {
+    order: 0;
+    font-size: 15px;
+  }
+
+  .has-drawer .info-drawer-head-spacer {
+    display: block;
+  }
+
+  .has-drawer .info-drawer-icon-mobile {
+    display: inline;
+  }
+
+  .has-drawer .info-drawer-icon-desktop {
+    display: none;
   }
 
   .transcript-scroll {
@@ -7259,10 +7312,6 @@ button.merged-forward-nested:focus-visible {
   border: 1px solid var(--rule-soft);
   border-radius: var(--radius-btn);
   background: var(--surface);
-}
-
-.info-export {
-  align-self: flex-start;
 }
 
 @media (max-width: 63.99rem) {
@@ -9134,14 +9183,8 @@ input[type="checkbox"].settings-switch:focus-visible {
   grid-template-columns: 300px minmax(0, 1fr);
 }
 
-/* 会话信息抽屉在两端是同一样东西：宽屏上是网格的第三列，窄屏上是盖住整屏的
-   一层。窄屏的两套落点只认网格上的 `has-drawer` 记号、不认网格的名字，所以
-   两端各自要写的只剩「长出那一列」。远程端原先把抽屉塞在转录列里，于是它既抢不到列、
-   又把转录挤成一条缝——两个标题叠在一起就是这么来的。 */
-.remote-grid.has-drawer {
-  grid-template-columns: 300px minmax(0, 1fr) 320px;
-}
-
+/* 会话信息抽屉（PSU-2.326）在宽屏上改为右上角自适应悬浮卡片，不再占第三列导致转录气泡重排；
+   窄屏上沿用全屏信息层。 */
 .remote-transcript-column {
   display: flex;
   min-width: 0;
@@ -10639,10 +10682,6 @@ input[type="checkbox"].settings-switch:focus-visible {
   border-radius: 2px;
   background: var(--safe-bg);
   color: inherit;
-}
-
-.info-search {
-  width: 100%;
 }
 
 /* SearchHitCard button sits inside `.search-hit-card-wrap`; override legacy `.panel-hit` margins. */
@@ -12856,10 +12895,37 @@ html.is-swipe-back-locked body {
   font-size: 13px;
 }
 
+.app-unlock-sub.is-entering {
+  color: var(--safe);
+}
+
 .app-unlock-button {
   width: 100%;
   gap: 8px;
   margin-top: 26px;
+}
+
+.app-unlock-spinner {
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  flex: none;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: app-unlock-spin 0.8s linear infinite;
+}
+
+@keyframes app-unlock-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-unlock-spinner {
+    animation: none;
+  }
 }
 
 .app-unlock-error {
@@ -14423,15 +14489,17 @@ html.is-swipe-back-locked body {
     box-shadow: var(--stage-shadow);
   }
 
+  .search-page {
+    background: var(--stage-bg);
+  }
+}
+
+@media (min-width: 48rem) and (max-width: 900px) {
   .app-frame.is-app-shell.is-export-searching .app-main {
     margin: 0;
     border: 0;
     border-radius: 0;
     box-shadow: none;
-  }
-
-  .search-page {
-    background: var(--stage-bg);
   }
 }
 
@@ -14442,14 +14510,16 @@ html.is-swipe-back-locked body {
       corner-shape: var(--stage-corner-shape);
     }
 
-    .app-frame.is-app-shell.is-export-searching .app-main {
-      border-radius: 0;
-    }
-
     .conv-filter-field,
     .app-frame.is-app-shell .icon-nav a {
       border-radius: var(--radius-nav-item);
       corner-shape: var(--stage-corner-shape);
+    }
+  }
+
+  @media (min-width: 48rem) and (max-width: 900px) {
+    .app-frame.is-app-shell.is-export-searching .app-main {
+      border-radius: 0;
     }
   }
 

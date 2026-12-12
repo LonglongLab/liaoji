@@ -324,7 +324,6 @@ watch(busy,value=>{if(value){datePending.value=false;closeDates();closePreviewRe
   <div class="export-builder">
     <form
       class="export-form html-export-wizard"
-      :inert="dateOpen || activeRecordMessage !== null"
       @submit.prevent="submit"
     >
       <nav

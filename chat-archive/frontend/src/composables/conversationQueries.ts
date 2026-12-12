@@ -48,19 +48,29 @@ export const useConversationsQuery = (
   accountId: Ref<string | null>,
   filterText: Ref<string>,
   retainResults = false,
+  selectedTag?: Ref<string | null>,
 ) => {
-  const queryKey = computed(() => ["conversations", accountId.value, filterText.value] as const);
+  const queryKey = computed(() => {
+    const tag = selectedTag?.value ?? null;
+    return tag !== null && tag !== ""
+      ? (["conversations", accountId.value, filterText.value, tag] as const)
+      : (["conversations", accountId.value, filterText.value] as const);
+  });
   return useInfiniteQuery<ConversationPage, Error, InfiniteData<ConversationPage>, typeof queryKey.value, string | null>({
     queryKey,
     placeholderData: computed(() => retainResults ? directoryPlaceholder<InfiniteData<ConversationPage, string | null>>(queryKey.value) : undefined),
     enabled: computed(() => accountId.value !== null),
     initialPageParam: null,
-    queryFn: async ({ pageParam, queryKey: [, account, filter] }): Promise<ConversationPage> => {
+    queryFn: async ({ pageParam, queryKey: key }): Promise<ConversationPage> => {
+      const account = key[1];
+      const filter = key[2];
+      const tag = key[3] ?? null;
       if (account === null) {
         throw new Error("尚未选择账号");
       }
       const options: ConversationListOptions = {};
       if (filter !== "") options.q = filter;
+      if (tag !== null && tag !== "") options.tag = tag;
       if (pageParam !== null) options.cursor = pageParam;
       return api.listConversations(account, options);
     },

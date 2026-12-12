@@ -10,7 +10,9 @@ const props = withDefaults(defineProps<{ title: string; busy?: boolean; dismissi
 const emit = defineEmits<{ close: [] }>();
 const vFocustrap = FocusTrap;
 
-const dialog = ref<HTMLElement | null>(null);
+type FocusTrapHost = HTMLElement & { $_pfocustrap_mutationobserver?: MutationObserver };
+
+const dialog = ref<FocusTrapHost | null>(null);
 defineExpose({ focus: () => dialog.value?.focus({ preventScroll: true }) });
 let returnFocus: HTMLElement | null = null;
 let isolation: ReturnType<typeof isolateModal> | null = null;
@@ -37,6 +39,7 @@ onMounted(() => {
   dialog.value?.focus();
 });
 onBeforeUnmount(() => {
+  dialog.value?.$_pfocustrap_mutationobserver?.disconnect();
   globalThis.document.removeEventListener("keydown", onKeyDown);
   globalThis.document.removeEventListener("focusin", onFocusIn);
   isolation?.release();
@@ -81,7 +84,9 @@ onUnmounted(() => {
           />
         </button>
       </div>
-      <slot />
+      <div class="settings-confirm-body">
+        <slot />
+      </div>
       <div
         v-if="$slots.actions"
         class="settings-confirm-actions"

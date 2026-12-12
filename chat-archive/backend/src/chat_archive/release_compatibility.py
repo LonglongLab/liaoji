@@ -126,6 +126,8 @@ def _degraded_features_for(remote_model: int, local_model: int) -> tuple[str, ..
         missing.append("合并转发媒体补齐")
     if remote_model < 19 <= local_model:
         missing.append("微信收藏跨端同步")
+    if remote_model < 20 <= local_model:
+        missing.append("微信原生标签跨端同步")
     return tuple(missing)
 
 

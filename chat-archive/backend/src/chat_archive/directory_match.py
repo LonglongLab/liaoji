@@ -16,6 +16,7 @@ from functools import lru_cache
 from itertools import islice
 
 from chat_archive._pinyin_data import char_pinyin
+from chat_archive.domain.tags import decode_tags_json
 from chat_archive.search import normalize_search_text
 
 #: Literal subsequence length cap (inherited from PSU-2.74).
@@ -374,6 +375,35 @@ def directory_member_match(texts: Iterable[str | None], query: str | None) -> bo
     return directory_match_rank_many(texts, query, allow_fuzzy=False) >= 0
 
 
+def directory_tags_match_rank(tags_json: str | None, query: str | None) -> int:
+    """Return best match rank (0..3, lower is better) across JSON-encoded tags, or -1."""
+    if not tags_json or not query:
+        return RANK_NONE
+    tags = decode_tags_json(tags_json)
+    if not tags:
+        return RANK_NONE
+    return directory_match_rank_many(tags, query, allow_fuzzy=False)
+
+
+def first_matching_tag(tags: Iterable[str], query: str | None) -> str | None:
+    """Return the best matching tag for ``query`` (literal prefix/substring or pinyin)."""
+    if not query:
+        return None
+    best_tag: str | None = None
+    best_rank = RANK_NONE
+    compiled = _compile_query(query)
+    if not compiled.raw_norm:
+        return None
+    for tag in tags:
+        rank = _rank_single(tag, compiled, allow_fuzzy=False)
+        if rank == RANK_LITERAL_PREFIX:
+            return tag
+        if rank >= 0 and (best_rank < 0 or rank < best_rank):
+            best_rank = rank
+            best_tag = tag
+    return best_tag
+
+
 def _udf_rank(*args: object) -> int:
     if len(args) < 2:
         return RANK_NONE
@@ -446,8 +476,27 @@ def _udf_member_match(*args: object) -> int:
     return 0
 
 
+def _udf_tags_rank(tags_json: object, query: object) -> int:
+    if type(tags_json) is not str or not tags_json or type(query) is not str or not query:
+        return RANK_NONE
+    return directory_tags_match_rank(tags_json, query)
+
+
+def _udf_tags_match(tags_json: object, query: object) -> int:
+    return 1 if _udf_tags_rank(tags_json, query) >= 0 else 0
+
+
+def _udf_tags_has_exact(tags_json: object, tag: object) -> int:
+    if type(tags_json) is not str or not tags_json or type(tag) is not str or not tag:
+        return 0
+    return 1 if tag in decode_tags_json(tags_json) else 0
+
+
 def register_directory_match(connection: sqlite3.Connection) -> None:
     """Register deterministic directory-matching SQLite UDFs on ``connection``."""
     connection.create_function("directory_match_rank", -1, _udf_rank, deterministic=True)
     connection.create_function("directory_match", -1, _udf_match, deterministic=True)
     connection.create_function("directory_member_match", -1, _udf_member_match, deterministic=True)
+    connection.create_function("directory_tags_rank", 2, _udf_tags_rank, deterministic=True)
+    connection.create_function("directory_tags_match", 2, _udf_tags_match, deterministic=True)
+    connection.create_function("directory_tags_has_exact", 2, _udf_tags_has_exact, deterministic=True)

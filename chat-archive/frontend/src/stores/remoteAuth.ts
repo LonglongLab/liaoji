@@ -107,6 +107,7 @@ export const useRemoteAuthStore = defineStore("remoteAuth", {
     async _refreshCapabilities(api: ArchiveApi): Promise<boolean> {
       const capabilities = useCapabilityStore();
       capabilities.loaded = false;
+      capabilities.clearRemoteStatus();
       await capabilities.load(api);
       // 开了日常解锁（PSU-2.213）时，刚登录的会话是 `reauth_required`：会话已被认下，
       // 只是还要解锁。不能把它误报成「Cookie 没存下」。

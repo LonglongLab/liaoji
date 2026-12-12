@@ -1,5 +1,3 @@
-import JSZip from "jszip";
-
 import type { AttachmentSummary } from "@/api/archiveApi";
 import type { RenderMessage } from "@/lib/transcript";
 
@@ -344,6 +342,7 @@ export const packBundle = async (
   html: string,
   fetched: readonly FetchedEntry[],
 ): Promise<Blob> => {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const folder = zip.folder(base);
   if (folder === null) throw new Error("could not create the bundle folder");

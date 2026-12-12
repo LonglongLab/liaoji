@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
@@ -31,13 +32,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from chat_archive.domain.errors import ArchiveError, ErrorCode
-from chat_archive.ports.browser_auth import BrowserAuthRejected, BrowserAuthThrottled
+from chat_archive.ports.browser_auth import (
+    BrowserAuthRejected,
+    BrowserAuthThrottled,
+    BrowserSessionContext,
+)
 from chat_archive.ports.browser_reauth import (
     BrowserReauthConflict,
     BrowserReauthFreshRequired,
     BrowserReauthRejected,
     BrowserReauthStore,
     PasskeySummary,
+    ReauthSessionState,
 )
 from chat_archive.server.browser_routes import BrowserGate, request_source
 from chat_archive.server.error_contract import archive_error_response
@@ -116,6 +122,7 @@ def register_reauth_routes(
     webauthn: WebAuthnService,
     *,
     now: Any = None,
+    authenticated_capabilities: Callable[[BrowserSessionContext], dict[str, object]] | None = None,
 ) -> None:
     if gate.reauth is None:
         raise ValueError("reauth routes need a BrowserReauthStore on the gate")
@@ -138,9 +145,12 @@ def register_reauth_routes(
         if not webauthn.available():
             raise ArchiveError(ErrorCode.REMOTE_REAUTH_UNAVAILABLE, retryable=True)
 
-    def _state(session_id: str, grant_value: str | None) -> dict[str, object]:
-        state = reauth.session_state(session_id, grant_value)
-        return {
+    def _state_payload(
+        state: ReauthSessionState,
+        *,
+        capabilities_payload: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
             # 这台服务器能不能用通行密钥（RP 配置就绪）。浏览器本身支不支持由前端判断；
             # 两者任一不行，锁定页直接展开「使用密码解锁」。
             "supported": webauthn.available(),
@@ -153,9 +163,12 @@ def register_reauth_routes(
             # 旧版账户级应用锁升级时被关闭：提示一次「请在需要的设备上重新开启」。
             "migration_notice": state.migration_notice,
         }
+        if capabilities_payload is not None and state.unlocked:
+            payload["capabilities"] = capabilities_payload
+        return payload
 
-    def _allow(session_id: str) -> list[tuple[bytes, tuple[str, ...]]]:
-        return [(item.credential_id, item.transports) for item in reauth.list_passkeys(session_id)]
+    def _state(session_id: str, grant_value: str | None) -> dict[str, object]:
+        return _state_payload(reauth.session_state(session_id, grant_value))
 
     async def _confirm_password(request: Request, password: str) -> None:
         await run_in_threadpool(
@@ -180,20 +193,15 @@ def register_reauth_routes(
         gate.guard_origin(request)
         context = gate.require_identity(request)
         _require_available()
-        enabled = reauth.lock_enabled(context.session_id)
-        if body.purpose == "unlock" and not enabled:
-            raise BrowserReauthConflict()
         if body.purpose == "manage":
             # 管理用途不是解锁的替代路径：锁定态不能借它打开一个新鲜窗口。
             gate.require(request)
         try:
-            reauth.guard_backoff(context.session_id)
+            record, allow = reauth.prepare_auth_challenge(
+                context.session_id, body.purpose, secrets.token_bytes(32)
+            )
         except BrowserAuthThrottled as error:
             return _throttled(error)
-        allow = _allow(context.session_id)
-        if not allow:
-            raise BrowserReauthConflict()
-        record = reauth.create_challenge(context.session_id, body.purpose, secrets.token_bytes(32))
         options = webauthn.authentication_options(
             challenge=record.challenge,
             timeout_seconds=reauth.challenge_seconds,
@@ -214,33 +222,42 @@ def register_reauth_routes(
         context = gate.require_identity(request)
         _require_available()
         try:
-            reauth.guard_backoff(context.session_id)
-        except BrowserAuthThrottled as error:
-            return _throttled(error)
-        try:
-            record = reauth.consume_challenge(
+            record, passkeys, user_handle = reauth.prepare_verification(
                 context.session_id, body.challenge_id, ("unlock", "manage")
             )
+        except BrowserAuthThrottled as error:
+            return _throttled(error)
+        except BrowserReauthRejected:
+            reauth.record_failure(context.session_id)
+            raise
+        try:
             if record.purpose == "manage":
                 gate.require(request)
             verified = webauthn.verify_authentication(
                 credential=body.credential,
                 challenge=record.challenge,
-                passkeys=reauth.list_passkeys(context.session_id),
-                user_handle=reauth.user_handle(context.session_id),
+                passkeys=passkeys,
+                user_handle=user_handle,
             )
-            token = reauth.complete_verification(
+            token, state = reauth.complete_verification_with_state(
                 context.session_id,
                 record,
                 passkey_id=verified.passkey.id,
                 new_sign_count=verified.new_sign_count,
                 backed_up=verified.backed_up,
+                existing_grant_value=gate.grant_value(request),
             )
         except BrowserReauthRejected:
             reauth.record_failure(context.session_id)
             raise
-        grant_value = token.value if token is not None else gate.grant_value(request)
-        response = JSONResponse(content=_state(context.session_id, grant_value))
+        caps_payload = (
+            authenticated_capabilities(context)
+            if token is not None and authenticated_capabilities is not None
+            else None
+        )
+        response = JSONResponse(
+            content=_state_payload(state, capabilities_payload=caps_payload)
+        )
         if token is not None:
             gate.attach_grant(response, token, now=clock())
         return response
@@ -265,8 +282,17 @@ def register_reauth_routes(
         except BrowserAuthRejected:
             await run_in_threadpool(reauth.record_failure, context.session_id)
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
-        token = await run_in_threadpool(reauth.unlock_with_password, context.session_id)
-        response = JSONResponse(content=_state(context.session_id, token.value))
+        token, state = await run_in_threadpool(
+            reauth.unlock_with_password_with_state, context.session_id
+        )
+        caps_payload = (
+            await run_in_threadpool(authenticated_capabilities, context)
+            if authenticated_capabilities is not None
+            else None
+        )
+        response = JSONResponse(
+            content=_state_payload(state, capabilities_payload=caps_payload)
+        )
         gate.attach_grant(response, token, now=clock())
         gate.attach_device(response, device)
         return response

@@ -4,6 +4,8 @@ import {
   ArchiveApiError,
   type DiagnosticsSummary,
   type Job,
+  type KeyAcquisitionStage,
+  type KeyAcquisitionStatus,
 } from "@/api/archiveApi";
 import type { AccountIdentity } from "@/lib/defaultAccount";
 
@@ -113,4 +115,63 @@ export const fetchDiagnosticsSummaryBestEffort = async (
   } catch {
     return null;
   }
+};
+
+export interface KeyAcquisitionStageUpdate {
+  stage?: KeyAcquisitionStage;
+  elapsedSeconds: number;
+  platform?: KeyAcquisitionStatus["platform"];
+}
+
+/**
+ * 调试器取钥期间按秒轮询真实阶段（PSU-2.322）。
+ * 返回停止函数；兼容旧后端/测试替身（端点缺失或失败时仅递增本地耗时，不中断主流程）。
+ */
+export const startKeyAcquisitionPolling = (
+  api: ArchiveApi,
+  onUpdate: (update: KeyAcquisitionStageUpdate) => void,
+): (() => void) => {
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const isAborted = (): boolean => controller.signal.aborted;
+  let polling = false;
+
+  const pollOnce = async (): Promise<void> => {
+    if (isAborted() || polling) return;
+    polling = true;
+    const fallbackElapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    try {
+      if (typeof api.getKeyAcquisitionStatus === "function") {
+        const status = await api.getKeyAcquisitionStatus();
+        if (isAborted()) return;
+        if (status.active && status.stage !== "idle") {
+          onUpdate({
+            stage: status.stage,
+            elapsedSeconds: status.elapsed_seconds ?? fallbackElapsed,
+            platform: status.platform,
+          });
+        } else {
+          onUpdate({ elapsedSeconds: fallbackElapsed, platform: status.platform });
+        }
+      } else {
+        onUpdate({ elapsedSeconds: fallbackElapsed });
+      }
+    } catch {
+      if (!isAborted()) {
+        onUpdate({ elapsedSeconds: fallbackElapsed });
+      }
+    } finally {
+      polling = false;
+    }
+  };
+
+  void pollOnce();
+  const timer = globalThis.setInterval(() => {
+    void pollOnce();
+  }, 1_000);
+
+  return () => {
+    controller.abort();
+    globalThis.clearInterval(timer);
+  };
 };

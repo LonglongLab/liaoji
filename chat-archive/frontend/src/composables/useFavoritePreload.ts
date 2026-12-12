@@ -66,6 +66,8 @@ export const useFavoritePreload = (
     return summary.value?.backfill_candidate_count ?? 0;
   });
 
+  const manualGuides = computed(() => summary.value?.manual_guides ?? []);
+
   const recommendedAction = computed(() => {
     const current = summary.value;
     if (current === null) return null;
@@ -212,14 +214,14 @@ export const useFavoritePreload = (
     }
   };
 
-  const onStart = async (mode: "watch_only" | "auto_media"): Promise<void> => {
+  const onStart = async (): Promise<void> => {
     const acc = accountId.value;
     if (acc === null || actionBusy.value || api.startFavoritesPreload === undefined) return;
     actionBusy.value = true;
     panelError.value = null;
     terminalDismissed.value = false;
     try {
-      const next = await api.startFavoritesPreload({ accountId: acc, mode });
+      const next = await api.startFavoritesPreload({ accountId: acc, mode: "watch_only" });
       if (unmounted.value) return;
       lastSessionId = next.session_id;
       lastRecoveredSeen = next.recovered_count;
@@ -227,7 +229,7 @@ export const useFavoritePreload = (
       ensurePolling();
     } catch (error) {
       if (!unmounted.value) {
-        panelError.value = apiErrorMessage(error, "无法启动任务，请确认没有其他微信操控正在运行。");
+        panelError.value = apiErrorMessage(error, "无法启动目录监听，请稍后重试。");
       }
     } finally {
       if (!unmounted.value) actionBusy.value = false;
@@ -255,7 +257,7 @@ export const useFavoritePreload = (
       session.value = await api.resumeFavoritesPreload();
       ensurePolling();
     } catch (error) {
-      panelError.value = apiErrorMessage(error, "继续失败，请确认微信处于打开状态。");
+      panelError.value = apiErrorMessage(error, "继续失败，请重试。");
     } finally {
       actionBusy.value = false;
     }
@@ -289,6 +291,7 @@ export const useFavoritePreload = (
     isActiveSession,
     isTerminalSession,
     otherUncachedCount,
+    manualGuides,
     effectiveBackfillCandidates,
     recommendedAction,
     sessionProgressPercent,

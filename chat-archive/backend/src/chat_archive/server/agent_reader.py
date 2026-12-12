@@ -33,10 +33,11 @@ from chat_archive.agent_access.tools import (
     query_deadline,
     transcript_search_excerpt,
 )
-from chat_archive.directory_match import register_directory_match
+from chat_archive.directory_match import first_matching_tag, register_directory_match
 from chat_archive.domain.app_card import AppCard, card_from_json
 from chat_archive.domain.forward_media import card_blob_metadata
 from chat_archive.domain.identity import thumbnail_blob_id
+from chat_archive.domain.tags import decode_tags_json
 from chat_archive.ports.blob_state import BlobManifestRecord, BlobStateStore
 from chat_archive.ports.metadata import (
     MessagePosition,
@@ -77,6 +78,13 @@ class RemoteReader:
 
     def _connect(self) -> sqlite3.Connection:
         return open_sqlite(self.path, read_only=True)
+
+    @staticmethod
+    def _table_has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
+        return any(
+            str(row[1]) == column
+            for row in db.execute(f"PRAGMA table_info({table})").fetchall()
+        )
 
     def owns_account(self, archive: str, account: str) -> bool:
         with closing(self._connect()) as db:
@@ -206,6 +214,31 @@ class RemoteReader:
                 ).fetchone()
                 is not None
             )
+            has_identities_tags = (
+                (is_chat or is_person)
+                and self._table_has_column(db, "archive_identities", "tags_json")
+            )
+            has_profiles = (
+                is_chat
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_conversation_profiles'"
+                ).fetchone()
+                is not None
+            )
+            has_members = (
+                is_chat
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_conversation_members'"
+                ).fetchone()
+                is not None
+            )
+            has_identities = (
+                (is_chat or is_person)
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_identities'"
+                ).fetchone()
+                is not None
+            )
             if has_transcripts:
                 table += (
                     " LEFT JOIN archive_transcripts t"
@@ -213,7 +246,31 @@ class RemoteReader:
                     " AND t.record_key=r.record_key"
                     " AND (r.message_type IS NULL OR r.message_type='audio')"
                 )
+            if is_chat and has_profiles and has_identities:
+                table += (
+                    " LEFT JOIN archive_conversation_profiles pf"
+                    " ON pf.archive_id=r.archive_id"
+                    " AND pf.source_account_id=r.source_account_id"
+                    " AND pf.conversation_id=r.conversation_id"
+                    " LEFT JOIN archive_identities ci"
+                    " ON ci.archive_id=r.archive_id"
+                    " AND ci.source_account_id=r.source_account_id"
+                    " AND ci.uid=pf.contact_uid"
+                )
+            elif is_person and has_identities:
+                table += (
+                    " LEFT JOIN archive_identities ci"
+                    " ON ci.archive_id=r.archive_id"
+                    " AND ci.source_account_id=r.source_account_id"
+                    " AND ci.uid=r.sender_uid"
+                )
             transcript_col = "t.text AS transcript_text" if has_transcripts else "NULL AS transcript_text"
+            is_group_col = "coalesce(c.is_group, 0) AS is_group" if is_chat else "0 AS is_group"
+            tags_col = (
+                "ci.tags_json AS contact_tags_json"
+                if ((is_chat and has_profiles and has_identities_tags) or (is_person and has_identities_tags))
+                else "NULL AS contact_tags_json"
+            )
             use_directory_match = is_chat or is_person
             if args.kind == "message":
                 terms = parse_search_terms(args.query)
@@ -232,6 +289,39 @@ class RemoteReader:
                     for term in terms:
                         filters.append("instr(r.normalized_content,?)>0")
                         params.append(term)
+            elif is_chat and has_profiles and has_identities:
+                match_clauses = [f"directory_match({label}, ci.display_name, ci.remark, ?)=1"]
+                params = [grant.archive_id, grant.account_id, args.query]
+                if has_identities_tags:
+                    match_clauses.append("(coalesce(c.is_group, 0) = 0 AND directory_tags_match(ci.tags_json, ?)=1)")
+                    params.append(args.query)
+                    if has_members:
+                        match_clauses.append(
+                            """EXISTS (
+                                SELECT 1 FROM archive_conversation_members m
+                                JOIN archive_identities mi
+                                  ON mi.archive_id=m.archive_id
+                                 AND mi.source_account_id=m.source_account_id
+                                 AND mi.uid=m.member_uid
+                                WHERE m.archive_id=r.archive_id
+                                  AND m.source_account_id=r.source_account_id
+                                  AND m.conversation_id=r.conversation_id
+                                  AND directory_tags_match(mi.tags_json, ?)=1
+                            )"""
+                        )
+                        params.append(args.query)
+                filters = ["r.archive_id=?", "r.source_account_id=?", f"({' OR '.join(match_clauses)})"]
+            elif is_person and has_identities:
+                if has_identities_tags:
+                    match_expr = (
+                        f"(directory_match({label}, ci.display_name, ci.remark, ?)=1"
+                        " OR directory_tags_match(ci.tags_json, ?)=1)"
+                    )
+                    params = [grant.archive_id, grant.account_id, args.query, args.query]
+                else:
+                    match_expr = f"directory_match({label}, ci.display_name, ci.remark, ?)=1"
+                    params = [grant.archive_id, grant.account_id, args.query]
+                filters = ["r.archive_id=?", "r.source_account_id=?", match_expr]
             elif use_directory_match:
                 filters = ["r.archive_id=?", "r.source_account_id=?", f"directory_match({label},?)=1"]
                 params = [grant.archive_id, grant.account_id, args.query]
@@ -273,11 +363,49 @@ class RemoteReader:
                   SELECT r.conversation_id AS chat_id,{key} AS row_key,{timestamp} AS ts,
                          {message} AS message_id,{attachment} AS attachment_id,
                          substr({label},1,240) AS summary,
-                         length({label}) > 240 AS truncated,{transcript_col},{rank} AS rank
+                         length({label}) > 240 AS truncated,{transcript_col},
+                         {is_group_col},{tags_col},{rank} AS rank
                   FROM {table} WHERE {" AND ".join(filters)}
                 ) WHERE rank=1 {after} ORDER BY ts DESC,row_key ASC LIMIT ?
                 """, (*params, args.limit + 1)).fetchall()
-        rows_page = rows[:args.limit]
+            rows_page = rows[:args.limit]
+            member_hints: dict[str, dict[str, str]] = {}
+            if is_chat and has_identities_tags and has_members:
+                group_ids = [str(row["chat_id"]) for row in rows_page if bool(row["is_group"])]
+                if group_ids:
+                    g_placeholders = ",".join("?" for _ in group_ids)
+                    m_rows = db.execute(
+                        f"""
+                        SELECT m.conversation_id, m.member_uid, m.display_name AS member_name,
+                               m.group_alias, mi.display_name AS identity_name, mi.remark, mi.tags_json
+                        FROM archive_conversation_members m
+                        JOIN archive_identities mi
+                          ON mi.archive_id=m.archive_id
+                         AND mi.source_account_id=m.source_account_id
+                         AND mi.uid=m.member_uid
+                        WHERE m.archive_id=? AND m.source_account_id=?
+                          AND m.conversation_id IN ({g_placeholders})
+                          AND mi.tags_json IS NOT NULL
+                        ORDER BY m.conversation_id ASC, m.is_self ASC, m.member_uid ASC
+                        """,
+                        (grant.archive_id, grant.account_id, *group_ids),
+                    ).fetchall()
+                    for mrow in m_rows:
+                        cid = str(mrow["conversation_id"])
+                        if cid in member_hints:
+                            continue
+                        mtags = decode_tags_json(mrow["tags_json"])
+                        hit = first_matching_tag(mtags, args.query)
+                        if hit is None:
+                            continue
+                        mname = (
+                            (str(mrow["remark"]).strip() if mrow["remark"] else "")
+                            or (str(mrow["identity_name"]).strip() if mrow["identity_name"] else "")
+                            or (str(mrow["group_alias"]).strip() if mrow["group_alias"] else "")
+                            or (str(mrow["member_name"]).strip() if mrow["member_name"] else "")
+                            or str(mrow["member_uid"])
+                        )
+                        member_hints[cid] = {"member_name": mname, "tag": hit}
         items: list[Document] = []
         for row in rows_page:
             ref: Document = {"conversation_id": row["chat_id"], "message_id": row["message_id"]}
@@ -289,6 +417,14 @@ class RemoteReader:
                 "ref": ref, "summary": row["summary"], "created_at": row["ts"],
                 "truncated": bool(row["truncated"]),
             }
+            if is_chat or is_person:
+                tags = () if (is_chat and bool(row["is_group"])) else decode_tags_json(row["contact_tags_json"])
+                if tags:
+                    entry["tags"] = list(tags)
+            if is_chat:
+                hint = member_hints.get(str(row["chat_id"]))
+                if hint is not None:
+                    entry["matched_member_tag"] = hint
             stt_raw = row["transcript_text"]
             if isinstance(stt_raw, str) and stt_raw.strip():
                 excerpt, excerpt_truncated = transcript_search_excerpt(stt_raw, args.query)
@@ -511,8 +647,18 @@ class RemoteReader:
                 return normalize_search_text(text or "")
 
             db.create_function("agent_normalize", 1, _norm, deterministic=True)
+            read_account_id = grant.account_id
+            link_row = db.execute(
+                "SELECT primary_account_id FROM archive_account_links "
+                "WHERE archive_id = ? AND source_account_id = ?",
+                (grant.archive_id, grant.account_id),
+            ).fetchone()
+            if link_row is not None:
+                read_account_id = str(link_row["primary_account_id"])
+            has_fav_tags = self._table_has_column(db, "archive_favorites", "tags_json")
+            fav_tags_col = "f.tags_json AS tags_json" if has_fav_tags else "NULL AS tags_json"
             filters = ["f.archive_id = ?", "f.source_account_id = ?"]
-            params: list[str | int] = [grant.archive_id, grant.account_id]
+            params: list[str | int] = [grant.archive_id, read_account_id]
             haystack = (
                 "agent_normalize("
                 "coalesce(f.title, '') || ' ' || coalesce(f.summary, '') || ' ' || "
@@ -520,8 +666,16 @@ class RemoteReader:
                 "coalesce(f.source_url, '') || ' ' || coalesce(a.content_text, ''))"
             )
             for term in terms:
-                filters.append(f"instr({haystack}, ?) > 0")
-                params.append(term)
+                if has_fav_tags:
+                    filters.append(
+                        f"(instr({haystack}, ?) > 0 OR "
+                        "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(f.tags_json) THEN f.tags_json ELSE '[]' END) jt "
+                        "WHERE instr(agent_normalize(CAST(jt.value AS TEXT)), ?) > 0))"
+                    )
+                    params.extend((term, term))
+                else:
+                    filters.append(f"instr({haystack}, ?) > 0")
+                    params.append(term)
             if args.date_from is not None:
                 filters.append("f.favorited_at >= ?")
                 params.append(args.date_from)
@@ -536,7 +690,7 @@ class RemoteReader:
                 f"""
                 SELECT f.favorite_id, f.fav_type, f.type_label, f.category, f.title, f.summary,
                        f.content_text, f.source_display_name, f.source_url, f.favorited_at,
-                       f.source_deleted_at
+                       f.source_deleted_at, {fav_tags_col}
                 FROM archive_favorites f
                 LEFT JOIN archive_favorite_articles a
                   ON a.archive_id = f.archive_id
@@ -565,6 +719,7 @@ class RemoteReader:
                     "source_url": row["source_url"],
                     "created_at": int(row["favorited_at"]),
                     "source_deleted": row["source_deleted_at"] is not None,
+                    "tags": list(decode_tags_json(row["tags_json"])),
                     "truncated": len(raw_summary) > 240,
                 }
             )
@@ -603,7 +758,8 @@ class RemoteReader:
                 ),
                 source_display_name=d.source_display_name,
                 favorited_at=d.favorited_at,
-                content_hash=f"{d.updated_at}:{len(d.content_text)}",
+                content_hash=f"{d.updated_at}:{len(d.content_text)}:{','.join(d.tags)}",
+                tags=d.tags,
             )
             for d in details
             if (args.date_from is None or d.favorited_at >= args.date_from)
@@ -649,6 +805,7 @@ class RemoteReader:
                     "created_at": em.get("favorited_at"),
                     "score": em.get("score"),
                     "relevance_tier": em.get("relevance_tier"),
+                    "tags": em.get("tags") if isinstance(em.get("tags"), list) else [],
                     "match_source": "semantic",
                     "truncated": len(snippet) > 240,
                 }
@@ -725,4 +882,5 @@ class RemoteReader:
             "source_jump": source_jump,
             "attachments": attachments,
             "article_snapshot": article_snapshot,
+            "tags": list(detail.tags),
         }

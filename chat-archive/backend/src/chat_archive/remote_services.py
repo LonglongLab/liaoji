@@ -18,6 +18,7 @@ from chat_archive.client_identity import collect_sync_client_info
 from chat_archive.domain.errors import ArchiveError, ErrorCode, RecommendedAction
 from chat_archive.domain.identity import thumbnail_blob_id
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
+from chat_archive.domain.tags import MatchedMemberTag, empty_tag_counts
 from chat_archive.ports.remote_archive import (
     RemoteAccountsPage,
     RemoteArchiveError,
@@ -273,6 +274,9 @@ class RemoteConversationView:
     my_group_alias: str | None = None
     # **没有名单时是 None，不是 0**：0 会声称「这个群是空的」，而没有群是空的。
     member_count: int | None = None
+    # PSU-2.325：单聊联系人原生标签与群成员标签命中提示（SQLite v20）。
+    tags: tuple[str, ...] = ()
+    matched_member_tag: MatchedMemberTag | None = None
 
 
 @dataclass(frozen=True)
@@ -326,6 +330,7 @@ class RemoteConversationPageView:
     items: tuple[RemoteConversationView, ...]
     next_cursor: str | None
     has_more: bool
+    tag_counts: dict[str, int] = field(default_factory=empty_tag_counts)
 
 
 @dataclass(frozen=True)
@@ -799,13 +804,16 @@ class RemoteArchiveFacade:
         limit: int = 100,
         source_account_id: str | None = None,
         query: str | None = None,
+        tag: str | None = None,
     ) -> RemoteConversationPageView:
         self._validate_limit(limit)
         profile, token, client = self._client()
         self._require_account_dimension(client, profile, source_account_id)
-        recent = self._record_model_version(client, profile) >= _BROWSE_ORDER_MIN_VERSION
+        remote_version = self._record_model_version(client, profile)
+        recent = remote_version >= _BROWSE_ORDER_MIN_VERSION
+        clean_tag = (tag or "").strip() or None
         if not recent:
-            if query:
+            if query or clean_tag:
                 # 过滤只在浏览顺序上定义。老远端上悄悄不过滤，会让人以为
                 # 「搜不到」而不是「这一端搜不了」。
                 raise ArchiveError(ErrorCode.QUERY_INVALID)
@@ -817,10 +825,12 @@ class RemoteArchiveFacade:
                 token=token,
                 source_account_id=source_account_id,
             )
+        if clean_tag and remote_version < 20:
+            raise ArchiveError(ErrorCode.QUERY_INVALID)
         # 游标绑定它的过滤范围：A 账号翻到一半的游标拿到 B 账号（或不过滤的
         # 列表）下重放，页与页会重叠或跳空而不报错——scope 不同直接判
-        # CURSOR_INVALID。关键词也进 scope，理由相同：换了词就是另一个结果集。
-        scope = self._conversation_scope(source_account_id, query)
+        # CURSOR_INVALID。关键词与标签也进 scope，理由相同：换了词就是另一个结果集。
+        scope = self._conversation_scope(source_account_id, query, clean_tag)
         after = self._decode_conversation_position_cursor(
             cursor,
             profile=profile,
@@ -833,12 +843,19 @@ class RemoteArchiveFacade:
                 recent=True,
                 after_position=after,
                 query=query,
+                tag=clean_tag,
                 limit=limit,
                 source_account_id=source_account_id,
             )
         except RemoteArchiveError as error:
             raise self._public_remote_error(error) from None
-        self._validate_recent_conversation_page(page, after=after)
+        self._validate_recent_conversation_page(
+            page,
+            after=after,
+            ranked_member_groups=(
+                bool(query or clean_tag) and after is None and not page.has_more
+            ),
+        )
         items = tuple(self._conversation_view(item) for item in page.conversations)
         next_cursor = None
         if page.has_more:
@@ -851,7 +868,9 @@ class RemoteArchiveFacade:
                 token=token,
                 scope=scope,
             )
-        return RemoteConversationPageView(items, next_cursor, page.has_more)
+        return RemoteConversationPageView(
+            items, next_cursor, page.has_more, tag_counts=dict(page.tag_counts)
+        )
 
     def _list_conversations_by_identity(
         self,
@@ -914,16 +933,24 @@ class RemoteArchiveFacade:
             announcement=item.announcement,
             my_group_alias=item.my_group_alias,
             member_count=item.member_count,
+            tags=item.tags,
+            matched_member_tag=item.matched_member_tag,
         )
 
     @staticmethod
-    def _conversation_scope(source_account_id: str | None, query: str | None) -> str:
-        """游标的作用范围串：账号 + 关键词。
+    def _conversation_scope(
+        source_account_id: str | None,
+        query: str | None,
+        tag: str | None = None,
+    ) -> str:
+        """游标的作用范围串：账号 + 关键词 + 标签。
 
         分隔符与 `_message_scope` 同一个 NUL，理由也同一条：它到不了任何一段
-        （账号标识经线上校验，关键词是单行输入框的值），所以拼接可逆，两个
-        不同的 (账号, 关键词) 拼不出同一个 scope。
+        （账号标识经线上校验，关键词与标签是单行值），所以拼接可逆，两个
+        不同的 (账号, 关键词, 标签) 拼不出同一个 scope。
         """
+        if tag:
+            return f"{source_account_id or ''}\x00{query or ''}\x00{tag}"
         return f"{source_account_id or ''}\x00{query or ''}"
 
     def get_conversation(
@@ -2278,20 +2305,35 @@ class RemoteArchiveFacade:
         page: RemoteConversationPage,
         *,
         after: RemoteConversationPosition | None,
+        ranked_member_groups: bool = False,
     ) -> None:
         """A browse-order page: activity descending, id ascending on a tie.
 
         Both columns, because the archive is full of conversations whose last
         message landed in the same second, and a page that repeated inside one
-        of those would page forever.
+        of those would page forever. When ``ranked_member_groups`` is set on an
+        unpaginated tag/search result, direct matches precede group chats matched
+        via a tagged member, and each partition remains strictly browse-ordered.
         """
         keys: list[tuple[int, str]] = []
+        ranks: list[int] = []
+        seen_ids: set[str] = set()
         for item in page.conversations:
-            if not item.conversation_id:
+            if not item.conversation_id or item.conversation_id in seen_ids:
                 raise ArchiveError(ErrorCode.REMOTE_PROTOCOL_ERROR)
+            seen_ids.add(item.conversation_id)
             keys.append((item.last_created_at, item.conversation_id))
-        for previous, current in zip(keys, keys[1:], strict=False):
-            if not _browses_after(previous, current):
+            ranks.append(
+                1 if (ranked_member_groups and item.is_group and item.matched_member_tag is not None) else 0
+            )
+        for (prev_rank, previous), (curr_rank, current) in zip(
+            zip(ranks, keys, strict=True),
+            zip(ranks[1:], keys[1:], strict=True),
+            strict=False,
+        ):
+            if curr_rank < prev_rank:
+                raise ArchiveError(ErrorCode.REMOTE_PROTOCOL_ERROR)
+            if curr_rank == prev_rank and not _browses_after(previous, current):
                 raise ArchiveError(ErrorCode.REMOTE_PROTOCOL_ERROR)
         if after is not None and keys:
             boundary = (after.last_created_at, after.conversation_id)

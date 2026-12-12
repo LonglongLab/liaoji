@@ -162,8 +162,6 @@ class ErrorCode(str, Enum):
     # 附件或整体载荷超限。与 QUERY_INVALID 分开：字段本身合法，只是太大，而用户
     # 能做的事（删掉一张图）与「填错了」完全不同。
     FEEDBACK_PAYLOAD_TOO_LARGE = "FEEDBACK_PAYLOAD_TOO_LARGE"
-    # 这台电脑上替用户操作微信界面做不到：不是 Windows，或桌面依赖（系统 OCR）没装（PSU-2.187）。
-    WECHAT_UI_UNAVAILABLE = "WECHAT_UI_UNAVAILABLE"
     AUTOSTART_UNAVAILABLE = "AUTOSTART_UNAVAILABLE"
     AUTOSTART_UPDATE_FAILED = "AUTOSTART_UPDATE_FAILED"
     UNINSTALL_UNAVAILABLE = "UNINSTALL_UNAVAILABLE"
@@ -281,7 +279,6 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.FEEDBACK_UPSTREAM_UNREACHABLE: 503,
     ErrorCode.FEEDBACK_UPSTREAM_PROTOCOL_ERROR: 502,
     ErrorCode.FEEDBACK_PAYLOAD_TOO_LARGE: 413,
-    ErrorCode.WECHAT_UI_UNAVAILABLE: 409,
     ErrorCode.AUTOSTART_UNAVAILABLE: 409,
     ErrorCode.AUTOSTART_UPDATE_FAILED: 503,
     ErrorCode.UNINSTALL_UNAVAILABLE: 409,
@@ -461,7 +458,6 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.FEEDBACK_UPSTREAM_UNREACHABLE: "暂时无法连接反馈平台，请稍后重试",
     ErrorCode.FEEDBACK_UPSTREAM_PROTOCOL_ERROR: "反馈平台返回了无法识别的响应",
     ErrorCode.FEEDBACK_PAYLOAD_TOO_LARGE: "反馈内容或附件过大，请删掉一些附件后重试",
-    ErrorCode.WECHAT_UI_UNAVAILABLE: "这台电脑上没法替你操作微信，请在微信里手动打开清理页",
     ErrorCode.AUTOSTART_UNAVAILABLE: "当前运行方式不支持配置开机自动启动",
     ErrorCode.AUTOSTART_UPDATE_FAILED: "暂时无法修改系统的开机自动启动设置，请稍后重试",
     ErrorCode.UNINSTALL_UNAVAILABLE: "当前运行方式不支持在应用内直接卸载",

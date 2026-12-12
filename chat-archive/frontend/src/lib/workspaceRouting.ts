@@ -70,9 +70,9 @@ export const unlockLocation = (fullPath: string): string =>
 export const unlockNextPath = (value: unknown): string =>
   typeof value === "string" && value.startsWith("/remote/") ? value : UNLOCK_DEFAULT_NEXT;
 
-/** 公开分享页（含说明页）。它们不属于任何登录用户，锁定与否都不能把它们带走。 */
+/** 公开分享页。它不属于任何登录用户，锁定与否都不能把它带走。 */
 export const isShareWorkspace = (value: unknown): boolean =>
-  value === "share" || value === "hint";
+  value === "share";
 
 /**
  * 认证这一轴，与能力那一轴分开。

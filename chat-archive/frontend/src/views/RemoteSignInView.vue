@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useArchiveApi } from "@/api/injection";
 import AppShell from "@/components/AppShell.vue";
 import PasswordInput from "@/components/PasswordInput.vue";
+import { prefetchRouteChunks, scheduleRoutePrefetch } from "@/lib/routePrefetch";
 import { isWebAuthnAvailable } from "@/lib/webauthn";
 import { unlockNextPath } from "@/lib/workspaceRouting";
 import { useRemoteAuthStore } from "@/stores/remoteAuth";
@@ -28,34 +29,68 @@ const additionTicket = computed(() => {
 
 const password = ref("");
 const secondFactor = ref("");
+const signedIn = ref(false);
+const entering = ref(false);
+const navigationError = ref<string | null>(null);
+let stopPrefetch: (() => void) | undefined;
+
+const nextRouteTarget = computed(() =>
+  consentId.value !== null || additionTicket.value !== null
+    ? "/remote/settings"
+    : unlockNextPath(route.query.next),
+);
+
+onMounted(() => {
+  stopPrefetch = scheduleRoutePrefetch(router, nextRouteTarget.value);
+});
+
+onBeforeUnmount(() => {
+  stopPrefetch?.();
+});
 
 // 退避剩余秒数由服务端的 `Retry-After` 给，不在前端自己倒数：本地时钟与
 // 服务端时钟对不上时，倒数到 0 却仍然被拒，比直接说「请稍后重试」更糟。
 const throttledSeconds = computed(() => auth.failure?.retryAfterSeconds ?? null);
-const errorText = computed(() => auth.failure?.message ?? null);
+const errorText = computed(() => navigationError.value ?? auth.failure?.message ?? null);
+const formBusy = computed(() => auth.busy || entering.value);
+const submitLabel = computed(() => {
+  if (entering.value) return "正在进入…";
+  return auth.busy ? "正在登录……" : "登录";
+});
 
 const submit = async (): Promise<void> => {
-  if (password.value === "") return;
-  const ok = await auth.signIn(api, password.value, secondFactor.value);
-  if (!ok) return;
-  password.value = "";
-  secondFactor.value = "";
-  if (consentId.value !== null || additionTicket.value !== null) {
-    await router.replace({
-      path: "/remote/settings",
-      query: { mcp_request: consentId.value ?? undefined, mcp_add: additionTicket.value ?? undefined },
-      hash: "#agent-access",
-    });
-    return;
+  if (formBusy.value || (!signedIn.value && password.value === "")) return;
+  navigationError.value = null;
+  prefetchRouteChunks(router, nextRouteTarget.value);
+  if (!signedIn.value) {
+    const ok = await auth.signIn(api, password.value, secondFactor.value);
+    if (!ok) return;
+    signedIn.value = true;
+    password.value = "";
+    secondFactor.value = "";
   }
-  if (useCapabilityStore().states["browser-session"] === "available" && isWebAuthnAvailable()) {
-    const reauth = useReauthStore();
-    if (await reauth.refresh(api) && reauth.supported && !reauth.enabled) {
-      auth.presentQuickUnlockIntro();
+  entering.value = true;
+  try {
+    if (consentId.value !== null || additionTicket.value !== null) {
+      await router.replace({
+        path: "/remote/settings",
+        query: { mcp_request: consentId.value ?? undefined, mcp_add: additionTicket.value ?? undefined },
+        hash: "#agent-access",
+      });
+      return;
     }
+    if (useCapabilityStore().states["browser-session"] === "available" && isWebAuthnAvailable()) {
+      const reauth = useReauthStore();
+      if (await reauth.refresh(api) && reauth.supported && !reauth.enabled) {
+        auth.presentQuickUnlockIntro();
+      }
+    }
+    // 去哪儿由守卫按本端能力决定；这里只是把地址栏推离登录页。
+    await router.replace(unlockNextPath(route.query.next));
+  } catch {
+    entering.value = false;
+    navigationError.value = "页面加载没有完成，请再试一次。";
   }
-  // 去哪儿由守卫按本端能力决定；这里只是把地址栏推离登录页。
-  await router.replace(unlockNextPath(route.query.next));
 };
 </script>
 
@@ -81,8 +116,8 @@ const submit = async (): Promise<void> => {
             id="remote-password"
             v-model="password"
             autocomplete="current-password"
-            :disabled="auth.busy"
-            @input="auth.clearFailure()"
+            :disabled="formBusy"
+            @input="auth.clearFailure(); navigationError = null"
           />
 
           <label
@@ -96,8 +131,8 @@ const submit = async (): Promise<void> => {
             autocomplete="one-time-code"
             placeholder="未开启可留空"
             aria-describedby="remote-second-factor-note"
-            :disabled="auth.busy"
-            @input="auth.clearFailure()"
+            :disabled="formBusy"
+            @input="auth.clearFailure(); navigationError = null"
           >
           <p
             id="remote-second-factor-note"
@@ -111,9 +146,15 @@ const submit = async (): Promise<void> => {
             class="button primary large"
             variant="primary"
             type="submit"
-            :disabled="auth.busy || password === ''"
+            :disabled="formBusy || (!signedIn && password === '')"
+            :aria-busy="formBusy ? true : undefined"
           >
-            {{ auth.busy ? "正在登录……" : "登录" }}
+            <span
+              v-if="formBusy"
+              class="app-unlock-spinner"
+              aria-hidden="true"
+            />
+            {{ submitLabel }}
           </AppAction>
         </form>
 

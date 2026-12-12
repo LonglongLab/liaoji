@@ -233,21 +233,26 @@ export const getSystemPrefersDark = (): boolean => {
   }
 };
 
-const notifyNativeWindowTheme = (themeId: ThemeId): void => {
+const notifyNativeWindowTheme = (themeId: ThemeId, followSystem = false): void => {
   try {
-    postNativeWindowMessage({
-      type: "chat-archive-window",
-      action: "theme",
-      theme: themeId,
-    });
+    postNativeWindowMessage(
+      followSystem
+        ? { type: "chat-archive-window", action: "theme", theme: themeId, followSystem: true }
+        : { type: "chat-archive-window", action: "theme", theme: themeId },
+    );
   } catch {
     // 浏览器或受限宿主环境下静默忽略，不阻断页面切换主题。
   }
 };
 
+export interface ApplyThemeOptions {
+  readonly followSystem?: boolean;
+}
+
 export const applyThemeToDocument = (
   themeId: ThemeId,
   doc: Document = globalThis.document,
+  options?: ApplyThemeOptions,
 ): void => {
   const definition = getThemeDefinition(themeId);
   const root = doc.documentElement;
@@ -255,7 +260,7 @@ export const applyThemeToDocument = (
   root.dataset.colorScheme = definition.scheme;
   const meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta !== null) meta.content = definition.themeColor;
-  notifyNativeWindowTheme(definition.id);
+  notifyNativeWindowTheme(definition.id, options?.followSystem === true);
 };
 
 export const currentDocumentTheme = (doc: Document = globalThis.document): ThemeId => {

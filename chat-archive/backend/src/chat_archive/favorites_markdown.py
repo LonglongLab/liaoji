@@ -46,6 +46,7 @@ class MarkdownFavoriteRecord:
     payload_json: str | None = None
     attachments: tuple[MarkdownFavoriteAttachment, ...] = ()
     article_snapshot: MarkdownFavoriteArticle | None = None
+    tags: tuple[str, ...] = ()
 
 
 def safe_markdown_filename(title: str, fallback: str) -> str:
@@ -70,6 +71,8 @@ def render_favorite_markdown(item: MarkdownFavoriteRecord) -> str:
     lines.append(f"- 收藏时间：{ts_str}")
     if item.source_display_name:
         lines.append(f"- 来源：{item.source_display_name}")
+    if item.tags:
+        lines.append(f"- 标签：{'、'.join(item.tags)}")
     if item.source_url:
         lines.append(f"- 链接：{item.source_url}")
     if item.source_deleted:

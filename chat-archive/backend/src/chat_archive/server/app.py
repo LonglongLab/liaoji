@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import threading
 import weakref
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -27,7 +28,7 @@ from chat_archive.ports.blob_state import (
     BlobStateStore,
     BlobStateValidationError,
 )
-from chat_archive.ports.browser_auth import BrowserAuthStore
+from chat_archive.ports.browser_auth import BrowserAuthStore, BrowserSessionContext
 from chat_archive.ports.browser_reauth import BrowserReauthStore
 from chat_archive.ports.device_auth import BrowserPairingStore, DeviceAuthStore
 from chat_archive.ports.metadata import (
@@ -849,7 +850,10 @@ def create_server_app(
     )
 
     if browser_auth_store is not None:
-        from chat_archive.server.bff_routes import register_bff_routes
+        from chat_archive.server.bff_routes import (
+            build_authenticated_capabilities,
+            register_bff_routes,
+        )
         from chat_archive.server.browser_routes import BrowserGate, register_browser_routes
 
         webauthn_service = WebAuthnService(webauthn_config)
@@ -908,10 +912,38 @@ def create_server_app(
                     trusted_proxies=trusted_proxies,
                 )
                 agent_access_ready = True
+        agent_access_state: Literal["available", "not_configured"] | None = (
+            ("available" if agent_access_ready else "not_configured")
+            if agent_access is not None
+            else None
+        )
+
+        def _authenticated_capabilities(context: BrowserSessionContext) -> dict[str, object]:
+            return build_authenticated_capabilities(
+                context,
+                auth_store=auth_store,
+                metadata_store=metadata_store,
+                presign_attachment=_presign_for_browser,
+                object_storage_ready=_object_storage_ready,
+                backup_config_store=backup_config_store,
+                share_service=share_service,
+                workspace=workspace,
+                storage_management=object_storage_config_store is not None,
+                pairing_management=isinstance(auth_store, BrowserPairingStore),
+                agent_access=agent_access_state,
+                semantic_service=active_semantic,
+                server_update_service=active_updates,
+            )
+
         if browser_reauth_store is not None:
             from chat_archive.server.reauth_routes import register_reauth_routes
 
-            register_reauth_routes(app, gate, webauthn_service)
+            register_reauth_routes(
+                app,
+                gate,
+                webauthn_service,
+                authenticated_capabilities=_authenticated_capabilities,
+            )
         register_bff_routes(
             app,
             gate,
@@ -926,14 +958,17 @@ def create_server_app(
             workspace=workspace,
             storage_management=object_storage_config_store is not None,
             pairing_management=isinstance(auth_store, BrowserPairingStore),
-            agent_access=("available" if agent_access_ready else "not_configured")
-            if agent_access is not None else None,
+            agent_access=agent_access_state,
             semantic_service=active_semantic,
             server_update_service=active_updates,
             management=management,
+            authenticated_capabilities=_authenticated_capabilities,
         )
 
         from chat_archive.spa import register_spa_routes
+
+        storage_origin_lock = threading.Lock()
+        storage_origin_cache: tuple[int, int, str | None] | None = None
 
         def _storage_origin() -> str | None:
             """当前对象存储的 scheme+host，没配就是 None。
@@ -944,11 +979,28 @@ def create_server_app(
             有生效中的存储就按它**实际签出来的**地址算（PSU-2.129）：腾讯云 COS
             按桶名子域名寻址，签名链接在 `<bucket>.cos.<region>.myqcloud.com`，与
             配置里的端点不是同一个 host。签不出来（没配、或后端不会签）才退回端点。
+
+            PSU-2.320：按 `(id(concrete), storage_generation)` 缓存已签出的 origin，
+            避免解锁后并发请求几十个静态 chunk 时重复执行 presign HMAC 计算；换桶时
+            `ConfigurableObjectStore.replace()` 会切换实例与代数，自动失效。
             """
+            nonlocal storage_origin_cache
             if isinstance(object_store, ConfigurableObjectStore):
-                concrete = object_store.current_store()
+                concrete, generation = object_store.current_snapshot()
                 if concrete is not None:
-                    signed = presigned_origin(concrete)
+                    store_id = id(concrete)
+                    with storage_origin_lock:
+                        cached = storage_origin_cache
+                        cache_hit = (
+                            cached is not None
+                            and cached[0] == store_id
+                            and cached[1] == generation
+                        )
+                        signed = cached[2] if cache_hit and cached is not None else None
+                    if not cache_hit:
+                        signed = presigned_origin(concrete)
+                        with storage_origin_lock:
+                            storage_origin_cache = (store_id, generation, signed)
                     if signed is not None:
                         return signed
             if object_storage_config_store is None:

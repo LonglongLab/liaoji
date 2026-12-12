@@ -7,6 +7,7 @@ import type { SearchHit, SearchIndexStatus } from "@/api/archiveApi";
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import EmoticonText from "@/components/EmoticonText.vue";
 import { useVisibleIds } from "@/composables/useVisibleIds";
+import { matchesDirectoryFields } from "@/lib/pinyin";
 import {
   hitSummary,
   hitVoiceTranscript,
@@ -29,6 +30,7 @@ const props = withDefaults(defineProps<{
   fetchingMore: boolean;
   hasMore: boolean;
   errorText: string | null;
+  errorCode?: string | null;
   searchHits: SearchHit[];
   searchLoading: boolean;
   searchFetchingMore: boolean;
@@ -49,7 +51,7 @@ const props = withDefaults(defineProps<{
   // 没有成员名单，只匹配会话名与不透明标识。false 时那一行不再说「群成员
   // 匹配」——那句话在这一端是过度声称。缺省 true，理由同上一个 prop。
   memberMatchEnabled?: boolean;
-}>(), { searchEnabled: true, memberMatchEnabled: true });
+}>(), { errorCode: null, searchEnabled: true, memberMatchEnabled: true });
 
 const emit = defineEmits<{
   "update:filterText": [value: string];
@@ -132,10 +134,19 @@ const previewText = (item: RenderConversation): string => {
   return "暂无归档消息";
 };
 
+const matchedSingleTag = (item: RenderConversation, query: string): string | null => {
+  const tags = item.tags ?? [];
+  if (item.is_group === true || tags.length === 0) return null;
+  const trimmed = query.trim();
+  if (trimmed === "") return null;
+  return tags.find((tag) => matchesDirectoryFields([tag], trimmed)) ?? null;
+};
+
 const conversationMatches = computed(() =>
   props.items.map((item) => ({
     item,
     nameParts: highlightDirectoryParts(item.display_name, normalizedFilter.value),
+    matchedTag: matchedSingleTag(item, normalizedFilter.value),
   })),
 );
 
@@ -241,7 +252,7 @@ const onScroll = (event: Event): void => {
           ref="filterInputRef"
           :value="filterText"
           type="search"
-          placeholder="搜索会话、联系人、聊天记录"
+          placeholder="搜索会话、联系人、标签、聊天记录"
           aria-label="搜索会话、联系人、聊天记录"
           autocomplete="off"
           @input="onFilterInput"
@@ -267,6 +278,7 @@ const onScroll = (event: Event): void => {
           tone="danger"
           layout="inline"
           title="搜索暂时不可用"
+          :error-code="errorCode"
           class="conv-error"
         >
           <p>{{ sharedErrorText }}</p>
@@ -286,6 +298,7 @@ const onScroll = (event: Event): void => {
           tone="danger"
           layout="inline"
           title="会话名称检索失败"
+          :error-code="errorCode"
           class="conv-error"
         >
           <p>{{ errorText }}</p>
@@ -333,7 +346,19 @@ const onScroll = (event: Event): void => {
                   :key="index"
                 ><mark v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>
               </strong>
-              <small>{{ matchLabel(match.item.is_group) }}{{ match.item.message_count.toLocaleString("zh-CN") }} 条消息</small>
+              <small
+                v-if="match.item.is_group === true && match.item.matched_member_tag != null"
+                class="conv-tag-match-hint"
+              >
+                包含：<span data-feedback-mask="contact-name">{{ match.item.matched_member_tag.member_name }}</span>（标签：<mark data-feedback-mask="contact-name">{{ match.item.matched_member_tag.tag }}</mark>）
+              </small>
+              <small
+                v-else-if="match.matchedTag !== null"
+                class="conv-tag-match-hint"
+              >
+                标签：<mark data-feedback-mask="contact-name">{{ match.matchedTag }}</mark>
+              </small>
+              <small v-else>{{ matchLabel(match.item.is_group) }}{{ match.item.message_count.toLocaleString("zh-CN") }} 条消息</small>
             </span>
           </button>
           <p
@@ -461,6 +486,7 @@ const onScroll = (event: Event): void => {
           tone="danger"
           layout="inline"
           title="会话列表加载失败"
+          :error-code="errorCode ?? null"
           class="conv-error"
         >
           <p>{{ errorText }}</p>

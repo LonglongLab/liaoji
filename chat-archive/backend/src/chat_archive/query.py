@@ -8,7 +8,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -23,6 +23,7 @@ from chat_archive.analysis import AnalysisPage, read_analysis
 from chat_archive.directory_match import (
     MAX_FUZZY_QUERY_LENGTH,
     RANK_FUZZY,
+    first_matching_tag,
     register_directory_match,
 )
 from chat_archive.domain.app_card import AppCard, card_from_json, card_to_json, safe_forward_avatar
@@ -30,6 +31,12 @@ from chat_archive.domain.errors import ArchiveError, ErrorCode, RecommendedActio
 from chat_archive.domain.forward_avatars import bind_avatar_refs, forward_avatar_urls
 from chat_archive.domain.models import Attachment, AttachmentCacheStatus, AttachmentKind
 from chat_archive.domain.preview import conversation_preview as _conversation_preview
+from chat_archive.domain.tags import (
+    MatchedMemberTag,
+    decode_tags_json,
+    empty_tag_counts,
+    sort_tag_counts,
+)
 from chat_archive.ports.transcription import LOW_CONFIDENCE_BELOW
 from chat_archive.search import escape_like
 
@@ -105,12 +112,15 @@ class ConversationView:
     message_count: int
     media_count: int
     avatar_ref: str | None = None
+    tags: tuple[str, ...] = ()
+    matched_member_tag: MatchedMemberTag | None = None
 
 
 @dataclass(frozen=True)
 class ConversationPage:
     items: tuple[ConversationView, ...]
     next_cursor: str | None
+    tag_counts: dict[str, int] = field(default_factory=empty_tag_counts)
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,7 @@ class ContactView:
     source_description: str | None
     added_at: int | None
     is_unknown: bool
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,6 +151,8 @@ class ConversationDetailView:
     member_count: int
     contact: ContactView | None
     avatar_ref: str | None = None
+    tags: tuple[str, ...] = ()
+    matched_member_tag: MatchedMemberTag | None = None
 
 
 @dataclass(frozen=True)
@@ -446,7 +459,8 @@ class ArchiveQueryService:
                    la.file_name AS last_attachment_file_name,
                    (SELECT COUNT(*) FROM conversation_members AS cm
                     WHERE cm.conversation_id = c.id) AS member_count,
-                   ct.avatar_ref AS avatar_ref
+                   ct.avatar_ref AS avatar_ref,
+                   ct.tags_json AS contact_tags_json
             FROM conversations AS c
             LEFT JOIN conversation_stats AS s
               ON s.source_account_id = c.source_account_id AND s.conversation_id = c.id
@@ -480,16 +494,23 @@ class ArchiveQueryService:
         return row
 
     @staticmethod
-    def _conversation_view(row: sqlite3.Row) -> ConversationView:
+    def _conversation_view(
+        row: sqlite3.Row,
+        *,
+        matched_member_tag: MatchedMemberTag | None = None,
+    ) -> ConversationView:
         message_type = (
             str(row["last_message_type"])
             if row["last_message_type"] is not None
             else None
         )
+        is_group = bool(row["is_group"])
+        row_keys = set(row.keys())
+        raw_tags = row["contact_tags_json"] if "contact_tags_json" in row_keys else None
         return ConversationView(
             id=str(row["id"]),
             display_name=str(row["display_name"]),
-            is_group=bool(row["is_group"]),
+            is_group=is_group,
             last_message_at=(
                 int(row["last_message_at"]) if row["last_message_at"] is not None else None
             ),
@@ -510,6 +531,8 @@ class ArchiveQueryService:
             message_count=int(row["message_count"] or 0),
             media_count=int(row["media_count"] or 0),
             avatar_ref=str(row["avatar_ref"]) if row["avatar_ref"] is not None else None,
+            tags=() if is_group else decode_tags_json(raw_tags),
+            matched_member_tag=matched_member_tag,
         )
 
     @staticmethod
@@ -604,6 +627,7 @@ class ArchiveQueryService:
             ),
             added_at=int(row["added_at"]) if row["added_at"] is not None else None,
             is_unknown=bool(row["is_unknown"]),
+            tags=decode_tags_json(row["tags_json"]) if "tags_json" in set(row.keys()) else (),
         )
 
     @staticmethod
@@ -797,6 +821,105 @@ class ArchiveQueryService:
             health="ok",
         )
 
+    @staticmethod
+    def _conversation_tag_counts(
+        connection: sqlite3.Connection, account_id: str
+    ) -> dict[str, int]:
+        rows = connection.execute(
+            """
+            SELECT tag_name, COUNT(DISTINCT conversation_id) AS cnt
+            FROM (
+                SELECT c.id AS conversation_id, je.value AS tag_name
+                FROM conversations AS c
+                JOIN contacts AS ct
+                  ON ct.source_account_id = c.source_account_id
+                 AND ct.contact_uid = c.conversation_uid
+                JOIN json_each(
+                  CASE WHEN json_valid(ct.tags_json) THEN ct.tags_json ELSE '[]' END
+                ) AS je
+                WHERE c.source_account_id = ?
+                  AND c.is_group = 0
+                  AND ct.tags_json IS NOT NULL
+                UNION
+                SELECT c.id AS conversation_id, je.value AS tag_name
+                FROM conversations AS c
+                JOIN conversation_members AS cm
+                  ON cm.conversation_id = c.id
+                JOIN contacts AS mc
+                  ON mc.source_account_id = c.source_account_id
+                 AND (mc.id = cm.contact_id OR mc.contact_uid = cm.member_uid)
+                JOIN json_each(
+                  CASE WHEN json_valid(mc.tags_json) THEN mc.tags_json ELSE '[]' END
+                ) AS je
+                WHERE c.source_account_id = ?
+                  AND c.is_group = 1
+                  AND mc.tags_json IS NOT NULL
+            )
+            GROUP BY tag_name
+            """,
+            (account_id, account_id),
+        ).fetchall()
+        return sort_tag_counts(
+            {
+                str(r["tag_name"]): int(r["cnt"])
+                for r in rows
+                if isinstance(r["tag_name"], str) and r["tag_name"].strip()
+            }
+        )
+
+    @staticmethod
+    def _resolve_matched_member_tags(
+        connection: sqlite3.Connection,
+        account_id: str,
+        group_ids: list[str],
+        *,
+        q: str | None,
+        tag: str | None,
+    ) -> dict[str, MatchedMemberTag]:
+        clean_tag = (tag or "").strip()
+        clean_q = (q or "").strip()
+        if not group_ids or (not clean_tag and not clean_q):
+            return {}
+        placeholders = ",".join("?" for _ in group_ids)
+        rows = connection.execute(
+            f"""
+            SELECT cm.conversation_id, cm.member_uid, cm.display_name AS member_name,
+                   cm.group_alias, mc.display_name AS contact_name, mc.remark, mc.tags_json
+            FROM conversation_members AS cm
+            JOIN contacts AS mc
+              ON mc.source_account_id = ?
+             AND (mc.id = cm.contact_id OR mc.contact_uid = cm.member_uid)
+            WHERE cm.conversation_id IN ({placeholders})
+              AND mc.tags_json IS NOT NULL
+            ORDER BY cm.conversation_id ASC, cm.is_self ASC, cm.member_uid ASC
+            """,  # noqa: S608
+            (account_id, *group_ids),
+        ).fetchall()
+        matched: dict[str, MatchedMemberTag] = {}
+        for row in rows:
+            conv_id = str(row["conversation_id"])
+            if conv_id in matched:
+                continue
+            tags = decode_tags_json(row["tags_json"])
+            if not tags:
+                continue
+            hit_tag: str | None = None
+            if clean_tag and clean_tag in tags:
+                hit_tag = clean_tag
+            elif clean_q:
+                hit_tag = first_matching_tag(tags, clean_q)
+            if hit_tag is None:
+                continue
+            member_label = (
+                (str(row["remark"]).strip() if row["remark"] else "")
+                or (str(row["contact_name"]).strip() if row["contact_name"] else "")
+                or (str(row["group_alias"]).strip() if row["group_alias"] else "")
+                or (str(row["member_name"]).strip() if row["member_name"] else "")
+                or str(row["member_uid"])
+            )
+            matched[conv_id] = MatchedMemberTag(member_name=member_label, tag=hit_tag)
+        return matched
+
     def conversations_page(
         self,
         account_id: str,
@@ -804,23 +927,31 @@ class ArchiveQueryService:
         cursor: str | None = None,
         limit: int = 50,
         q: str | None = None,
+        tag: str | None = None,
     ) -> ConversationPage:
         _require_limit(limit)
+        clean_tag = (tag or "").strip() or None
+        has_q = q is not None and q != ""
+        ranked = has_q or clean_tag is not None
         conditions = ["c.source_account_id = ?"]
-        parameters: list[str | int] = [account_id]
-        ranked = q is not None and q != ""
+        select_params: list[str | int] = []
+        where_params: list[str | int] = [account_id]
         rank_expression = "0"
-        if q is not None and q != "":
-            # 名字三列经共享内核统一分档（0 字面前缀 < 1 字面子串 < 2 拼音前缀
-            # < 3 拼音子串 < 4 字面子序列）；仅群成员命中的会话落在最后一档 RANK_FUZZY。
+        if has_q and q is not None:
+            # 名字三列与单聊原生标签经共享内核统一分档（0 字面前缀 < 1 字面子串 < 2 拼音前缀
+            # < 3 拼音子串 < 4 字面子序列）；仅群成员（含成员标签）命中的群聊落在最后一档 RANK_FUZZY，
+            # 保证直接带标签的单聊联系人排在包含该标签成员的群聊之前。
             rank_expression = (
-                "COALESCE(NULLIF(directory_match_rank("
-                f"c.display_name, ct.display_name, ct.remark, ?), -1), {RANK_FUZZY})"
+                "MIN("
+                f"COALESCE(NULLIF(directory_match_rank(c.display_name, ct.display_name, ct.remark, ?), -1), {RANK_FUZZY}), "
+                f"CASE WHEN c.is_group = 0 THEN COALESCE(NULLIF(directory_tags_rank(ct.tags_json, ?), -1), {RANK_FUZZY}) ELSE {RANK_FUZZY} END"
+                ")"
             )
-            parameters = [q, account_id]
+            select_params.extend((q, q))
             conditions.append(
                 """(
                     directory_match_rank(c.display_name, ct.display_name, ct.remark, ?) >= 0
+                    OR (c.is_group = 0 AND directory_tags_match(ct.tags_json, ?) = 1)
                     OR EXISTS (
                         SELECT 1
                         FROM conversation_members AS cm
@@ -831,17 +962,46 @@ class ArchiveQueryService:
                            OR member_contact.contact_uid = cm.member_uid
                          )
                         WHERE cm.conversation_id = c.id
-                          AND directory_member_match(
-                            cm.display_name,
-                            cm.group_alias,
-                            member_contact.display_name,
-                            member_contact.remark,
-                            ?
-                          ) = 1
+                          AND (
+                            directory_member_match(
+                              cm.display_name,
+                              cm.group_alias,
+                              member_contact.display_name,
+                              member_contact.remark,
+                              ?
+                            ) = 1
+                            OR (c.is_group = 1 AND directory_tags_match(member_contact.tags_json, ?) = 1)
+                          )
                     )
                 )"""
             )
-            parameters.extend((q, q))
+            where_params.extend((q, q, q, q))
+        if clean_tag is not None:
+            if not has_q:
+                rank_expression = (
+                    f"CASE WHEN c.is_group = 0 AND directory_tags_has_exact(ct.tags_json, ?) = 1 "
+                    f"THEN 0 ELSE {RANK_FUZZY} END"
+                )
+                select_params.append(clean_tag)
+            conditions.append(
+                """(
+                    (c.is_group = 0 AND directory_tags_has_exact(ct.tags_json, ?) = 1)
+                    OR (c.is_group = 1 AND EXISTS (
+                        SELECT 1
+                        FROM conversation_members AS cm
+                        JOIN contacts AS member_contact
+                          ON member_contact.source_account_id = c.source_account_id
+                         AND (
+                           member_contact.id = cm.contact_id
+                           OR member_contact.contact_uid = cm.member_uid
+                         )
+                        WHERE cm.conversation_id = c.id
+                          AND directory_tags_has_exact(member_contact.tags_json, ?) = 1
+                    ))
+                )"""
+            )
+            where_params.extend((clean_tag, clean_tag))
+        parameters: list[str | int] = [*select_params, *where_params]
         outer_conditions: list[str] = []
         outer_parameters: list[str | int] = []
         if cursor is not None:
@@ -886,6 +1046,7 @@ class ArchiveQueryService:
             if ranked:
                 register_directory_match(connection)
             self._require_account(connection, account_id)
+            tag_counts = self._conversation_tag_counts(connection, account_id)
             rows = connection.execute(
                 f"""
                 WITH matched AS (
@@ -895,6 +1056,7 @@ class ArchiveQueryService:
                        lm.content_text AS last_message_content,
                        la.file_name AS last_attachment_file_name,
                        ct.avatar_ref AS avatar_ref,
+                       ct.tags_json AS contact_tags_json,
                        {rank_expression} AS match_rank
                 FROM conversations AS c
                 LEFT JOIN conversation_stats AS s
@@ -929,8 +1091,18 @@ class ArchiveQueryService:
                 """,
                 (*parameters, *outer_parameters, limit + 1),
             ).fetchall()
+            page_rows = rows[:limit]
+            group_ids = [str(r["id"]) for r in page_rows if bool(r["is_group"])]
+            member_tag_hints = self._resolve_matched_member_tags(
+                connection, account_id, group_ids, q=q, tag=clean_tag
+            )
 
-        items = tuple(self._conversation_view(row) for row in rows[:limit])
+        items = tuple(
+            self._conversation_view(
+                row, matched_member_tag=member_tag_hints.get(str(row["id"]))
+            )
+            for row in page_rows
+        )
         next_cursor = None
         if len(rows) > limit and items:
             last = items[-1]
@@ -942,7 +1114,7 @@ class ArchiveQueryService:
             if ranked:
                 cursor_payload["rv"] = _DIRECTORY_RANK_CURSOR_VERSION
             next_cursor = encode_cursor(_CURSOR_KIND_CONVERSATIONS, cursor_payload)
-        return ConversationPage(items=items, next_cursor=next_cursor)
+        return ConversationPage(items=items, next_cursor=next_cursor, tag_counts=tag_counts)
 
     def conversation_detail(
         self, account_id: str, conversation_id: str
@@ -955,7 +1127,7 @@ class ArchiveQueryService:
                 contact_row = connection.execute(
                     """
                     SELECT id, display_name, remark, avatar_ref, signature,
-                           source_description, added_at, is_unknown
+                           source_description, added_at, is_unknown, tags_json
                     FROM contacts
                     WHERE source_account_id = ? AND contact_uid = ?
                     """,

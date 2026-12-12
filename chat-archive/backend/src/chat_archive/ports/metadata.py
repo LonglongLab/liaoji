@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, cast, runtime_checkable
 
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
+from chat_archive.domain.tags import MatchedMemberTag, empty_tag_counts
 
 
 @runtime_checkable
@@ -260,6 +261,9 @@ class IdentityInput:
     # The sender's own row version, used only to order two writes to the same
     # person. A publish replayed out of order carries an older one.
     updated_at: int = 0
+    # 微信原生联系人标签（记录模型 v20，PSU-2.325）。``None`` 表示旧版客户端未发此键，
+    # 不覆盖远端已有标签；空元组 ``()`` 表示显式清空。
+    tags: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -586,6 +590,10 @@ class ConversationSummary:
     announcement: str | None = None
     my_group_alias: str | None = None
     member_count: int | None = None
+    # 单聊联系人的微信原生标签（记录模型 v20，PSU-2.325）。
+    tags: tuple[str, ...] = ()
+    # 按标签筛选或搜索命中群聊成员标签时的关联提示（记录模型 v20，PSU-2.325）。
+    matched_member_tag: MatchedMemberTag | None = None
 
 
 @dataclass(frozen=True)
@@ -615,6 +623,7 @@ class RecentConversationPage:
     conversations: tuple[ConversationSummary, ...] = field(repr=False)
     next_position: ConversationPosition | None
     has_more: bool
+    tag_counts: Mapping[str, int] = field(default_factory=empty_tag_counts)
 
 
 @dataclass(frozen=True)
@@ -1515,6 +1524,7 @@ class BrowsableMetadataStore(Protocol):
         limit: int,
         source_account_id: str | None = None,
         query: str | None = None,
+        tag: str | None = None,
     ) -> RecentConversationPage: ...
 
     def list_conversation_messages_before(
@@ -1613,6 +1623,7 @@ class FavoriteSyncInput:
     content_hash: str = ""
     attachments: tuple[FavoriteAttachmentSyncInput, ...] = ()
     article_snapshot: FavoriteArticleSyncInput | None = None
+    tags: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -1659,6 +1670,7 @@ class StoredFavoriteSummary:
     has_article_snapshot: bool
     has_source_jump: bool
     source_deleted: bool
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1682,6 +1694,7 @@ class StoredFavoriteDetail:
     source_message_key: str | None = None
     attachments: tuple[StoredFavoriteAttachment, ...] = ()
     article_snapshot: StoredFavoriteArticle | None = None
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1691,6 +1704,7 @@ class StoredFavoritePage:
     items: tuple[StoredFavoriteSummary, ...]
     next_cursor: str | None
     has_more: bool
+    tag_counts: Mapping[str, int] = field(default_factory=empty_tag_counts)
 
 
 @runtime_checkable
@@ -1714,6 +1728,7 @@ class FavoritesMetadataStore(Protocol):
         source_account_id: str | None = None,
         category: str | None = None,
         q: str | None = None,
+        tag: str | None = None,
         cursor: str | None = None,
         limit: int = 50,
     ) -> StoredFavoritePage: ...

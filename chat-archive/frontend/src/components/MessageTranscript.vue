@@ -28,12 +28,14 @@ import { freezeShareMessages } from "@/lib/archiveFreshness";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import {
   computed,
+  defineAsyncComponent,
   inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
   watch,
   ref,
+  shallowRef,
   useId,
   type ComponentPublicInstance,
   type Component,
@@ -46,15 +48,12 @@ import {
   type AttachmentSummary,
 } from "@/api/archiveApi";
 import { archiveApiKey } from "@/api/injection";
-import ExportDocument from "@/components/ExportDocument.vue";
 import ExportFormatSheet from "@/components/ExportFormatSheet.vue";
-import FilePreviewViewer from "@/components/FilePreviewViewer.vue";
-import MediaViewer from "@/components/MediaViewer.vue";
 import MessageTypeRenderer from "@/components/MessageTypeRenderer.vue";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import type { ServerManagementHandle } from "@/components/serverManagement";
-import TranscriptTouchActions from "@/components/TranscriptTouchActions.vue";
 import ShareSheet from "@/components/ShareSheet.vue";
+import TranscriptTouchActions from "@/components/TranscriptTouchActions.vue";
 import TranscriptSelectionDock from "@/components/TranscriptSelectionDock.vue";
 import TranscriptTaskSheet from "@/components/TranscriptTaskSheet.vue";
 import ButtonProgress from "@/components/ui/ButtonProgress.vue";
@@ -74,32 +73,13 @@ import {
   BUNDLE_PROBE_PATH,
   type BundlePlan,
 } from "@/lib/exportDocument/bundle";
-import { rewriteForBundle } from "@/lib/exportDocument/bundleDom";
 import { exportFileBaseName } from "@/lib/exportDocument/document";
 import type { ExportFormat } from "@/lib/exportDocument/format";
-import { exportMarkdownArchive } from "@/lib/exportDocument/markdown";
 import {
   expectedInlineMedia,
   preloadAttachments,
   selectionCopyText,
 } from "@/lib/exportDocument/payload";
-import { planSlices } from "@/lib/exportDocument/slice";
-import {
-  defaultSliceRender,
-  exportPaperColor,
-  MAX_SLICE_HEIGHT,
-  SLICE_FOOTER_HEIGHT,
-  measureRows,
-  packSlices,
-  renderSlices,
-} from "@/lib/exportDocument/toImage";
-import {
-  blobSrcToDataUrl,
-  documentStyleSheets,
-  serializeExportDocument,
-  undrawnStickerCount,
-  waitForExportMedia,
-} from "@/lib/exportDocument/render";
 import { useAutoDismiss } from "@/composables/useAutoDismiss";
 import { useMarqueeSelect, type RowExtent } from "@/composables/useMarqueeSelect";
 import { currentDocumentTheme, getThemeDefinition, type ThemeId } from "@/lib/theme";
@@ -115,6 +95,11 @@ import {
   type ShareExpiry,
   type ShareLoaders,
 } from "@/lib/share/runShare";
+
+const loadExportDocument = () => import("@/components/ExportDocument.vue");
+const exportDocComp = shallowRef<Component | null>(null);
+const FilePreviewViewer = defineAsyncComponent(() => import("@/components/FilePreviewViewer.vue"));
+const MediaViewer = defineAsyncComponent(() => import("@/components/MediaViewer.vue"));
 import { copyText } from "@/utils/clipboard";
 import {
   buildTranscriptRows,
@@ -458,6 +443,14 @@ const mediaItems = computed<ViewerItem[]>(() => {
   );
 });
 const mediaViewerOpen = ref(false);
+const mediaViewerMounted = ref(false);
+watch(
+  mediaViewerOpen,
+  (open) => {
+    if (open) mediaViewerMounted.value = true;
+  },
+  { immediate: true },
+);
 const mediaViewerIndex = ref(0);
 const moreOpen = ref(false);
 const morePanel = ref<InstanceType<typeof Popover> | null>(null);
@@ -489,6 +482,7 @@ const showMedia = (attachmentId: string): boolean => {
   );
   if (index < 0) return false;
   mediaViewerIndex.value = index;
+  mediaViewerMounted.value = true;
   mediaViewerOpen.value = true;
   moreOpen.value = false;
   return true;
@@ -515,12 +509,21 @@ type FilePreviewTarget = {
 };
 
 const filePreview = ref<FilePreviewTarget | null>(null);
+const filePreviewMounted = ref(false);
+watch(
+  () => filePreview.value !== null,
+  (open) => {
+    if (open) filePreviewMounted.value = true;
+  },
+  { immediate: true },
+);
 
 const showFilePreview = (attachmentId: string): boolean => {
   const messages = props.windowItems ?? props.rows.map((row) => row.message);
   for (const message of messages) {
     const attachment = message.attachments.find((item) => item.id === attachmentId);
     if (attachment === undefined) continue;
+    filePreviewMounted.value = true;
     filePreview.value = {
       attachment,
       senderName: message.is_self ? "我" : message.sender_display_name ?? "未知成员",
@@ -1530,7 +1533,7 @@ const pickedImageCount = computed(() =>
 
 const exportMessages = ref<RenderMessage[] | null>(null);
 const exportCache = ref<Map<string, Blob>>(new Map());
-const exportDocRef = ref<InstanceType<typeof ExportDocument> | null>(null);
+const exportDocRef = ref<{ $el?: unknown } | null>(null);
 const exportBusy = ref(false);
 /**
  * 转录下沿浮着的那句话。`warn` = 有东西没做成（缺图、失败），要用户留意；
@@ -2026,6 +2029,7 @@ const runExport = async (): Promise<void> => {
   exportNotice.value = null;
   try {
     if (format === "markdown") {
+      const { exportMarkdownArchive } = await import("@/lib/exportDocument/markdown");
       const result = await exportMarkdownArchive({
         conversationName: props.conversation?.display_name ?? "",
         messages,
@@ -2053,22 +2057,29 @@ const runExport = async (): Promise<void> => {
     // 导出开始瞬间冻结主题快照，防止异步取附件或逐片光栅化期间跨标签/系统切主题导致高度偏移或样式分裂。
     const snapshotTheme = currentDocumentTheme();
     const snapshotScheme = getThemeDefinition(snapshotTheme).scheme;
-    // 先解字节再挂：组件内部是异步取图的，没有「渲染完了」这个信号。
-    exportCache.value = await preloadAttachments(messages, {
-      loadAttachment: props.loadAttachment,
-      loadThumbnail: props.loadThumbnail,
-      useOriginals: keepOriginals,
-    });
+    // 先解字节并预热异步 ExportDocument，再挂进文档：组件内部是异步取图的，没有「渲染完了」这个信号。
+    const [preloaded, renderMod, exportDocMod] = await Promise.all([
+      preloadAttachments(messages, {
+        loadAttachment: props.loadAttachment,
+        loadThumbnail: props.loadThumbnail,
+        useOriginals: keepOriginals,
+      }),
+      import("@/lib/exportDocument/render"),
+      loadExportDocument(),
+    ]);
+    exportDocComp.value = exportDocMod.default;
+    exportCache.value = preloaded;
     exportMessages.value = messages;
     await nextTick();
-    const node = exportDocRef.value?.$el as HTMLElement | undefined;
+    const rawNode = exportDocRef.value?.$el;
+    const node = rawNode instanceof HTMLElement ? rawNode : undefined;
     if (node === undefined) throw new Error("export document did not mount");
     node.dataset.theme = snapshotTheme;
     node.dataset.colorScheme = snapshotScheme;
     // 等的不只是解码：组件要等字节到手才把 `<img>` 放进 DOM，
     // 而那是 `onMounted` 之后的事（这一条是 e2e 抓到的）。
     // 按消息分账地等每一张该出现的图，头像不算数（评审 P1）。
-    const unplaced = await waitForExportMedia(node, {
+    const unplaced = await renderMod.waitForExportMedia(node, {
       expected: expectedInlineMedia(messages, exportCache.value),
       timeoutMs: 8_000,
     });
@@ -2146,14 +2157,18 @@ const exportAsBundle = async (
     }
   }
   let inlineFailed = 0;
-  const html = await serializeExportDocument({
+  const [renderMod, bundleDomMod] = await Promise.all([
+    import("@/lib/exportDocument/render"),
+    import("@/lib/exportDocument/bundleDom"),
+  ]);
+  const html = await renderMod.serializeExportDocument({
     node,
     title: props.conversation?.display_name ?? "聊天记录",
     messageCount: messages.length,
-    styleSheets: documentStyleSheets(),
+    styleSheets: renderMod.documentStyleSheets(),
     theme,
     // 表情与头像仍嵌在网页里；附件图在包里，不经过这一步。
-    toDataUrl: (src, width) => blobSrcToDataUrl(src, width, { keepOriginal: keepOriginals }),
+    toDataUrl: (src, width) => renderMod.blobSrcToDataUrl(src, width, { keepOriginal: keepOriginals }),
     generatedAt: new Date(),
     onReport: (report) => {
       inlineFailed += report.failed;
@@ -2161,7 +2176,7 @@ const exportAsBundle = async (
     bundle: {
       probe: BUNDLE_PROBE_PATH,
       rewrite: (clone) => {
-        rewriteForBundle(clone, {
+        bundleDomMod.rewriteForBundle(clone, {
           paths: new Map(fetched.fetched.map((item) => [item.entry.attachmentId, item.path])),
           missing: fetched.missingIds,
           excludedVideos: new Set(plan.excludedVideos),
@@ -2176,7 +2191,7 @@ const exportAsBundle = async (
     lacking[kind] += plan.unavailable[kind];
   }
   // 画不成的动图表情、嵌不进去的头像/表情，也算「图片没带上」。
-  lacking.image += inlineFailed + undrawnStickerCount(node);
+  lacking.image += inlineFailed + renderMod.undrawnStickerCount(node);
   const words = describeMissing(lacking);
   return words === null ? null : warnNotice(`已导出，但有 ${words}没能带上。`);
 };
@@ -2187,23 +2202,31 @@ const exportAsImages = async (
   unplaced: number,
   theme: ThemeId,
 ): Promise<TranscriptNotice | null> => {
+  const [sliceMod, toImageMod, renderMod] = await Promise.all([
+    import("@/lib/exportDocument/slice"),
+    import("@/lib/exportDocument/toImage"),
+    import("@/lib/exportDocument/render"),
+  ]);
   // 页脚的高度要从每一片里让出来，否则加上它的那张图会越过画布上限。
-  const slices = planSlices(measureRows(node), MAX_SLICE_HEIGHT - SLICE_FOOTER_HEIGHT);
-  const blobs = await renderSlices({
+  const slices = sliceMod.planSlices(
+    toImageMod.measureRows(node),
+    toImageMod.MAX_SLICE_HEIGHT - toImageMod.SLICE_FOOTER_HEIGHT,
+  );
+  const blobs = await toImageMod.renderSlices({
     node,
     slices,
     width: node.offsetWidth,
     caption: `和「${props.conversation?.display_name ?? "对方"}」的聊天记录`,
-    render: defaultSliceRender(exportPaperColor(node)),
+    render: toImageMod.defaultSliceRender(toImageMod.exportPaperColor(node)),
     theme,
   });
-  const packed = await packSlices(blobs, base);
+  const packed = await toImageMod.packSlices(blobs, base);
   downloadBlob(packed.blob, packed.fileName);
   // 切成了几张要说：文件名里有，但用户此刻看的是这句话。
   const sliced =
     blobs.length === 1 ? null : `太长了，已切成 ${String(blobs.length)} 张打包在一起。`;
   // 画不成的动图表情在长图上是一块白，html-to-image 不会替它报数。
-  const missing = unplaced + undrawnStickerCount(node);
+  const missing = unplaced + renderMod.undrawnStickerCount(node);
   const lacking = missingNote(missing);
   if (lacking === null) return sliced === null ? null : { text: sliced, tone: "info" };
   return sliced === null ? lacking : { text: `${sliced}${lacking.text}`, tone: "warn" };
@@ -3187,7 +3210,9 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
         class="export-offscreen"
         aria-hidden="true"
       >
-        <ExportDocument
+        <component
+          :is="exportDocComp"
+          v-if="exportDocComp !== null"
           ref="exportDocRef"
           :messages="exportMessages"
           :show-sender-names="senderNamesShown"
@@ -3197,6 +3222,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       </div>
     </Teleport>
     <MediaViewer
+      v-if="mediaViewerMounted"
       :open="mediaViewerOpen"
       :items="mediaItems"
       :initial-index="mediaViewerIndex"
@@ -3206,6 +3232,7 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
       @close="closeMedia"
     />
     <FilePreviewViewer
+      v-if="filePreviewMounted"
       :open="filePreview !== null"
       :attachment="filePreview?.attachment ?? null"
       :sender-name="filePreview?.senderName ?? ''"

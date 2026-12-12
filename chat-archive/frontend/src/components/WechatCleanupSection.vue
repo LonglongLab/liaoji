@@ -1,50 +1,40 @@
 <script setup lang="ts">
-import AppAction from "@/components/ui/AppAction.vue";
-/**
- * 会话信息抽屉固定操作区里的「本机微信」（PSU-2.189）。
- *
- * 只在本机端出现：抽屉由视图按能力清单决定传不传 `state`，这里不判「是不是远程」。
- * 没同步不在入口挡——点开之后在面板里讲清楚、给出路；入口只挡「根本做不了」的
- * 没配对远端（暂时未配置，写明原因给入口）。微信没开也能查看面板、重新检查。
- *
- * 面板是第一道校验：按「保留最近」算建议范围，查这段是否全部已同步；
- * 已同步才给「打开微信并勾选」。第二道校验在微信旁的浮窗（PSU-2.188）。
- */
-import { AlertCircle, ShieldCheck } from "@lucide/vue";
+import { AlertCircle, Check, Copy, ShieldCheck, X } from "@lucide/vue";
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { ArchiveApiError } from "@/api/archiveApi";
 import type {
+  CapabilityState,
   Job,
-  WechatCleanupDrive,
   WechatCleanupKeepMonths,
   WechatCleanupReadiness,
 } from "@/api/archiveApi";
 import { archiveApiKey } from "@/api/injection";
-import type { CapabilityState } from "@/api/archiveApi";
-import {
-  driveStopMessage,
-  every,
-  loadKeepMonths,
-  saveKeepMonths,
-} from "@/lib/wechatCleanupHint";
+import AppAction from "@/components/ui/AppAction.vue";
+import { useModalFocus } from "@/composables/useModalFocus";
+import { every, loadKeepMonths, saveKeepMonths } from "@/lib/wechatCleanupHint";
 import { formatBytes } from "@/utils/format";
 
-const props = defineProps<{
-  conversationId: string;
-  accountId: string;
-  state: CapabilityState;
-}>();
+/**
+ * 会话信息抽屉固定操作区里的「本机微信」（PSU-2.189 / PSU-2.324）。
+ *
+ * 只在本机端出现：抽屉由视图按能力清单决定传不传 `state`，这里不判「是不是远程」。
+ * 不再自动操控微信界面；核对备份就绪（或用户选择只清已备份部分）后，弹出应用内
+ * 「微信清理指引」弹窗，明确告诉用户可安全清理的数据范围与微信内手动步骤。
+ */
+const props = withDefaults(
+  defineProps<{
+    conversationId: string;
+    conversationName?: string;
+    accountId: string;
+    state: CapabilityState;
+  }>(),
+  {
+    conversationName: "",
+  },
+);
 
 const KEEP_CHOICES: readonly WechatCleanupKeepMonths[] = [1, 3, 6, 12];
-const STEP_LABELS: Record<string, string> = {
-  wait_login: "等待微信登录",
-  open_settings: "打开微信设置",
-  open_storage: "进入「存储空间 → 管理」",
-  open_chat_data: "进入「聊天数据 → 管理」（等数据加载）",
-  search: "搜索这个会话",
-  tick: "勾选，并核对勾上的就是它",
-};
 const TERMINAL_JOB = new Set(["completed", "failed", "cancelled", "interrupted", "paused"]);
 
 const api = inject(archiveApiKey);
@@ -65,12 +55,24 @@ const keepMonths = ref<WechatCleanupKeepMonths>(loadKeepMonths());
 const partial = ref(false);
 const syncing = ref(false);
 const syncFailed = ref(false);
-// 正在跑的那条同步作业。点「先同步」时已经有一条整账号同步在跑，就跟着那一条等。
 const syncJob = ref<Job | null>(null);
 const followingAccountSync = ref(false);
-const drive = ref<WechatCleanupDrive | null>(null);
-const driveError = ref<string | null>(null);
+const guideOpen = ref(false);
+const guideViewed = ref(false);
+const copiedName = ref(false);
+let copyResetTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 let stopPolling: (() => void) | undefined;
+
+const closeGuide = (): void => {
+  guideOpen.value = false;
+};
+
+const { container: guideContainer, initial: guideInitial, onKeydown: onGuideKeydown } = useModalFocus(
+  guideOpen,
+  closeGuide,
+);
+void guideContainer;
+void guideInitial;
 
 const notConfigured = computed(() => props.state === "not_configured");
 const pending = computed(() => readiness.value?.pending ?? null);
@@ -84,24 +86,40 @@ const disabledReason = computed((): string | null => {
   return null;
 });
 const endDate = computed(() => readiness.value?.suggested_end ?? "");
+const displayConversationName = computed(() => {
+  const trimmed = props.conversationName.trim();
+  return trimmed !== "" ? trimmed : "当前会话";
+});
+const canCopyName = computed(() => props.conversationName.trim() !== "");
+const keepLabel = computed(() => (keepMonths.value === 12 ? "1 年" : `${String(keepMonths.value)} 个月`));
+const rangeScopeNote = computed(() => {
+  if (partial.value) return "仅清已备份部分，未同步记录留在微信";
+  if (unuploadable.value > 0) return `已跳过 ${String(unuploadable.value)} 个不可上传文件`;
+  return `保留最近 ${keepLabel.value} 内的记录`;
+});
+const localMediaLabel = computed(() => {
+  const bytes = readiness.value?.local_media_bytes ?? 0;
+  return bytes > 0 ? formatBytes(bytes) : "以微信内统计为准";
+});
+
 // 放在脚本里而不是模板插值：界面文案句长守卫按模板里的字面量量长度（uiCopy.test.ts）。
 const pendingLine = computed(() =>
   hasPending.value
     ? `还有 ${String(pending.value?.messages ?? 0)} 条消息、${String(pending.value?.attachments ?? 0)} 个文件没同步`
     : "建议范围里的文字和图片、视频、文件都已在远端",
 );
-// 正文按账号连续上传，跳不过别的会话；原图只传这个会话要清的那一段（PSU-2.190）。
+
 const syncFileProgress = computed(() => {
   const job = syncJob.value;
   if (!syncing.value || followingAccountSync.value || job?.stage !== "originals") return null;
   const total = job.stage_progress_total;
   const done = job.stage_progress_current;
   if (total === null || total <= 0 || !Number.isFinite(done)) return null;
-  // 作业开始时的 0/1 是阶段占位，并不是本次只剩一个文件。
   if (total === 1 && done === 0 && (pending.value?.attachments ?? 0) > 1) return null;
   const current = Math.max(0, Math.min(done, total));
-  return { current, total, percent: Math.round(current / total * 100) };
+  return { current, total, percent: Math.round((current / total) * 100) };
 });
+
 const syncProgress = computed((): string => {
   if (followingAccountSync.value) return "等待正在运行的备份";
   const job = syncJob.value;
@@ -115,7 +133,8 @@ const syncProgress = computed((): string => {
   const count = total === null ? `${String(done)} 个` : `${String(done)} / ${String(total)}`;
   return `文件：${count}`;
 });
-const canDrive = computed(
+
+const canShowGuide = computed(
   () =>
     readiness.value !== null &&
     !loading.value &&
@@ -125,26 +144,20 @@ const canDrive = computed(
     blocker.value !== "import_stale" &&
     (!hasPending.value || partial.value),
 );
-const driving = computed(() => drive.value?.state === "running");
+
 const activity = computed(() => {
   if (loading.value) return `正在检查 · ${String(checkElapsed.value)} 秒`;
   if (syncing.value) return `正在同步 · ${String(syncElapsed.value)} 秒`;
-  if (driving.value) return "正在打开微信";
   return null;
 });
-const busy = computed(() => loading.value || syncing.value || driving.value);
+
+const busy = computed(() => loading.value || syncing.value);
+
 const stateTitle = computed(() => {
   if (loading.value) return syncCompleted.value ? "正在复核备份" : "正在检查备份";
   if (loadError.value) return "检查未完成";
   if (disabledReason.value !== null) return "远程归档未配置";
   if (syncing.value) return "正在备份";
-  if (driving.value) return drive.value?.step === "wait_login" ? "等待微信登录" : "正在打开微信";
-  if (drive.value?.state === "stopped") {
-    if (drive.value.reason === "cancelled") return "本次操作已取消";
-    if (drive.value.reason === "login_timeout") return "等待登录已超时";
-    return drive.value.reason === "wechat_not_found" ? "请打开微信主窗口" : "需要手动操作";
-  }
-  if (drive.value?.state === "completed") return "微信已准备好";
   if (blocker.value === "import_stale") return "需要先导入";
   if (syncCompleted.value && hasPending.value && !partial.value) return "备份未完成";
   if ((syncFailed.value || blocker.value === "remote_unavailable") && hasPending.value && !partial.value) return "同步未完成";
@@ -153,17 +166,25 @@ const stateTitle = computed(() => {
   if (unuploadable.value > 0) return "未备份文件会保留";
   return "备份已确认";
 });
+
 const stateTone = computed(() => {
   if (busy.value) return "working";
-  if (drive.value?.reason === "cancelled") return "neutral";
-  if (loadError.value || disabledReason.value !== null || drive.value?.state === "stopped" || blocker.value === "import_stale" || (syncFailed.value && !partial.value)) return "error";
+  if (
+    loadError.value ||
+    disabledReason.value !== null ||
+    blocker.value === "import_stale" ||
+    (syncFailed.value && !partial.value)
+  ) {
+    return "error";
+  }
   if (hasPending.value && !partial.value) return syncCompleted.value ? "error" : "warn";
   return "ready";
 });
+
 const flowStates = computed(() => [
   loading.value ? "working" : loadError.value ? "error" : readiness.value !== null ? "done" : "todo",
   syncing.value ? "working" : readiness.value === null ? "todo" : hasPending.value && !partial.value ? "pending" : "done",
-  driving.value ? "working" : drive.value?.state === "completed" ? "done" : drive.value?.state === "stopped" ? "error" : canDrive.value ? "pending" : "todo",
+  guideViewed.value ? "done" : canShowGuide.value ? "pending" : "todo",
 ]);
 
 async function load(): Promise<void> {
@@ -200,12 +221,12 @@ async function load(): Promise<void> {
 
 function chooseKeep(value: WechatCleanupKeepMonths): void {
   if (value === keepMonths.value) return;
-  if (drive.value !== null) void cancelDrive();
-  drive.value = null;
   keepMonths.value = value;
   saveKeepMonths(value);
   partial.value = false;
   syncCompleted.value = false;
+  guideOpen.value = false;
+  guideViewed.value = false;
   void load();
 }
 
@@ -224,7 +245,6 @@ async function startScopedSync(): Promise<string | null> {
     );
     return jobId;
   } catch (error) {
-    // 已经有一条同步在跑（多半是自动同步）：它是整账号的，也会带上这个会话，跟着它等。
     if (
       error instanceof ArchiveApiError &&
       error.code === "JOB_ALREADY_RUNNING" &&
@@ -276,91 +296,61 @@ async function syncFirst(): Promise<void> {
   }
 }
 
-async function startDrive(): Promise<void> {
-  if (api === undefined || !canDrive.value || driving.value) return;
-  driveError.value = null;
-  const conversation = props.conversationId;
-  const account = props.accountId;
+function openGuide(): void {
+  if (!canShowGuide.value) return;
+  copiedName.value = false;
+  guideOpen.value = true;
+  guideViewed.value = true;
+}
+
+async function copyConversationName(): Promise<void> {
+  const name = props.conversationName.trim();
+  if (name === "") return;
   try {
-    const started = await api.startWechatCleanupDrive(
-      conversation,
-      account,
-      keepMonths.value,
-    );
-    if (conversation !== props.conversationId || account !== props.accountId) {
-      await api.cancelWechatCleanupDrive(started.session_id ?? undefined);
-      return;
-    }
-    drive.value = started;
+    await globalThis.navigator.clipboard.writeText(name);
+    copiedName.value = true;
+    if (copyResetTimer !== undefined) globalThis.clearTimeout(copyResetTimer);
+    copyResetTimer = globalThis.setTimeout(() => {
+      copiedName.value = false;
+    }, 2_000);
   } catch {
-    driveError.value = "这台电脑上没法替你操作微信，请在微信里手动打开清理页。";
-    return;
+    copiedName.value = false;
   }
-  stop();
-  stopPolling = every(() => {
-    void (async () => {
-      try {
-        const current = await api.getWechatCleanupDrive();
-        if (current.conversation_id !== props.conversationId || (current.account_id != null && current.account_id !== props.accountId)
-          || (drive.value?.session_id != null && current.session_id !== drive.value.session_id)) { stop(); return; }
-        drive.value = current;
-        if (drive.value.state !== "running") stop();
-      } catch {
-        stop();
-      }
-    })();
-  }, 500);
-}
-
-function isCurrentDrive(session: string | null | undefined): boolean {
-  return drive.value !== null && drive.value.session_id === session;
-}
-
-async function cancelDrive(): Promise<void> {
-  if (api === undefined || drive.value === null) return;
-  const current = drive.value;
-  try {
-    await api.cancelWechatCleanupDrive(current.session_id ?? undefined);
-    if (isCurrentDrive(current.session_id)) {
-      stop(); drive.value = { ...current, state: "stopped", reason: "cancelled" };
-    }
-  } catch { driveError.value = "没能取消，请再试一次。"; }
-}
-
-function stepState(step: string): "done" | "doing" | "fail" | "todo" {
-  const current = drive.value;
-  if (current === null) return "todo";
-  if (current.steps_done.includes(step as never)) return "done";
-  if (current.state === "stopped" && current.stopped_at === step) return "fail";
-  if (current.state === "running" && current.step === step) return "doing";
-  return "todo";
 }
 
 onMounted(() => {
-  stopClock = every(() => { clockNow.value = Date.now(); }, 1_000);
+  stopClock = every(() => {
+    clockNow.value = Date.now();
+  }, 1_000);
   void load();
 });
-watch(() => [props.conversationId, props.accountId, props.state], () => {
-  if (drive.value !== null) void cancelDrive();
-  ++loadGeneration;
-  stop();
-  readiness.value = null;
-  loading.value = false;
-  loadError.value = false;
-  open.value = false;
-  partial.value = false;
-  syncing.value = false;
-  syncFailed.value = false;
-  syncCompleted.value = false;
-  syncJob.value = null;
-  drive.value = null;
-  driveError.value = null;
-  void load();
-});
+
+watch(
+  () => [props.conversationId, props.accountId, props.state],
+  () => {
+    ++loadGeneration;
+    stop();
+    readiness.value = null;
+    loading.value = false;
+    loadError.value = false;
+    open.value = false;
+    partial.value = false;
+    syncing.value = false;
+    syncFailed.value = false;
+    syncCompleted.value = false;
+    syncJob.value = null;
+    guideOpen.value = false;
+    guideViewed.value = false;
+    copiedName.value = false;
+    void load();
+  },
+);
+
 onBeforeUnmount(() => {
   ++loadGeneration;
   for (const timer of loadTimers) globalThis.clearTimeout(timer);
   loadTimers.clear();
+  if (copyResetTimer !== undefined) globalThis.clearTimeout(copyResetTimer);
   stop();
   stopClock?.();
 });
@@ -409,7 +399,7 @@ onBeforeUnmount(() => {
       v-else-if="!open"
       class="wechat-cleanup-fine"
     >
-      检查备份 → 微信确认
+      检查备份 → 查看指引
     </p>
 
     <div
@@ -424,7 +414,7 @@ onBeforeUnmount(() => {
           aria-label="清理流程"
         >
           <li
-            v-for="(label, index) in ['检查备份', '补齐备份', '微信确认']"
+            v-for="(label, index) in ['检查备份', '补齐备份', '查看指引']"
             :key="label"
             :data-state="flowStates[index]"
             :aria-current="flowStates[index] === 'working' || flowStates[index] === 'pending' ? 'step' : undefined"
@@ -442,7 +432,7 @@ onBeforeUnmount(() => {
               type="button"
               :class="{ on: choice === keepMonths }"
               :aria-pressed="choice === keepMonths"
-              :disabled="syncing || driving"
+              :disabled="syncing"
               @click="chooseKeep(choice)"
             >
               {{ choice === 12 ? "1 年" : `${choice} 个月` }}
@@ -516,7 +506,6 @@ onBeforeUnmount(() => {
           <span :style="syncFileProgress === null ? undefined : { width: `${syncFileProgress.percent}%` }" />
         </div>
 
-
         <AppAction
           v-if="readiness !== null && hasPending && !partial && blocker !== 'import_stale'"
           class="text-action wechat-cleanup-partial"
@@ -526,13 +515,6 @@ onBeforeUnmount(() => {
         >
           只清已备份部分 <small>截至 {{ readiness.synced_until }}</small>
         </AppAction>
-        <div
-          v-if="drive?.state === 'completed'"
-          class="wechat-cleanup-confirmation"
-        >
-          <div><b>1</b><span>选结束日期</span><time>{{ endDate }}</time></div>
-          <div><b>2</b><span>在微信点清理</span><span aria-hidden="true">›</span></div>
-        </div>
 
         <details class="wechat-cleanup-details">
           <summary>备份详情与操作说明</summary>
@@ -564,7 +546,7 @@ onBeforeUnmount(() => {
                 v-if="unuploadable > 0"
                 data-ok="false"
               >
-                有 {{ unuploadable }} 个文件传不上去，远端永远不会有它们的副本
+                有 {{ unuploadable }} 个文件传不上去，远端不会有副本
               </li>
               <li
                 v-if="readiness.source_missing_count > 0"
@@ -615,55 +597,21 @@ onBeforeUnmount(() => {
               v-else-if="unuploadable > 0"
               class="wechat-cleanup-bad"
             >
-              结束日期已提前到 {{ endDate }}，传不上去的那些留在微信里。
+              结束日期已提前到 {{ endDate }}，传不上去的留在微信里。
             </p>
             <AppAction
               v-if="disabledReason === null"
               class="text-action wechat-cleanup-retry"
               type="button"
-              :disabled="loading || syncing || driving"
+              :disabled="loading || syncing"
               @click="load"
             >
               重新检查
             </AppAction>
-            <p
-              v-if="driveError !== null"
-              class="wechat-cleanup-bad"
-            >
-              {{ driveError }}
-            </p>
-            <ol
-              v-if="drive !== null"
-              class="wechat-cleanup-steps"
-            >
-              <li
-                v-for="(label, step) in STEP_LABELS"
-                :key="step"
-                :data-state="stepState(step)"
-              >
-                {{ label }}
-              </li>
-            </ol>
-            <p
-              v-if="drive?.state === 'stopped'"
-              class="wechat-cleanup-bad"
-            >
-              {{ driveStopMessage(drive.reason) }}
-            </p>
-            <p
-              v-if="drive?.state === 'completed'"
-              class="wechat-cleanup-fine"
-            >
-              <template v-if="drive.hint_window">
-                剩下两步在微信里：看微信旁边的小浮窗。
-              </template>
-              <template v-else>
-                时间选自定义，开始日期选最早。结束日期不晚于 {{ endDate }}，最后在微信点清理。
-              </template>
-            </p>
           </template>
         </details>
       </div>
+
       <div class="wechat-cleanup-actions">
         <AppAction
           v-if="loadError && !loading"
@@ -713,27 +661,179 @@ onBeforeUnmount(() => {
             </AppAction>
           </template>
           <AppAction
-            v-else-if="driving"
-            class="button secondary"
-            variant="secondary"
-            type="button"
-            @click="cancelDrive"
-          >
-            {{ drive?.step === "wait_login" ? "取消等待" : "取消操作" }}
-          </AppAction>
-          <AppAction
-            v-else-if="drive?.state !== 'completed'"
+            v-else
             class="button primary wechat-cleanup-go"
+            data-feedback-action="查看微信清理指引"
             variant="primary"
             type="button"
-            :disabled="!canDrive || driving"
-            @click="startDrive"
+            :disabled="!canShowGuide"
+            @click="openGuide"
           >
-            {{ driving ? "正在打开微信" : drive?.state === 'stopped' ? "重试打开微信" : "去微信清理" }}
+            查看清理指引
           </AppAction>
         </template>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="guideOpen && readiness !== null"
+        class="wechat-cleanup-guide-layer"
+        @click.self="closeGuide"
+        @keydown="onGuideKeydown"
+      >
+        <section
+          ref="guideContainer"
+          class="wechat-cleanup-guide-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wechat-cleanup-guide-title"
+          tabindex="-1"
+        >
+          <header class="wechat-cleanup-guide-head">
+            <div>
+              <h2 id="wechat-cleanup-guide-title">
+                微信清理指引
+              </h2>
+              <p class="wechat-cleanup-guide-sub">
+                聊册不代点微信，请按下方范围手动清理。
+              </p>
+            </div>
+            <button
+              ref="guideInitial"
+              type="button"
+              class="wechat-cleanup-guide-close"
+              aria-label="关闭清理指引"
+              @click="closeGuide"
+            >
+              <X
+                :size="16"
+                :stroke-width="2"
+                aria-hidden="true"
+              />
+            </button>
+          </header>
+
+          <div class="wechat-cleanup-guide-body">
+            <div class="wechat-cleanup-guide-scope">
+              <div class="wechat-cleanup-guide-scope-tag">
+                <ShieldCheck
+                  :size="15"
+                  :stroke-width="2"
+                  aria-hidden="true"
+                />
+                <span>以下数据可安全删除</span>
+              </div>
+
+              <dl class="wechat-cleanup-guide-facts">
+                <div class="wechat-cleanup-guide-row">
+                  <dt>目标会话</dt>
+                  <dd class="wechat-cleanup-guide-conv">
+                    <strong data-feedback-mask="conversation-name">{{ displayConversationName }}</strong>
+                    <button
+                      v-if="canCopyName"
+                      type="button"
+                      class="wechat-cleanup-copy-btn"
+                      data-feedback-action="复制清理会话名"
+                      @click="copyConversationName"
+                    >
+                      <Check
+                        v-if="copiedName"
+                        :size="13"
+                        :stroke-width="2.2"
+                        aria-hidden="true"
+                      />
+                      <Copy
+                        v-else
+                        :size="13"
+                        :stroke-width="2"
+                        aria-hidden="true"
+                      />
+                      <span>{{ copiedName ? "已复制" : "复制名称" }}</span>
+                    </button>
+                  </dd>
+                </div>
+
+                <div class="wechat-cleanup-guide-row">
+                  <dt>可清理时间段</dt>
+                  <dd class="wechat-cleanup-guide-range">
+                    <time>最早 → {{ endDate }}</time>
+                    <small>{{ rangeScopeNote }}</small>
+                  </dd>
+                </div>
+
+                <div class="wechat-cleanup-guide-row">
+                  <dt>可删数据类型</dt>
+                  <dd class="wechat-cleanup-guide-types">
+                    <strong>仅图片、视频、文件</strong>
+                    <span class="wechat-cleanup-keep-pill">聊天文字保留</span>
+                  </dd>
+                </div>
+
+                <div class="wechat-cleanup-guide-row">
+                  <dt>本机微信占用</dt>
+                  <dd>{{ localMediaLabel }}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <p
+              v-if="partial"
+              class="wechat-cleanup-guide-alert is-warn"
+              role="note"
+            >
+              {{ endDate }} 之后有未备份内容，切勿选「全部时间」。
+            </p>
+            <p
+              v-if="unuploadable > 0"
+              class="wechat-cleanup-guide-alert is-warn"
+              role="note"
+            >
+              有 {{ unuploadable }} 个文件传不上去，已自动保留在清理日期外。
+            </p>
+            <p
+              v-if="!readiness.wechat_running"
+              class="wechat-cleanup-guide-alert is-info"
+              role="note"
+            >
+              请先打开电脑版微信并登录，再按步骤清理。
+            </p>
+
+            <div class="wechat-cleanup-guide-manual">
+              <h3>微信内手动步骤</h3>
+              <ol class="wechat-cleanup-guide-steps">
+                <li>
+                  <span class="wechat-cleanup-step-no">1</span>
+                  <span>打开微信，进入「设置 → 账号与存储 → 存储空间」。</span>
+                </li>
+                <li>
+                  <span class="wechat-cleanup-step-no">2</span>
+                  <span>点「聊天数据 → 管理」，搜索并勾选目标会话。</span>
+                </li>
+                <li>
+                  <span class="wechat-cleanup-step-no">3</span>
+                  <span>时间选「自定义时间」，结束日期填 <time>{{ endDate }}</time>。</span>
+                </li>
+                <li>
+                  <span class="wechat-cleanup-step-no">4</span>
+                  <span>类型选「图片、视频、文件」，确认后点清理。</span>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <footer class="wechat-cleanup-guide-foot">
+            <AppAction
+              variant="primary"
+              type="button"
+              @click="closeGuide"
+            >
+              我知道了
+            </AppAction>
+          </footer>
+        </section>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -744,7 +844,13 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
 }
-.wechat-cleanup-heading strong { font-family: var(--font-display); font-size: 14px; font-weight: 700; }
+
+.wechat-cleanup-heading strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .wechat-cleanup-heading .text-action {
   min-height: 44px;
   padding: 4px 7px;
@@ -753,8 +859,17 @@ onBeforeUnmount(() => {
   font-size: 12px;
   text-decoration: none;
 }
-.wechat-cleanup-activity { color: var(--accent-ink); font-size: 12px; }
-.wechat-cleanup-open { width: 100%; margin-top: 8px; }
+
+.wechat-cleanup-activity {
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+
+.wechat-cleanup-open {
+  width: 100%;
+  margin-top: 8px;
+}
+
 .wechat-cleanup-panel {
   display: flex;
   min-height: 0;
@@ -763,11 +878,13 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   overflow: hidden;
 }
+
 .wechat-cleanup-scroll {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
 .wechat-cleanup-flow {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -776,6 +893,7 @@ onBeforeUnmount(() => {
   padding: 0;
   list-style: none;
 }
+
 .wechat-cleanup-flow li {
   position: relative;
   display: flex;
@@ -787,6 +905,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   white-space: nowrap;
 }
+
 .wechat-cleanup-flow li span {
   position: relative;
   z-index: 1;
@@ -799,6 +918,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   place-items: center;
 }
+
 .wechat-cleanup-flow li:not(:last-child)::after {
   position: absolute;
   top: 10px;
@@ -808,22 +928,38 @@ onBeforeUnmount(() => {
   background: var(--rule);
   content: "";
 }
+
 .wechat-cleanup-flow li[data-state="done"],
 .wechat-cleanup-flow li[data-state="working"],
-.wechat-cleanup-flow li[data-state="pending"] { color: var(--accent-ink); }
+.wechat-cleanup-flow li[data-state="pending"] {
+  color: var(--accent-ink);
+}
+
 .wechat-cleanup-flow li[data-state="done"] span {
   border-color: var(--accent-ink);
   background: var(--accent-solid);
   color: var(--paper);
 }
-.wechat-cleanup-flow li[data-state="done"]::after { background: var(--safe-border); }
+
+.wechat-cleanup-flow li[data-state="done"]::after {
+  background: var(--safe-border);
+}
+
 .wechat-cleanup-flow li[data-state="working"] span,
 .wechat-cleanup-flow li[data-state="pending"] span {
   border-color: var(--safe-border);
   background: var(--safe-bg);
 }
-.wechat-cleanup-flow li[data-state="error"] { color: var(--danger); }
-.wechat-cleanup-field > span { color: var(--ink-faint); font-size: 12px; }
+
+.wechat-cleanup-flow li[data-state="error"] {
+  color: var(--danger);
+}
+
+.wechat-cleanup-field > span {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
 .wechat-cleanup-seg {
   display: flex;
   gap: 2px;
@@ -832,6 +968,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-btn);
   background: var(--surface-pop);
 }
+
 .wechat-cleanup-seg button {
   min-width: 0;
   min-height: 44px;
@@ -845,15 +982,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
   cursor: pointer;
 }
+
 .wechat-cleanup-seg button.on {
   border-color: var(--rule);
   background: var(--paper);
   color: var(--accent-ink);
   font-weight: 600;
-
 }
+
 .wechat-cleanup-seg button:focus-visible,
-.wechat-cleanup-details summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.wechat-cleanup-details summary:focus-visible,
+.wechat-cleanup-copy-btn:focus-visible,
+.wechat-cleanup-guide-close:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .wechat-cleanup-state {
   display: flex;
   min-height: 68px;
@@ -867,11 +1011,28 @@ onBeforeUnmount(() => {
   background: var(--safe-bg);
   color: var(--accent-ink);
 }
-.wechat-cleanup-state strong { font-size: 18px; font-weight: 700; }
-.wechat-cleanup-state small { margin-left: auto; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
-.wechat-cleanup-state[data-tone="error"] { background: var(--danger-bg); color: var(--danger); }
-.wechat-cleanup-state[data-tone="neutral"] { background: var(--surface-sunken); color: var(--ink-soft); }
-.wechat-cleanup-state[data-tone="warn"] { background: var(--amber-bg); color: var(--amber-text); }
+
+.wechat-cleanup-state strong {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.wechat-cleanup-state small {
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.wechat-cleanup-state[data-tone="error"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.wechat-cleanup-state[data-tone="warn"] {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
 .wechat-cleanup-symbol {
   display: grid;
   width: 36px;
@@ -881,19 +1042,35 @@ onBeforeUnmount(() => {
   background: var(--surface-pop);
   place-items: center;
 }
-.wechat-cleanup-symbol svg { width: 25px; height: 25px; }
+
+.wechat-cleanup-symbol svg {
+  width: 25px;
+  height: 25px;
+}
+
 .wechat-cleanup-symbol.spinning {
   width: 24px;
   height: 24px;
   margin: 6px;
-  border: 2px solid currentColor;
+  border: 2px solid currentcolor;
   border-right-color: transparent;
   border-radius: 50%;
   background: transparent;
   animation: cleanup-spin 1s linear infinite;
 }
-@keyframes cleanup-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .wechat-cleanup-symbol.spinning { animation: none; } }
+
+@keyframes cleanup-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wechat-cleanup-symbol.spinning {
+    animation: none;
+  }
+}
+
 .wechat-cleanup-amount {
   display: flex;
   justify-content: center;
@@ -904,6 +1081,13 @@ onBeforeUnmount(() => {
   color: var(--ink-soft);
   font-size: 13px;
 }
+
+.wechat-cleanup-amount b {
+  color: var(--ink);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
 .wechat-cleanup-transfer {
   height: 6px;
   margin-top: 8px;
@@ -911,6 +1095,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-pill);
   background: var(--track);
 }
+
 .wechat-cleanup-transfer span {
   display: block;
   height: 100%;
@@ -918,18 +1103,28 @@ onBeforeUnmount(() => {
   background: var(--accent);
   transition: width 160ms ease;
 }
+
 .wechat-cleanup-transfer.is-indeterminate span {
   width: 30%;
   animation: cleanup-transfer 1.3s ease-in-out infinite;
 }
+
 @keyframes cleanup-transfer {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(340%); }
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(340%);
+  }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .wechat-cleanup-transfer.is-indeterminate span { animation: none; }
+  .wechat-cleanup-transfer.is-indeterminate span {
+    animation: none;
+  }
 }
-.wechat-cleanup-amount b { color: var(--ink); font-size: 24px; font-variant-numeric: tabular-nums; }
+
 .wechat-cleanup-date {
   display: flex;
   justify-content: space-between;
@@ -941,15 +1136,29 @@ onBeforeUnmount(() => {
   color: var(--ink-soft);
   font-size: 12px;
 }
-.wechat-cleanup-date time { color: var(--accent-ink); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.wechat-cleanup-state[data-tone="ready"] { border-radius: var(--radius-card) var(--radius-card) 0 0; }
+
+.wechat-cleanup-date time {
+  color: var(--accent-ink);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.wechat-cleanup-state[data-tone="ready"] {
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+}
+
 .wechat-cleanup-state[data-tone="ready"] + .wechat-cleanup-date {
   margin-top: 0;
   border-top-color: var(--safe-border);
   border-radius: 0 0 var(--radius-card) var(--radius-card);
   background: var(--safe-bg);
 }
-.wechat-cleanup-actions { flex: none; }
+
+.wechat-cleanup-actions {
+  flex: none;
+}
+
 .wechat-cleanup-actions > .button {
   display: flex;
   width: 100%;
@@ -958,33 +1167,374 @@ onBeforeUnmount(() => {
   gap: 14px;
   margin: 10px 0 0;
   text-decoration: none;
-
 }
-.wechat-cleanup-actions > .button::after { font-size: 21px; line-height: 1; content: "›"; }
-.wechat-cleanup-partial { width: 100%; margin-top: 8px; text-decoration: none; }
-.wechat-cleanup-partial small { display: block; margin-top: 3px; color: var(--ink-faint); font-size: 12px; }
-.wechat-cleanup-details { margin-top: 14px; color: var(--ink-soft); font-size: 12px; }
-.wechat-cleanup-details summary { cursor: pointer; }
-.wechat-cleanup-details[open] summary { margin-bottom: 10px; }
-.wechat-cleanup-facts { margin: 0; }
-.wechat-cleanup-facts div { display: flex; justify-content: space-between; font-size: 13px; }
-.wechat-cleanup-facts dt { color: var(--ink-soft); }
-.wechat-cleanup-facts dd { margin: 0; }
-.wechat-cleanup-fine { margin: 6px 0 0; color: var(--ink-faint); font-size: 12px; }
-.wechat-cleanup-why { margin: 6px 0 0; color: var(--amber-text); font-size: 12px; }
-.wechat-cleanup-checks { margin: 8px 0 0; padding-left: 18px; font-size: 12px; }
-.wechat-cleanup-checks li[data-ok="false"] { color: var(--amber-text); }
+
+.wechat-cleanup-actions > .button::after {
+  font-size: 21px;
+  line-height: 1;
+  content: "›";
+}
+
+.wechat-cleanup-partial {
+  width: 100%;
+  margin-top: 8px;
+  text-decoration: none;
+}
+
+.wechat-cleanup-partial small {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.wechat-cleanup-details {
+  margin-top: 14px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.wechat-cleanup-details summary {
+  cursor: pointer;
+}
+
+.wechat-cleanup-details[open] summary {
+  margin-bottom: 10px;
+}
+
+.wechat-cleanup-facts {
+  margin: 0;
+}
+
+.wechat-cleanup-facts div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.wechat-cleanup-facts dt {
+  color: var(--ink-soft);
+}
+
+.wechat-cleanup-facts dd {
+  margin: 0;
+}
+
+.wechat-cleanup-fine {
+  margin: 6px 0 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.wechat-cleanup-why {
+  margin: 6px 0 0;
+  color: var(--amber-text);
+  font-size: 12px;
+}
+
+.wechat-cleanup-checks {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.wechat-cleanup-checks li[data-ok="false"] {
+  color: var(--amber-text);
+}
+
 .wechat-cleanup-warn,
-.wechat-cleanup-bad { margin: 8px 0 0; padding: 7px 9px; border-radius: 8px; font-size: 12px; }
-.wechat-cleanup-warn { background: var(--amber-bg); color: var(--amber-text); }
-.wechat-cleanup-bad { background: var(--danger-bg); color: var(--danger); }
-.wechat-cleanup-retry { margin: 8px 0; }
-.wechat-cleanup-steps { margin: 8px 0 0; padding-left: 18px; color: var(--ink-faint); font-size: 12px; }
-.wechat-cleanup-steps li[data-state="done"] { color: var(--ink-soft); }
-.wechat-cleanup-steps li[data-state="doing"] { color: var(--ink); font-weight: 600; }
-.wechat-cleanup-steps li[data-state="fail"] { color: var(--danger); }
-.wechat-cleanup-confirmation { display: grid; gap: 6px; margin-top: 12px; }
-.wechat-cleanup-confirmation div { display: flex; align-items: center; gap: 8px; padding: 9px; border: 1px solid var(--rule); border-radius: 8px; font-size: 12px; }
-.wechat-cleanup-confirmation time,
-.wechat-cleanup-confirmation div > span:last-child { margin-left: auto; }
+.wechat-cleanup-bad {
+  margin: 8px 0 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.wechat-cleanup-warn {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
+.wechat-cleanup-bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.wechat-cleanup-retry {
+  margin: 8px 0;
+}
+
+.wechat-cleanup-guide-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--scrim);
+}
+
+.wechat-cleanup-guide-dialog {
+  display: flex;
+  width: min(480px, 100%);
+  max-height: min(86dvh, 680px);
+  flex-direction: column;
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  background: var(--surface-pop);
+  box-shadow: var(--shadow-pop);
+}
+
+.wechat-cleanup-guide-dialog:focus {
+  outline: none;
+}
+
+.wechat-cleanup-guide-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 10px;
+}
+
+.wechat-cleanup-guide-head h2 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.wechat-cleanup-guide-sub {
+  margin: 4px 0 0;
+  color: var(--ink-faint);
+  font-size: 12.5px;
+}
+
+.wechat-cleanup-guide-close {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.wechat-cleanup-guide-close:hover {
+  background: var(--hover-tint);
+  color: var(--ink-strong);
+}
+
+.wechat-cleanup-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 20px 16px;
+  overflow-y: auto;
+}
+
+.wechat-cleanup-guide-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--safe-border);
+  border-radius: var(--radius-card);
+  background: var(--safe-bg);
+}
+
+.wechat-cleanup-guide-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.wechat-cleanup-guide-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+}
+
+.wechat-cleanup-guide-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule-soft);
+  font-size: 13px;
+}
+
+.wechat-cleanup-guide-row dt {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.wechat-cleanup-guide-row dd {
+  margin: 0;
+  color: var(--ink-strong);
+  font-weight: 600;
+  text-align: right;
+}
+
+.wechat-cleanup-guide-conv {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wechat-cleanup-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--surface-pop);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wechat-cleanup-copy-btn:hover {
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
+}
+
+.wechat-cleanup-guide-range {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.wechat-cleanup-guide-range time {
+  color: var(--accent-ink);
+  font-size: 14.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.wechat-cleanup-guide-range small {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.wechat-cleanup-guide-types {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.wechat-cleanup-keep-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-pop);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wechat-cleanup-guide-alert {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-btn);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wechat-cleanup-guide-alert.is-warn {
+  border: 1px solid var(--amber-border);
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
+.wechat-cleanup-guide-alert.is-info {
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+
+.wechat-cleanup-guide-manual h3 {
+  margin: 0 0 8px;
+  color: var(--ink-strong);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.wechat-cleanup-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wechat-cleanup-guide-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-btn);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wechat-cleanup-guide-steps time {
+  color: var(--accent-ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.wechat-cleanup-step-no {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--picked-bg);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  place-items: center;
+}
+
+.wechat-cleanup-guide-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 20px 18px;
+  border-top: 1px solid var(--rule-soft);
+}
+
+@media (max-width: 47.99rem) {
+  .wechat-cleanup-guide-layer {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .wechat-cleanup-guide-dialog {
+    width: 100%;
+    max-height: calc(100dvh - 16px);
+    border-radius: 16px 16px 0 0;
+  }
+}
 </style>

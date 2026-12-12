@@ -717,6 +717,11 @@ class ConfigurableObjectStore:
         with self._lock:
             return self._store
 
+    def current_snapshot(self) -> tuple[ObjectStore | None, int]:
+        """Atomically capture the optional concrete store and its generation."""
+        with self._lock:
+            return self._store, self._storage_generation
+
     def is_configured(self) -> bool:
         with self._lock:
             return self._store is not None

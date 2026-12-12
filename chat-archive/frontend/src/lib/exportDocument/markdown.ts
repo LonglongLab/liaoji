@@ -1,5 +1,3 @@
-import JSZip from "jszip";
-
 import type { AttachmentSummary } from "@/api/archiveApi";
 import { downloadBlob } from "@/lib/filePreview/download";
 import {
@@ -334,6 +332,7 @@ export const exportMarkdownArchive = async (
   }
 
   options.onProgress?.("正在打包…");
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   zip.file(MARKDOWN_DOC_NAME, mdText, { compression: "DEFLATE" });
   for (const item of fetched.fetched) {

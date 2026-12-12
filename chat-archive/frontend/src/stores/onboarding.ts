@@ -1,33 +1,16 @@
 import { defineStore } from "pinia";
 
 import type {
-  AccountSummary,
-  ArchiveApi,
-  DiagnosticsSummary,
-  ImportOptions,
-  Job,
-  SourceProbe,
-  SourceSummary,
+  AccountSummary, ArchiveApi, DiagnosticsSummary, ImportOptions, Job,
+  KeyAcquisitionStage, KeyAcquisitionStatus, SourceProbe, SourceSummary,
 } from "@/api/archiveApi";
-import {
-  localAccountChoices,
-  localPendingArchive,
-  resolveOpeningAccount,
-} from "@/lib/defaultAccount";
+import { localAccountChoices, localPendingArchive, resolveOpeningAccount } from "@/lib/defaultAccount";
 import { holdsAWorker } from "@/lib/jobStatus";
 import {
-  delay,
-  fetchDiagnosticsSummaryBestEffort,
-  type FlowError,
-  flowErrorFrom,
-  followRetryDelayMs,
-  importReadyToBrowse,
-  monitoringStops,
-  newestImport,
-  nothingLeftToWatch,
-  type OnboardingStep,
-  terminalStatuses,
-  toIdentity,
+  delay, fetchDiagnosticsSummaryBestEffort, type FlowError, flowErrorFrom,
+  followRetryDelayMs, importReadyToBrowse, monitoringStops, newestImport,
+  nothingLeftToWatch, type OnboardingStep, startKeyAcquisitionPolling,
+  terminalStatuses, toIdentity,
 } from "./onboardingHelpers";
 
 export type { FlowError, OnboardingStep };
@@ -47,6 +30,9 @@ interface OnboardingState {
   lastDiagnosticSummary: DiagnosticsSummary | null;
   accountSwitchError: FlowError | null;
   riskConfirmationOpen: boolean;
+  keyStage: KeyAcquisitionStage;
+  keyElapsedSeconds: number | null;
+  keyPlatform: KeyAcquisitionStatus["platform"] | null;
   accountSwitchBusy: boolean;
   addingArchive: boolean;
   additionalArchiveReturnAccountId: string | null;
@@ -75,6 +61,9 @@ export const useOnboardingStore = defineStore("onboarding", {
     lastDiagnosticSummary: null,
     accountSwitchError: null,
     riskConfirmationOpen: false,
+    keyStage: "idle",
+    keyElapsedSeconds: null,
+    keyPlatform: null,
     accountSwitchBusy: false,
     addingArchive: false,
     additionalArchiveReturnAccountId: null,
@@ -327,9 +316,23 @@ export const useOnboardingStore = defineStore("onboarding", {
       }
       this.busy = true;
       this.clearError();
+      let stopStagePolling: (() => void) | null = null;
+      if (method === "debugger") {
+        this.keyStage = "preparing_copy";
+        this.keyElapsedSeconds = 0;
+        this.keyPlatform = null;
+        stopStagePolling = startKeyAcquisitionPolling(api, (update) => {
+          if (update.stage !== undefined) this.keyStage = update.stage;
+          if (update.platform !== undefined) this.keyPlatform = update.platform;
+          this.keyElapsedSeconds = update.elapsedSeconds;
+        });
+      }
       try {
         await api.acquireKey(selectedAccountId, method, userConsent);
+        this.riskConfirmationOpen = false;
       } catch (error: unknown) {
+        stopStagePolling?.();
+        stopStagePolling = null;
         this.flowError = flowErrorFrom(error);
         this.riskConfirmationOpen = false;
         this.step = "key";
@@ -339,6 +342,10 @@ export const useOnboardingStore = defineStore("onboarding", {
         }
         return;
       } finally {
+        stopStagePolling?.();
+        this.keyStage = "idle";
+        this.keyElapsedSeconds = null;
+        this.keyPlatform = null;
         this.busy = false;
       }
       await this.completeKeySetup(api, selectedAccountId);

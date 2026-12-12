@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from chat_archive.domain.errors import ArchiveError, ErrorCode
+from chat_archive.domain.tags import MAX_TAG_LENGTH, MAX_TAGS_PER_ENTITY, normalize_tags
 from chat_archive.favorites_markdown import (
     MarkdownFavoriteArticle,
     MarkdownFavoriteAttachment,
@@ -164,6 +165,21 @@ def _parse_article(raw: object) -> FavoriteArticleSyncInput | None:
     )
 
 
+def _parse_tags_field(obj: dict[str, object]) -> tuple[str, ...] | None:
+    if "tags" not in obj or obj["tags"] is None:
+        return None
+    raw = obj["tags"]
+    if not isinstance(raw, list) or len(cast(list[object], raw)) > MAX_TAGS_PER_ENTITY:
+        raise RemoteServerError("QUERY_INVALID", "收藏标签格式不正确。")
+    items = cast(list[object], raw)
+    out: list[str] = []
+    for entry in items:
+        if not isinstance(entry, str) or not entry.strip() or len(entry.strip()) > MAX_TAG_LENGTH:
+            raise RemoteServerError("QUERY_INVALID", "收藏标签包含无效项。")
+        out.append(entry)
+    return normalize_tags(out)
+
+
 def _parse_sync_item(raw: object) -> FavoriteSyncInput:
     if not isinstance(raw, dict):
         raise RemoteServerError("QUERY_INVALID", "收藏条目格式不正确。")
@@ -198,6 +214,7 @@ def _parse_sync_item(raw: object) -> FavoriteSyncInput:
         content_hash=_req_str(obj, "content_hash"),
         attachments=attachments,
         article_snapshot=_parse_article(obj.get("article_snapshot")),
+        tags=_parse_tags_field(obj),
     )
 
 
@@ -218,6 +235,7 @@ def _wire_summary(item: StoredFavoriteSummary) -> dict[str, object]:
         "has_article_snapshot": item.has_article_snapshot,
         "has_source_jump": item.has_source_jump,
         "source_deleted": item.source_deleted,
+        "tags": list(item.tags),
     }
 
 
@@ -239,6 +257,7 @@ def _bff_summary(item: StoredFavoriteSummary) -> dict[str, object]:
         "can_fetch_article": False,
         "has_source_jump": item.has_source_jump,
         "source_deleted": item.source_deleted,
+        "tags": list(item.tags),
     }
 
 
@@ -312,6 +331,7 @@ def _bff_detail(detail: StoredFavoriteDetail) -> dict[str, object]:
         "source_jump": source_jump,
         "attachments": attachments,
         "article_snapshot": article_snapshot,
+        "tags": list(detail.tags),
     }
 
 
@@ -361,6 +381,7 @@ def register_favorite_sync_and_query_routes(
         source_account_id: str | None = Query(default=None, min_length=1, max_length=128),
         category: str | None = Query(default=None),
         q: str | None = Query(default=None, max_length=200),
+        tag: str | None = Query(default=None, max_length=128),
         cursor: str | None = Query(default=None, max_length=512),
         limit: int = Query(default=50, ge=1, le=100),
     ) -> dict[str, object]:
@@ -374,12 +395,14 @@ def register_favorite_sync_and_query_routes(
             source_account_id=source_account_id,
             category=normalized_category,
             q=q,
+            tag=tag,
             cursor=cursor,
             limit=limit,
         )
         return {
             "total_count": page.total_count,
             "category_counts": dict(page.category_counts),
+            "tag_counts": dict(page.tag_counts),
             "items": [_wire_summary(item) for item in page.items],
             "next_cursor": page.next_cursor,
             "has_more": page.has_more,
@@ -446,6 +469,7 @@ def register_favorite_sync_and_query_routes(
                 if detail.article_snapshot is not None
                 else None
             ),
+            "tags": list(detail.tags),
         }
 
 
@@ -464,6 +488,7 @@ def register_bff_favorite_routes(
         source_account_id: str | None = Query(default=None, min_length=1, max_length=128),
         category: str | None = Query(default=None),
         q: str | None = Query(default=None, max_length=200),
+        tag: str | None = Query(default=None, max_length=128),
         cursor: str | None = Query(default=None, max_length=512),
         limit: int = Query(default=50, ge=1, le=100),
     ) -> dict[str, object]:
@@ -476,6 +501,7 @@ def register_bff_favorite_routes(
             source_account_id=source_account_id,
             category=normalized_category,
             q=q,
+            tag=tag,
             cursor=cursor,
             limit=limit,
         )
@@ -485,6 +511,7 @@ def register_bff_favorite_routes(
             "last_synced_at": None,
             "last_error_code": None,
             "category_counts": dict(page.category_counts),
+            "tag_counts": dict(page.tag_counts),
             "items": [_bff_summary(item) for item in page.items],
             "next_cursor": page.next_cursor,
             "has_more": page.has_more,
@@ -548,6 +575,7 @@ def register_bff_favorite_routes(
                         if detail.article_snapshot is not None
                         else None
                     ),
+                    tags=detail.tags,
                 )
             )
         if not records:
@@ -604,12 +632,13 @@ def register_bff_favorite_routes(
                     ),
                     source_display_name=d.source_display_name,
                     favorited_at=d.favorited_at,
-                    content_hash=f"{d.updated_at}:{len(d.content_text)}",
+                    content_hash=f"{d.updated_at}:{len(d.content_text)}:{','.join(d.tags)}",
                     cache_key=(
                         f"{d.source_account_id}:{d.id}"
                         if source_account_id is None
                         else None
                     ),
+                    tags=d.tags,
                 )
                 for d in details
             )

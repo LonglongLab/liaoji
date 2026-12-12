@@ -45,7 +45,9 @@ export const useThemeStore = defineStore("theme", () => {
   const resolvedScheme = computed<ColorScheme>(() => definition.value.scheme);
 
   const applyCurrent = (): void => {
-    applyThemeToDocument(resolvedTheme.value);
+    applyThemeToDocument(resolvedTheme.value, globalThis.document, {
+      followSystem: followSystem.value && !shareLocked.value,
+    });
   };
 
   const loadFromPreference = (next: ThemePreference): void => {

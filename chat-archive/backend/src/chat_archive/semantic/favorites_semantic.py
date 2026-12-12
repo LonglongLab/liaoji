@@ -47,6 +47,7 @@ class FavoriteSemanticDoc:
     favorited_at: int
     content_hash: str
     cache_key: str | None = None
+    tags: tuple[str, ...] = ()
 
     @property
     def storage_key(self) -> str:
@@ -65,6 +66,7 @@ class FavoriteSemanticHit:
     favorited_at: int
     score: float
     relevance_tier: str
+    tags: tuple[str, ...] = ()
 
     def to_contract(self) -> dict[str, object]:
         return {
@@ -78,11 +80,14 @@ class FavoriteSemanticHit:
             "favorited_at": self.favorited_at,
             "score": round(self.score, 4),
             "relevance_tier": self.relevance_tier,
+            "tags": list(self.tags),
         }
 
 
 def _favorite_search_text(doc: FavoriteSemanticDoc) -> str:
     parts = [doc.title.strip()]
+    if doc.tags:
+        parts.append(f"标签：{'、'.join(doc.tags)}")
     if doc.summary.strip() and doc.summary.strip() != doc.title.strip():
         parts.append(doc.summary.strip())
     if doc.content_text.strip() and doc.content_text.strip() not in parts:
@@ -250,6 +255,7 @@ def search_favorites_semantic(
                 favorited_at=doc.favorited_at,
                 score=score,
                 relevance_tier=relevance_tier_for_score(score),
+                tags=doc.tags,
             )
         )
     scored.sort(key=lambda h: (h.score, h.favorited_at), reverse=True)

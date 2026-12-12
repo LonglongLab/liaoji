@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import {
   type ArchiveApi,
   ArchiveApiError,
+  type DeploymentCapabilities,
   type PasskeySummary,
   type ReauthState,
 } from "@/api/archiveApi";
@@ -31,6 +32,12 @@ interface ReauthStoreState {
   passkeys: PasskeySummary[];
   passkeysLoaded: boolean;
   busy: boolean;
+  /** 验证已通过、正在加载目标工作区路由；期间禁止可见性 recheck 破坏状态（PSU-2.320）。 */
+  entering: boolean;
+  /** 仅在交互式解锁/锁定/策略变更提交时递增，用于拦截晚到的旧后台 recheck 响应。 */
+  mutationRevision: number;
+  /** 最近一次从服务端同步权威 ReauthState 的本地时间戳（ms），用于跳过紧随其后的冗余刷新。 */
+  lastSyncedAt: number;
   failure: ReauthFailure | null;
 }
 
@@ -62,6 +69,9 @@ export const useReauthStore = defineStore("reauth", {
     passkeys: [],
     passkeysLoaded: false,
     busy: false,
+    entering: false,
+    mutationRevision: 0,
+    lastSyncedAt: 0,
     failure: null,
   }),
   getters: {
@@ -73,9 +83,20 @@ export const useReauthStore = defineStore("reauth", {
       this.failure = null;
     },
 
+    setEntering(value: boolean): void {
+      this.entering = value;
+    },
+
+    _applyState(next: ReauthState, mutated = false): void {
+      this.state = next;
+      this.lastSyncedAt = Date.now();
+      if (mutated) this.mutationRevision += 1;
+    },
+
     async _reloadCapabilities(api: ArchiveApi): Promise<void> {
       const capabilities = useCapabilityStore();
       capabilities.loaded = false;
+      capabilities.clearRemoteStatus();
       await capabilities.load(api);
     },
 
@@ -96,10 +117,14 @@ export const useReauthStore = defineStore("reauth", {
     },
 
     async refresh(api: ArchiveApi): Promise<boolean> {
+      const rev = this.mutationRevision;
       try {
-        this.state = await api.getReauthState();
+        const next = await api.getReauthState();
+        if (this.mutationRevision !== rev) return true;
+        this._applyState(next, false);
         return true;
       } catch (error: unknown) {
+        if (this.mutationRevision !== rev) return true;
         this.failure = failureFrom(error);
         return false;
       }
@@ -116,34 +141,55 @@ export const useReauthStore = defineStore("reauth", {
       }
     },
 
-    /** 解锁成功后的共同收尾：能力重载，同一浏览器的其他标签页也离开锁定页。 */
-    async _afterUnlock(api: ArchiveApi): Promise<void> {
-      await this._reloadCapabilities(api);
+    /**
+     * 解锁成功后的共同收尾：若解锁接口已附带完整能力清单（PSU-2.320）则直接落地，
+     * 省去紧随其后的 GET /api/v1/capabilities 串行往返；旧后端缺席时回退重拉。
+     */
+    async _afterUnlock(
+      api: ArchiveApi,
+      embeddedCapabilities?: DeploymentCapabilities,
+    ): Promise<void> {
+      if (
+        embeddedCapabilities !== undefined &&
+        embeddedCapabilities.auth_state === "authenticated"
+      ) {
+        useCapabilityStore().applyPayload(embeddedCapabilities);
+      } else {
+        await this._reloadCapabilities(api);
+      }
       announceReauth("changed");
     },
 
     /** 锁定页的「用 Windows Hello 解锁」。只能由用户点击触发。 */
-    async unlock(api: ArchiveApi): Promise<boolean> {
+    async unlock(
+      api: ArchiveApi,
+      options?: { onStage?: (stage: "waiting" | "verifying") => void },
+    ): Promise<boolean> {
       return this._run(async () => {
+        options?.onStage?.("waiting");
         const challenge = await api.createReauthChallenge("unlock");
         const credential = await getAssertion(challenge.options);
-        this.state = await api.verifyReauth(challenge.challenge_id, credential);
-        await this._afterUnlock(api);
+        options?.onStage?.("verifying");
+        const verified = await api.verifyReauth(challenge.challenge_id, credential);
+        this._applyState(verified, true);
+        await this._afterUnlock(api, verified.capabilities);
       });
     },
 
     /** 锁定页的「使用密码解锁」：指纹验证不了、浏览器不支持时的退路。应用锁保持开启。 */
     async unlockWithPassword(api: ArchiveApi, password: string): Promise<boolean> {
       return this._run(async () => {
-        this.state = await api.unlockReauthWithPassword(password);
-        await this._afterUnlock(api);
+        const verified = await api.unlockReauthWithPassword(password);
+        this._applyState(verified, true);
+        await this._afterUnlock(api, verified.capabilities);
       });
     },
 
     /** 立即锁定本机：服务端撤销解锁授权，前端清掉已拉到的私人数据。 */
     async lock(api: ArchiveApi): Promise<boolean> {
       return this._run(async () => {
-        this.state = await api.lockReauth();
+        this.entering = false;
+        this._applyState(await api.lockReauth(), true);
         this.passkeys = [];
         this.passkeysLoaded = false;
         await purgePrivateCaches();
@@ -167,7 +213,7 @@ export const useReauthStore = defineStore("reauth", {
       if (!force && this.freshNow()) return;
       const challenge = await api.createReauthChallenge("manage");
       const credential = await getAssertion(challenge.options);
-      this.state = await api.verifyReauth(challenge.challenge_id, credential);
+      this._applyState(await api.verifyReauth(challenge.challenge_id, credential), true);
     },
 
     /** 先确认新鲜，再做 `fn`；服务端仍说不新鲜（时钟偏差）就强制重验一次。 */
@@ -203,7 +249,7 @@ export const useReauthStore = defineStore("reauth", {
       const challenge = await api.beginPasskeyRegistration(password);
       const credential = await createCredential(challenge.options);
       await api.finishPasskeyRegistration(challenge.challenge_id, credential, label);
-      this.state = await api.getReauthState();
+      this._applyState(await api.getReauthState(), true);
       this.passkeys = [...(await api.listPasskeys()).items];
       this.passkeysLoaded = true;
     },
@@ -216,7 +262,7 @@ export const useReauthStore = defineStore("reauth", {
       return this._run(async () => {
         if (this.passkeys.length === 0) await this._register(api, password, label);
         await this._withFresh(api, async () => {
-          this.state = await api.putReauthPolicy(true, this.state?.policy_version ?? 0);
+          this._applyState(await api.putReauthPolicy(true, this.state?.policy_version ?? 0), true);
         });
         await this._reloadCapabilities(api);
         // 本机旧授权全部失效：开着的其他标签页也回到锁定判断。
@@ -256,7 +302,7 @@ export const useReauthStore = defineStore("reauth", {
     async disable(api: ArchiveApi): Promise<boolean> {
       return this._run(async () => {
         await this._withFresh(api, async () => {
-          this.state = await api.putReauthPolicy(false, this.state?.policy_version ?? 0);
+          this._applyState(await api.putReauthPolicy(false, this.state?.policy_version ?? 0), true);
         });
         this._afterDisable();
         await this._reloadCapabilities(api);
@@ -267,8 +313,9 @@ export const useReauthStore = defineStore("reauth", {
     /** 关闭时系统验证不了：改用登录口令确认。口令通过同样打开新鲜窗口。 */
     async disableWithPassword(api: ArchiveApi, password: string): Promise<boolean> {
       return this._run(async () => {
-        this.state = await api.unlockReauthWithPassword(password);
-        this.state = await api.putReauthPolicy(false, this.state.policy_version);
+        const verified = await api.unlockReauthWithPassword(password);
+        this._applyState(verified, true);
+        this._applyState(await api.putReauthPolicy(false, verified.policy_version), true);
         this._afterDisable();
         await this._reloadCapabilities(api);
         announceReauth("changed");

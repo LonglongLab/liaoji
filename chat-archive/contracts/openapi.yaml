@@ -1303,6 +1303,11 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/RemoteCursor" }
         - { $ref: "#/components/parameters/RemoteConversationFilter" }
+        - name: tag
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 按联系人原生微信标签精确筛选（返回直接带标签的单聊及含该标签成员的群聊，PSU-2.325）
         - { $ref: "#/components/parameters/RemoteSourceAccountFilter" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -2612,6 +2617,11 @@ paths:
 
             结果先按匹配准确度分档（字面前缀 / 字面子串 / 拼音前缀 / 拼音子串 /
             字面子序列或群成员），再按最近活跃倒序。
+        - name: tag
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 按联系人原生微信标签精确筛选（直接带标签的单聊优先于包含该标签成员的群聊，PSU-2.325）
       responses:
         "200":
           description: 会话游标分页
@@ -2657,30 +2667,6 @@ paths:
               schema: { $ref: "#/components/schemas/WechatCleanupReadiness" }
         default:
           $ref: "#/components/responses/ErrorResponse"
-  /api/v1/conversations/{conversation_id}/wechat-cleanup/drive:
-    x-chat-archive-deployments: [local]
-    post:
-      operationId: startWechatCleanupDrive
-      description: >-
-        替用户走到微信自己的「管理微信聊天数据」页、搜到这个会话并勾上（PSU-2.187）。止于勾选：
-        绝不点「清理」、不碰日期。后台运行，进度用 GET /api/v1/wechat-cleanup/drive 取。
-        同时只跑一个（再点答 JOB_ALREADY_RUNNING）；这台电脑做不到时答 WECHAT_UI_UNAVAILABLE。
-      parameters:
-        - { $ref: "#/components/parameters/ConversationId" }
-        - { $ref: "#/components/parameters/AccountId" }
-        - name: keep_months
-          in: query
-          required: false
-          description: 用户在清理前面板里选的「保留最近」，交给浮窗算建议日期（PSU-2.188）。
-          schema: { type: integer, enum: [1, 3, 6, 12], default: 3 }
-      responses:
-        "202":
-          description: 已开始
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WechatCleanupDrive" }
-        default:
-          $ref: "#/components/responses/ErrorResponse"
   /api/v1/conversations/{conversation_id}/wechat-cleanup/sync:
     x-chat-archive-deployments: [local]
     post:
@@ -2704,61 +2690,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JobCreated" }
-        default:
-          $ref: "#/components/responses/ErrorResponse"
-  /api/v1/wechat-cleanup/drive:
-    x-chat-archive-deployments: [local]
-    get:
-      operationId: getWechatCleanupDrive
-      description: 最近一次「打开微信并勾选」的进度与结果；不带会话名。
-      responses:
-        "200":
-          description: 进度
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WechatCleanupDrive" }
-        default:
-          $ref: "#/components/responses/ErrorResponse"
-  /api/v1/wechat-cleanup/observed:
-    x-chat-archive-deployments: [local]
-    get:
-      operationId: getWechatCleanupObserved
-      parameters:
-        - { name: session_id, in: query, schema: { type: string, minLength: 1, maxLength: 64 } }
-      description: >-
-        用户在微信清理页里实际选的时间范围（PSU-2.188，浮窗的第二道校验）。只读当前恰好在前台的
-        微信窗口，从不把微信拉到前面、不发任何输入；读不到时 readable=false，旧值最多保留两分钟。
-        这台电脑做不到时答 WECHAT_UI_UNAVAILABLE。
-      responses:
-        "200":
-          description: 读到的范围
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WechatCleanupObserved" }
-        default:
-          $ref: "#/components/responses/ErrorResponse"
-  /api/v1/wechat-cleanup/hint/close:
-    x-chat-archive-deployments: [local]
-    post:
-      operationId: closeWechatCleanupHint
-      parameters:
-        - { name: session_id, in: query, schema: { type: string, minLength: 1, maxLength: 64 } }
-      description: 关闭本次浮窗并取消尚未完成的导航或登录等待；旧操作标识不影响新操作。没有浮窗时也答 204。
-      responses:
-        "204":
-          description: 已关
-        default:
-          $ref: "#/components/responses/ErrorResponse"
-  /api/v1/wechat-cleanup/drive/cancel:
-    x-chat-archive-deployments: [local]
-    post:
-      operationId: cancelWechatCleanupDrive
-      description: 取消本次微信导航或登录等待。操作标识不匹配时不影响当前操作。
-      parameters:
-        - { name: session_id, in: query, schema: { type: string, minLength: 1, maxLength: 64 } }
-      responses:
-        "204":
-          description: 已取消
         default:
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/conversations/{conversation_id}/members:
@@ -3508,6 +3439,17 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/KeyDisplayEnvelope" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sources/key-acquisition/status:
+    get:
+      operationId: getKeyAcquisitionStatus
+      summary: 本机调试器取钥当前阶段（仅返回有界状态枚举与耗时，不含路径、账号或密钥，PSU-2.322）
+      responses:
+        "200":
+          description: 当前取钥阶段状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeyAcquisitionStatus" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/sources/{source_id}/key-acquisition:
     post:
       operationId: acquireSourceKey
@@ -3840,6 +3782,11 @@ paths:
           in: query
           required: false
           schema: { type: string, maxLength: 200 }
+        - name: tag
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 按微信收藏原生标签精确筛选（PSU-2.325）
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -3868,7 +3815,7 @@ paths:
         - { $ref: "#/components/parameters/AccountId" }
       responses:
         "200":
-          description: 本机微信收藏未缓存附件明细、聊天归档可静默回填估算与受控预热可用性（PSU-2.318）
+          description: 本机微信收藏未缓存附件明细、聊天归档可静默回填估算与微信手动点开位置指引（PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSummary" }
@@ -3890,7 +3837,7 @@ paths:
       operationId: getFavoritesPreloadSession
       responses:
         "200":
-          description: 读取当前微信收藏补齐/挂机预热会话快照（PSU-2.318）
+          description: 读取当前微信收藏后台目录监听会话快照（PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
@@ -3905,7 +3852,7 @@ paths:
             schema: { $ref: "#/components/schemas/FavoritePreloadStartRequest" }
       responses:
         "202":
-          description: 启动微信收藏后台目录监听或受控「图片与视频」挂机预热（PSU-2.318）
+          description: 启动微信收藏后台目录监听（被动轮询微信本地缓存目录，不操作微信窗口，PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
@@ -3915,7 +3862,7 @@ paths:
       operationId: pauseFavoritesPreload
       responses:
         "200":
-          description: 暂停正在运行的收藏预热会话（保留断点，PSU-2.318）
+          description: 暂停正在运行的收藏目录监听会话（PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
@@ -3925,7 +3872,7 @@ paths:
       operationId: resumeFavoritesPreload
       responses:
         "200":
-          description: 从断点恢复已暂停的收藏预热会话（PSU-2.318）
+          description: 恢复已暂停的收藏目录监听会话（PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
@@ -3935,7 +3882,7 @@ paths:
       operationId: stopFavoritesPreload
       responses:
         "200":
-          description: 停止当前收藏预热或目录监听会话并释放浮窗（PSU-2.318）
+          description: 停止当前收藏目录监听会话（PSU-2.324）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FavoritePreloadSession" }
@@ -4003,6 +3950,11 @@ paths:
           in: query
           required: false
           schema: { type: string, maxLength: 200 }
+        - name: tag
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 按微信收藏原生标签精确筛选（PSU-2.325）
         - name: cursor
           in: query
           required: false
@@ -4653,6 +4605,24 @@ components:
       properties:
         method: { type: string, minLength: 1, maxLength: 64 }
         user_consent: { type: boolean }
+    KeyAcquisitionStatus:
+      type: object
+      additionalProperties: false
+      required: [active, stage, elapsed_seconds, platform]
+      properties:
+        active: { type: boolean }
+        stage:
+          type: string
+          enum:
+            - idle
+            - preparing_copy
+            - closing_wechat
+            - launching_temp_wechat
+            - waiting_login
+            - verifying_key
+            - restoring_wechat
+        elapsed_seconds: { type: [integer, "null"], minimum: 0 }
+        platform: { type: string, enum: [macos, windows, other] }
     KeyStatus:
       type: object
       additionalProperties: false
@@ -5100,6 +5070,11 @@ components:
           description: >-
             旧版（账户级）应用锁在升级时已关闭、本会话还没看过提示；true 时提示用户在需要的
             设备上重新开启，`DELETE /api/v1/auth/reauth/notice` 关掉它。
+        capabilities:
+          $ref: "#/components/schemas/DeploymentCapabilities"
+          description: >-
+            仅本次解锁操作成功（locked=false）时附带解锁后的完整能力清单（PSU-2.320），
+            供前端跳过随后的 GET /api/v1/capabilities 串行往返；普通状态查询、锁定态与管理确认不返回。
     ReauthChallengeRequest:
       type: object
       additionalProperties: false
@@ -5481,71 +5456,6 @@ components:
             「先同步」现在跑不动的原因；null 表示跑得动（或没有要同步的）。import_stale：
             最近一次导入早于建议结束日期，微信里可能有聊册还没见过的消息，要先导入。
         wechat_running: { type: boolean }
-    WechatCleanupDriveStep:
-      type: string
-      enum: [wait_login, open_settings, open_storage, open_chat_data, search, tick]
-    WechatCleanupDrive:
-      type: object
-      additionalProperties: false
-      required:
-        [state, conversation_id, step, steps_done, stopped_at, reason, started_at, finished_at,
-         hint_window]
-      properties:
-        state: { type: string, enum: [idle, running, completed, stopped] }
-        conversation_id: { type: [string, "null"] }
-        session_id: { type: [string, "null"], description: 本次操作标识；用于观察和取消的作用域 }
-        account_id: { type: [string, "null"] }
-        step:
-          description: 正在做的那一步；completed 与 idle 时为 null。
-          oneOf:
-            - { $ref: "#/components/schemas/WechatCleanupDriveStep" }
-            - { type: "null" }
-        steps_done:
-          type: array
-          items: { $ref: "#/components/schemas/WechatCleanupDriveStep" }
-        stopped_at:
-          description: stopped 时停在哪一步。
-          oneOf:
-            - { $ref: "#/components/schemas/WechatCleanupDriveStep" }
-            - { type: "null" }
-        reason:
-          type: [string, "null"]
-          enum:
-            [wechat_not_found, menu_not_found, settings_not_found, storage_button_not_found,
-             overview_not_found, chat_data_button_not_found, manage_page_not_found,
-             search_icon_not_found, not_found, duplicate, tick_unverified, not_foreground,
-             near_destructive_label, line_break_in_text, crashed, cancelled, login_timeout, selection_unverified, null]
-          description: >-
-            停下的原因代号（稳定、可据此给出一句人话）。not_found：搜不到这个会话；duplicate：有同名会话，
-            留给用户自己勾；not_foreground / near_destructive_label / line_break_in_text 是输入守卫拒绝了一次操作。
-        started_at: { type: [integer, "null"] }
-        finished_at: { type: [integer, "null"] }
-        hint_window:
-          type: boolean
-          description: >-
-            微信旁的浮窗开出来了没有（等待登录时也可打开）。false = 没有第二个窗口可开（浏览器兜底）
-            或开失败，剩下两步的提示留在聊册的面板里。
-    WechatCleanupObserved:
-      type: object
-      additionalProperties: false
-      required: [range, start, end, type_ok, readable, seen_at]
-      properties:
-        range:
-          type: string
-          enum: [all, recent3m, custom, unknown]
-          description: 时间下拉：全部时间 / 三个月内 / 自定义时间 / 没读到。
-        start: { type: [string, "null"], format: date }
-        end:
-          type: [string, "null"]
-          format: date
-          description: 自定义时间的结束日期；applied 区分编辑值和已应用值，缓存最多两分钟。
-        type_ok:
-          type: [boolean, "null"]
-          description: 类型下拉是不是「图片、视频、文件」；null = 没读到。
-        readable: { type: boolean, description: 这一次有没有真的读到清理页或日期框 }
-        seen_at: { type: [integer, "null"] }
-        applied: { type: boolean, description: 是否实际读到了已应用的日期范围，编辑中的日期为 false }
-        selection_ok: { type: [boolean, "null"], description: 本次会话名称与全局已选数量是否一致；null 表示无法核对 }
     BrowserBackupPolicy:
       type: object
       additionalProperties: false
@@ -5718,6 +5628,11 @@ components:
           description: >-
             只列本端自己认领的能力。未认证的远程端不返回本字段；调用方须把缺席
             当作「这一端没说它有」，而不是默认可用。
+        remote_status:
+          $ref: "#/components/schemas/RemoteArchiveStatus"
+          description: >-
+            仅远程端且 auth_state=authenticated 时附带，与 GET /api/v1/remote/status 同口径（PSU-2.320），
+            供前端跳过解锁/登录后二次状态探测；未认证与 reauth_required 绝不返回。
     Bootstrap:
       type: object
       additionalProperties: false
@@ -5850,6 +5765,15 @@ components:
           description: >-
             成员数。**没有名单时是 null 不是 0**——0 会声称「这个群是空的」，
             而没有群是空的。列表行上恒为 null（只有详情读会去数）。
+        tags:
+          type: array
+          items: { type: string }
+          description: 单聊联系人的微信原生标签（仅 SQLite v20 远程端返回，PSU-2.325）
+        matched_member_tag:
+          anyOf:
+            - { $ref: "#/components/schemas/MatchedMemberTag" }
+            - { type: "null" }
+          description: 按标签筛选或搜索命中群聊成员标签时返回的关联提示（PSU-2.325）
     RemoteConversationMember:
       type: object
       additionalProperties: false
@@ -5935,6 +5859,10 @@ components:
           items: { $ref: "#/components/schemas/RemoteConversationSummary" }
         next_cursor: { type: [string, "null"] }
         has_more: { type: boolean }
+        tag_counts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: 联系人原生标签及关联会话数统计（仅 SQLite v20 远程端返回，PSU-2.325）
     RemoteMessage:
       type: object
       additionalProperties: false
@@ -6126,6 +6054,13 @@ components:
         index_status:
           type: string
           enum: [ready, building, unavailable]
+    MatchedMemberTag:
+      type: object
+      additionalProperties: false
+      required: [member_name, tag]
+      properties:
+        member_name: { type: string }
+        tag: { type: string }
     ConversationSummary:
       type: object
       additionalProperties: false
@@ -6152,6 +6087,15 @@ components:
         avatar_ref:
           description: Opaque avatar resource reference. Null when the source has no avatar.
           type: [string, "null"]
+        tags:
+          type: array
+          items: { type: string }
+          description: 单聊联系人的微信原生标签（PSU-2.325）
+        matched_member_tag:
+          anyOf:
+            - { $ref: "#/components/schemas/MatchedMemberTag" }
+            - { type: "null" }
+          description: 按标签筛选或搜索命中群聊成员标签时返回的关联提示（PSU-2.325）
     ConversationPage:
       type: object
       additionalProperties: false
@@ -6161,6 +6105,10 @@ components:
           type: array
           items: { $ref: "#/components/schemas/ConversationSummary" }
         next_cursor: { type: [string, "null"] }
+        tag_counts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: 联系人原生标签及关联会话数统计（PSU-2.325）
     ContactDirectoryEntry:
       type: object
       additionalProperties: false
@@ -6200,6 +6148,10 @@ components:
         source_description: { type: [string, "null"] }
         added_at: { type: [integer, "null"] }
         is_unknown: { type: boolean }
+        tags:
+          type: array
+          items: { type: string }
+          description: 联系人微信原生标签（PSU-2.325）
     ConversationDetail:
       allOf:
         - { $ref: "#/components/schemas/ConversationSummary" }
@@ -8301,6 +8253,10 @@ components:
         can_fetch_article: { type: boolean }
         has_source_jump: { type: boolean }
         source_deleted: { type: boolean }
+        tags:
+          type: array
+          items: { type: string }
+          description: 微信收藏原生标签（PSU-2.325）
     FavoriteDetail:
       type: object
       additionalProperties: false
@@ -8350,6 +8306,10 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/FavoriteArticleSnapshot" }
             - { type: "null" }
+        tags:
+          type: array
+          items: { type: string }
+          description: 微信收藏原生标签（PSU-2.325）
     FavoriteListResponse:
       type: object
       additionalProperties: false
@@ -8370,6 +8330,10 @@ components:
         category_counts:
           type: object
           additionalProperties: { type: integer, minimum: 0 }
+        tag_counts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: 微信收藏原生标签及命中条数统计（PSU-2.325）
         items:
           type: array
           items: { $ref: "#/components/schemas/FavoriteSummary" }
@@ -8377,6 +8341,51 @@ components:
         has_more: { type: boolean }
         uncached_item_count: { type: integer, minimum: 0 }
         uncached_attachment_count: { type: integer, minimum: 0 }
+    FavoritePreloadGuideItem:
+      type: object
+      additionalProperties: false
+      required:
+        - favorite_id
+        - title
+        - source_display_name
+        - favorited_at
+        - uncached_attachment_count
+        - uncached_bytes
+        - fav_type
+      properties:
+        favorite_id: { type: string }
+        title: { type: string }
+        source_display_name: { type: string }
+        favorited_at: { type: integer, minimum: 0 }
+        uncached_attachment_count: { type: integer, minimum: 1 }
+        uncached_bytes: { type: integer, minimum: 0 }
+        fav_type: { type: integer }
+    FavoritePreloadGuideGroup:
+      type: object
+      additionalProperties: false
+      required:
+        - category_key
+        - wechat_tab
+        - action_hint
+        - item_count
+        - attachment_count
+        - total_bytes
+        - truncated
+        - items
+      properties:
+        category_key:
+          type: string
+          enum: [media, record, file, other]
+        wechat_tab: { type: string }
+        action_hint: { type: string }
+        item_count: { type: integer, minimum: 1 }
+        attachment_count: { type: integer, minimum: 1 }
+        total_bytes: { type: integer, minimum: 0 }
+        truncated: { type: integer, minimum: 0 }
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/FavoritePreloadGuideItem" }
     FavoritePreloadSummary:
       type: object
       additionalProperties: false
@@ -8390,8 +8399,7 @@ components:
         - uncached_bytes
         - backfill_candidate_count
         - wechat_running
-        - automation_available
-        - automation_reason
+        - manual_guides
       properties:
         uncached_item_count: { type: integer, minimum: 0 }
         uncached_attachment_count: { type: integer, minimum: 0 }
@@ -8402,8 +8410,9 @@ components:
         uncached_bytes: { type: integer, minimum: 0 }
         backfill_candidate_count: { type: integer, minimum: 0 }
         wechat_running: { type: boolean }
-        automation_available: { type: boolean }
-        automation_reason: { type: [string, "null"] }
+        manual_guides:
+          type: array
+          items: { $ref: "#/components/schemas/FavoritePreloadGuideGroup" }
     FavoriteBackfillResponse:
       type: object
       additionalProperties: false
@@ -8422,13 +8431,13 @@ components:
     FavoritePreloadStartRequest:
       type: object
       additionalProperties: false
-      required: [account_id, mode]
+      required: [account_id]
       properties:
         account_id: { type: string, minLength: 1, maxLength: 128 }
         mode:
           type: string
-          enum: [watch_only, auto_media]
-        max_items: { type: integer, minimum: 1, maximum: 500, default: 200 }
+          enum: [watch_only]
+          default: watch_only
     FavoritePreloadSession:
       type: object
       additionalProperties: false
@@ -8438,11 +8447,8 @@ components:
         - account_id
         - session_id
         - step
-        - strategy
         - reason
-        - backfill_recovered_count
         - recovered_count
-        - processed_steps
         - initial_uncached_count
         - remaining_uncached_count
         - remaining_media_count
@@ -8455,15 +8461,12 @@ components:
           enum: [idle, running, paused, completed, stopped]
         mode:
           type: [string, "null"]
-          enum: [watch_only, auto_media, null]
+          enum: [watch_only, null]
         account_id: { type: [string, "null"] }
         session_id: { type: [string, "null"] }
         step: { type: [string, "null"] }
-        strategy: { type: [string, "null"] }
         reason: { type: [string, "null"] }
-        backfill_recovered_count: { type: integer, minimum: 0 }
         recovered_count: { type: integer, minimum: 0 }
-        processed_steps: { type: integer, minimum: 0 }
         initial_uncached_count: { type: integer, minimum: 0 }
         remaining_uncached_count: { type: integer, minimum: 0 }
         remaining_media_count: { type: integer, minimum: 0 }
@@ -8508,6 +8511,10 @@ components:
         favorited_at: { type: integer }
         score: { type: number }
         relevance_tier: { type: string, enum: [high, medium, low] }
+        tags:
+          type: array
+          items: { type: string }
+          description: 微信收藏原生标签（PSU-2.325）
     FavoriteSemanticSearchPage:
       type: object
       additionalProperties: false

@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
-import {
-  ArchiveApiError,
-  type ServerUpdateApplyRequest,
-  type ServerUpdateStatus,
-} from "@/api/archiveApi";
+import { ArchiveApiError, type ServerUpdateApplyRequest, type ServerUpdateStatus } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
@@ -14,9 +10,21 @@ import UpdateDownloadProgressBar from "@/components/UpdateDownloadProgressBar.vu
 import type { ServerManagementHandle } from "@/components/serverManagement";
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
+import {
+  announceServerVersionReload,
+  consumePostReloadVersion,
+  handoffPendingServerReload,
+  markServerVersionReloaded,
+  rememberPostReloadVersion,
+} from "@/lib/serverReloadSync";
 import { errorMessage } from "@/utils/errors";
 import { formatBytes } from "@/utils/format";
 import { formatDateTimeSeparator } from "@/utils/time";
+
+const props = defineProps<{
+  reloadPage?: () => void;
+  reloadDelayMs?: number;
+}>();
 
 const api = useArchiveApi();
 const queryClient = useQueryClient();
@@ -42,9 +50,14 @@ const loadError = computed(() => {
   return errorMessage(statusQuery.error.value, "暂时无法读取服务端更新状态。");
 });
 
+const postReloadVersion = consumePostReloadVersion();
 const busy = ref(false);
 const actionError = ref<string | null>(null);
-const actionMessage = ref<string | null>(null);
+const actionMessage = ref<string | null>(
+  postReloadVersion !== null ? `服务端已切换到版本 ${postReloadVersion}。` : null,
+);
+const reloadingVersion = ref<string | null>(null);
+let reloadTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 const copiedCommand = ref(false);
 
 type PendingDialog =
@@ -83,7 +96,7 @@ const phaseNotice = computed(() => {
   if (current === null) return null;
   if (current.phase === "snapshotting") return "正在创建升级前数据库快照。";
   if (current.phase === "draining" || current.phase === "restarting") {
-    return "正在切换新版本并重启服务。页面将在几秒内自动恢复。";
+    return "正在切换新版本并重启服务，完成后将自动刷新页面。";
   }
   if (current.phase === "host_upgrading") {
     return `宿主机助手正在执行升级：${hostUpdaterLabel.value}。`;
@@ -98,19 +111,65 @@ const offerSizeLabel = computed(() => {
 
 const hasUpdate = computed(() => status.value?.available_version !== null && status.value?.available_version !== undefined);
 const isApplying = computed(() => status.value !== null && ACTIVE_PHASES.has(status.value.phase) && status.value.phase !== "checking");
+const channelUnpublished = computed(
+  () =>
+    status.value !== null &&
+    !hasUpdate.value &&
+    status.value.manifest_state === "channel_unpublished" &&
+    actionError.value === null &&
+    actionMessage.value === null &&
+    phaseNotice.value === null,
+);
+
+const triggerReload = (): void => {
+  if (reloadTimer !== null) {
+    globalThis.clearTimeout(reloadTimer);
+    reloadTimer = null;
+  }
+  if (reloadingVersion.value !== null) {
+    markServerVersionReloaded(reloadingVersion.value);
+  }
+  if (props.reloadPage) props.reloadPage();
+  else globalThis.window.location.reload();
+};
 
 watch(
   () => [status.value?.current_version, status.value?.phase, status.value?.last_error_code] as const,
   ([next, phase, errCode], [prev]) => {
     if (prev !== undefined && next !== undefined && next !== prev) {
       awaitingVersion.value = null;
-      actionMessage.value = `服务端已切换到版本 ${next}。`;
       actionError.value = null;
+      if (reloadingVersion.value !== next) {
+        reloadingVersion.value = next;
+        actionMessage.value = `服务端已切换到版本 ${next}，正在刷新页面…`;
+        rememberPostReloadVersion(next);
+        announceServerVersionReload(next);
+        reloadTimer = globalThis.setTimeout(triggerReload, props.reloadDelayMs ?? 800);
+      }
     } else if (awaitingVersion.value !== null && phase === "idle" && errCode !== null) {
       awaitingVersion.value = null;
     }
   },
 );
+
+onBeforeUnmount(() => {
+  const pendingReload = reloadTimer !== null;
+  if (reloadTimer !== null) {
+    globalThis.clearTimeout(reloadTimer);
+    reloadTimer = null;
+  }
+  if (pendingReload && reloadingVersion.value !== null) {
+    triggerReload();
+    return;
+  }
+  if (
+    (awaitingVersion.value !== null || isApplying.value) &&
+    reloadingVersion.value === null &&
+    status.value !== null
+  ) {
+    handoffPendingServerReload(status.value.current_version);
+  }
+});
 
 const refreshStatus = async (): Promise<void> => {
   await statusQuery.refetch();
@@ -123,13 +182,20 @@ const checkNow = async (): Promise<void> => {
   actionMessage.value = null;
   try {
     const updated = await api.checkRemoteUpdates();
-    await statusQuery.refetch();
-    actionMessage.value =
-      updated.available_version !== null
-        ? `发现新版本 ${updated.available_version}。`
-        : "当前已是最新版本。";
+    queryClient.setQueryData(STATUS_QUERY_KEY, updated);
+    if (updated.available_version !== null) {
+      actionMessage.value = `发现新版本 ${updated.available_version}。`;
+    } else if (updated.manifest_state !== "channel_unpublished") {
+      actionMessage.value = "当前已是最新版本。";
+    }
   } catch (error: unknown) {
     actionError.value = errorMessage(error, "检查更新失败，请稍后重试。");
+    try {
+      const refreshed = await api.getRemoteUpdateStatus();
+      queryClient.setQueryData(STATUS_QUERY_KEY, refreshed);
+    } catch {
+      // Keep the original check error if refreshing status also fails.
+    }
   } finally {
     busy.value = false;
   }
@@ -156,8 +222,8 @@ const selectChannel = async (channel: "stable" | "preview"): Promise<void> => {
   actionError.value = null;
   actionMessage.value = null;
   try {
-    await api.updateRemoteUpdatePreferences({ channel });
-    await statusQuery.refetch();
+    const updated = await api.updateRemoteUpdatePreferences({ channel });
+    queryClient.setQueryData(STATUS_QUERY_KEY, updated);
   } catch (error: unknown) {
     actionError.value = errorMessage(error, "切换更新渠道失败。");
   } finally {
@@ -235,61 +301,30 @@ const confirmPendingAction = async (): Promise<void> => {
 </script>
 
 <template>
-  <section
-    class="server-updates-panel"
-    data-testid="server-update-settings-panel"
-  >
-    <p
-      v-if="loading"
-      class="remote-settings-caption"
-      role="status"
-    >
-      正在读取服务更新状态…
-    </p>
+  <section class="server-updates-panel" data-testid="server-update-settings-panel">
+    <p v-if="loading" class="remote-settings-caption" role="status">正在读取服务更新状态…</p>
 
-    <AppNotice
-      v-else-if="loadError !== null"
-      tone="danger"
-      layout="bar"
-    >
+    <AppNotice v-else-if="loadError !== null" tone="danger" layout="bar">
       {{ loadError }}
       <template #actions>
-        <AppAction
-          variant="secondary"
-          type="button"
-          @click="refreshStatus"
-        >
-          重试
-        </AppAction>
+        <AppAction variant="secondary" type="button" @click="refreshStatus">重试</AppAction>
       </template>
     </AppNotice>
 
     <template v-else-if="status !== null">
-      <AppNotice
-        v-if="actionError !== null"
-        tone="danger"
-        layout="inline"
-        data-testid="server-update-error"
-      >
+      <AppNotice v-if="actionError !== null" tone="danger" layout="inline" data-testid="server-update-error">
         {{ actionError }}
       </AppNotice>
-
-      <AppNotice
-        v-if="actionMessage !== null"
-        tone="safe"
-        layout="inline"
-        data-testid="server-update-message"
-      >
+      <AppNotice v-if="actionMessage !== null" tone="safe" :layout="reloadingVersion !== null ? 'bar' : 'inline'" data-testid="server-update-message">
         {{ actionMessage }}
+        <template v-if="reloadingVersion !== null" #actions>
+          <AppAction variant="secondary" type="button" data-testid="server-update-reload-now" @click="triggerReload">立即刷新</AppAction>
+        </template>
       </AppNotice>
-
-      <AppNotice
-        v-if="phaseNotice !== null"
-        tone="info"
-        layout="callout"
-        title="更新进行中"
-        data-testid="server-update-phase"
-      >
+      <AppNotice v-if="channelUnpublished" tone="info" layout="inline" data-testid="server-update-channel-unpublished">
+        当前渠道暂未发布更新清单，可切换其他渠道或稍后再试。
+      </AppNotice>
+      <AppNotice v-if="phaseNotice !== null" tone="info" layout="callout" title="更新进行中" data-testid="server-update-phase">
         {{ phaseNotice }}
       </AppNotice>
 
@@ -381,98 +416,41 @@ const confirmPendingAction = async (): Promise<void> => {
         </div>
       </div>
 
-      <AppNotice
-        v-if="hasUpdate && status.update_kind === 'quick'"
-        tone="info"
-        layout="callout"
-        :title="`发现新版本 v${status.available_version}`"
-        data-testid="server-update-offer-quick"
-      >
-        <p v-if="status.release_notes_summary">
-          {{ status.release_notes_summary }}
-        </p>
-        <p>
-          支持应用层快速热更新{{ offerSizeLabel ? `（约 ${offerSizeLabel}）` : "" }}。更新前会自动备份数据库。
-        </p>
+      <AppNotice v-if="hasUpdate && status.update_kind === 'quick'" tone="info" layout="callout" :title="`发现新版本 v${status.available_version}`" data-testid="server-update-offer-quick">
+        <p v-if="status.release_notes_summary">{{ status.release_notes_summary }}</p>
+        <p>支持应用层快速热更新{{ offerSizeLabel ? `（约 ${offerSizeLabel}）` : "" }}。更新前会自动备份数据库。</p>
         <template #actions>
-          <AppAction
-            variant="primary"
-            type="button"
-            :disabled="busy || isApplying"
-            data-testid="server-update-apply-quick"
-            @click="openApplyDialog('quick')"
-          >
+          <AppAction variant="primary" type="button" :disabled="busy || isApplying" data-testid="server-update-apply-quick" @click="openApplyDialog('quick')">
             应用热更新并重启
           </AppAction>
         </template>
       </AppNotice>
 
-      <AppNotice
-        v-else-if="hasUpdate && status.update_kind === 'full_host'"
-        tone="info"
-        layout="callout"
-        :title="`发现完整镜像更新 v${status.available_version}`"
-        data-testid="server-update-offer-full-host"
-      >
-        <p v-if="status.release_notes_summary">
-          {{ status.release_notes_summary }}
-        </p>
-        <p>
-          此版本更新了基础运行环境。将由宿主机受限助手拉取签名镜像。
-        </p>
+      <AppNotice v-else-if="hasUpdate && status.update_kind === 'full_host'" tone="info" layout="callout" :title="`发现完整镜像更新 v${status.available_version}`" data-testid="server-update-offer-full-host">
+        <p v-if="status.release_notes_summary">{{ status.release_notes_summary }}</p>
+        <p>此版本更新了基础运行环境。将由宿主机受限助手拉取签名镜像。</p>
         <template #actions>
-          <AppAction
-            variant="primary"
-            type="button"
-            :disabled="busy || isApplying"
-            data-testid="server-update-apply-host"
-            @click="openApplyDialog('host_full')"
-          >
+          <AppAction variant="primary" type="button" :disabled="busy || isApplying" data-testid="server-update-apply-host" @click="openApplyDialog('host_full')">
             通过宿主机助手升级
           </AppAction>
         </template>
       </AppNotice>
 
-      <AppNotice
-        v-else-if="hasUpdate && status.update_kind === 'full_cli'"
-        tone="amber"
-        layout="callout"
-        :title="`发现完整镜像更新 v${status.available_version}`"
-        data-testid="server-update-offer-full-cli"
-      >
-        <p>
-          此版本更新了基础运行环境。请在服务器终端运行下方升级命令。
-        </p>
+      <AppNotice v-else-if="hasUpdate && status.update_kind === 'full_cli'" tone="amber" layout="callout" :title="`发现完整镜像更新 v${status.available_version}`" data-testid="server-update-offer-full-cli">
+        <p>此版本更新了基础运行环境。请在服务器终端运行下方升级命令。</p>
         <code class="server-update-command">{{ status.upgrade_command }}</code>
         <template #actions>
-          <AppAction
-            variant="secondary"
-            type="button"
-            data-testid="server-update-copy-command"
-            @click="copyUpgradeCommand"
-          >
+          <AppAction variant="secondary" type="button" data-testid="server-update-copy-command" @click="copyUpgradeCommand">
             {{ copiedCommand ? "已复制命令" : "复制升级命令" }}
           </AppAction>
         </template>
       </AppNotice>
 
-      <AppNotice
-        v-else-if="status.immutable_locked"
-        tone="neutral"
-        layout="callout"
-        title="已锁定为不可变镜像模式"
-        data-testid="server-update-immutable-notice"
-      >
-        <p>
-          当前环境已关闭容器内热更新。如需升级，请在服务器终端执行命令。
-        </p>
+      <AppNotice v-else-if="status.immutable_locked" tone="neutral" layout="callout" title="已锁定为不可变镜像模式" data-testid="server-update-immutable-notice">
+        <p>当前环境已关闭容器内热更新。如需升级，请在服务器终端执行命令。</p>
         <code class="server-update-command">{{ status.upgrade_command }}</code>
         <template #actions>
-          <AppAction
-            variant="secondary"
-            type="button"
-            @click="copyUpgradeCommand"
-          >
+          <AppAction variant="secondary" type="button" @click="copyUpgradeCommand">
             {{ copiedCommand ? "已复制命令" : "复制升级命令" }}
           </AppAction>
         </template>
@@ -533,15 +511,9 @@ const confirmPendingAction = async (): Promise<void> => {
       dismissible
       @close="closeDialog"
     >
-      <p v-if="pendingDialog.kind === 'apply' && pendingDialog.mode === 'quick'">
-        升级前会自动备份核心数据库。服务将短暂重启几秒。
-      </p>
-      <p v-else-if="pendingDialog.kind === 'apply'">
-        将通知宿主机拉取官方签名镜像。容器重建期间服务会短暂中断。
-      </p>
-      <p v-else>
-        将切换回上一个已验证的应用层版本。服务会短暂重启几秒。
-      </p>
+      <p v-if="pendingDialog.kind === 'apply' && pendingDialog.mode === 'quick'">升级前会自动备份核心数据库。服务将短暂重启几秒。</p>
+      <p v-else-if="pendingDialog.kind === 'apply'">将通知宿主机拉取官方签名镜像。容器重建期间服务会短暂中断。</p>
+      <p v-else>将切换回上一个已验证的应用层版本。服务会短暂重启几秒。</p>
       <ServerManagementFields
         ref="proofRef"
         :disabled="busy"
@@ -551,21 +523,8 @@ const confirmPendingAction = async (): Promise<void> => {
         @submit="confirmPendingAction"
       />
       <template #actions>
-        <AppAction
-          variant="secondary"
-          type="button"
-          :disabled="busy"
-          @click="closeDialog"
-        >
-          取消
-        </AppAction>
-        <AppAction
-          variant="primary"
-          type="button"
-          :disabled="busy"
-          data-testid="server-update-confirm-submit"
-          @click="confirmPendingAction"
-        >
+        <AppAction variant="secondary" type="button" :disabled="busy" @click="closeDialog">取消</AppAction>
+        <AppAction variant="primary" type="button" :disabled="busy" data-testid="server-update-confirm-submit" @click="confirmPendingAction">
           {{ busy ? "正在处理…" : "确认执行" }}
         </AppAction>
       </template>

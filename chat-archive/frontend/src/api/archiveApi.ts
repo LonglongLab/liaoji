@@ -1,4 +1,5 @@
 import createClient from "openapi-fetch";
+import { recordLastApiError } from "@/lib/lastApiError";
 import { noteSearchHeaders, observeSearchRequest } from "@/lib/searchTiming";
 import { isMediaCancellation, type MediaRequestOptions } from "@/lib/mediaRequests";
 
@@ -21,6 +22,8 @@ export type ShareSnapshotMessage = components["schemas"]["ShareSnapshotMessage"]
 export type ShareSnapshotAttachment = components["schemas"]["ShareSnapshotAttachment"];
 export type CapabilityState = Capability["state"];
 export type SourceProbe = components["schemas"]["SourceProbe"];
+export type KeyAcquisitionStatus = components["schemas"]["KeyAcquisitionStatus"];
+export type KeyAcquisitionStage = KeyAcquisitionStatus["stage"];
 export type SourcePage = components["schemas"]["SourcePage"];
 export type SourceSummary = components["schemas"]["SourceSummary"];
 export type StoredSourceKeySummary = components["schemas"]["StoredSourceKeySummary"];
@@ -31,6 +34,7 @@ export type Job = components["schemas"]["Job"];
 export type JobEventPayload = components["schemas"]["JobEventPayload"];
 export type PublicError = components["schemas"]["Error"]["error"];
 export type ConversationSummary = components["schemas"]["ConversationSummary"];
+export type MatchedMemberTag = components["schemas"]["MatchedMemberTag"];
 export type ConversationDetail = components["schemas"]["ConversationDetail"];
 export type ConversationPage = components["schemas"]["ConversationPage"];
 export type AgentChatScope = Omit<components["schemas"]["AgentChatScope"], "allow_favorites"> & {
@@ -138,6 +142,8 @@ export type FavoriteRefreshResponse = components["schemas"]["FavoriteRefreshResp
 export type FavoriteMarkdownExportRequest = components["schemas"]["FavoriteMarkdownExportRequest"];
 export type FavoriteSemanticHit = components["schemas"]["FavoriteSemanticHit"];
 export type FavoriteSemanticSearchPage = components["schemas"]["FavoriteSemanticSearchPage"];
+export type FavoritePreloadGuideItem = components["schemas"]["FavoritePreloadGuideItem"];
+export type FavoritePreloadGuideGroup = components["schemas"]["FavoritePreloadGuideGroup"];
 export type FavoritePreloadSummary = components["schemas"]["FavoritePreloadSummary"];
 export type FavoriteBackfillResponse = components["schemas"]["FavoriteBackfillResponse"];
 export type FavoritePreloadSession = components["schemas"]["FavoritePreloadSession"];
@@ -148,6 +154,7 @@ export interface FavoriteListOptions {
   category?: FavoriteCategory | null;
   cacheState?: FavoriteCacheState | null;
   q?: string;
+  tag?: string | null;
   cursor?: string;
   limit?: number;
   signal?: AbortSignal;
@@ -171,6 +178,7 @@ export interface FavoriteMarkdownExportResult {
 
 export interface ConversationListOptions {
   q?: string;
+  tag?: string | null;
   cursor?: string;
   limit?: number;
 }
@@ -201,6 +209,10 @@ export interface RemoteListOptions {
    * 备注与群成员名单）。只用于会话列表。
    */
   q?: string;
+  /**
+   * 按微信原生联系人标签精确筛选（记录模型 v20，PSU-2.325）。
+   */
+  tag?: string | null;
   /** 调用方发起的取消，与本机 `MessageListOptions.signal` 同义。 */
   signal?: AbortSignal;
 }
@@ -287,10 +299,8 @@ export type UpdateDownloadProgress = components["schemas"]["UpdateDownloadProgre
 // 界面向后端「投递」一次检查的理由（PSU-2.222）。manual 以外都立即返回、不等网络。
 export type UpdateCheckTrigger = NonNullable<components["schemas"]["UpdateCheckRequest"]["trigger"]>;
 export type SyncHealth = components["schemas"]["SyncHealth"];
-/** 在微信中清理（PSU-2.186～2.189），仅本机。 */
+/** 在微信中清理（PSU-2.186 / PSU-2.324），仅本机。 */
 export type WechatCleanupReadiness = components["schemas"]["WechatCleanupReadiness"];
-export type WechatCleanupDrive = components["schemas"]["WechatCleanupDrive"];
-export type WechatCleanupObserved = components["schemas"]["WechatCleanupObserved"];
 export type WechatCleanupKeepMonths = WechatCleanupReadiness["keep_months"];
 export type ManualSyncResult = components["schemas"]["ManualSyncResult"];
 export type StorageArea = components["schemas"]["StorageArea"];
@@ -550,6 +560,8 @@ export interface ArchiveApi {
     query: { q?: string; offset?: number; limit?: number },
   ): Promise<SourceConversationPage>;
   acquireKey(sourceId: string, method: string, userConsent: boolean): Promise<void>;
+  /** 读取当前调试器取钥的实时阶段与已耗时（PSU-2.322）。仅本机端实现。 */
+  getKeyAcquisitionStatus?(): Promise<KeyAcquisitionStatus>;
   deleteKey(sourceId: string): Promise<void>;
   getLocalRefresh?(accountId: string, conversationId?: string | null): Promise<LocalRefreshStatus>;
   requestLocalRefresh?(accountId: string, conversationId: string | null, automatic: boolean): Promise<LocalRefreshStatus>;
@@ -734,17 +746,6 @@ export interface ArchiveApi {
     accountId: string,
     keepMonths: WechatCleanupKeepMonths,
   ): Promise<{ job_id: string }>;
-  /** 替用户走到微信清理页、搜到会话并勾上（PSU-2.187）。止于勾选。 */
-  startWechatCleanupDrive(
-    conversationId: string,
-    accountId: string,
-    keepMonths: WechatCleanupKeepMonths,
-  ): Promise<WechatCleanupDrive>;
-  getWechatCleanupDrive(): Promise<WechatCleanupDrive>;
-  /** 用户在微信里实际选的时间范围（PSU-2.188，浮窗的第二道校验）。 */
-  getWechatCleanupObserved(sessionId?: string): Promise<WechatCleanupObserved>;
-  closeWechatCleanupHint(sessionId?: string): Promise<void>;
-  cancelWechatCleanupDrive(sessionId?: string): Promise<void>;
   /** 已接入的机器给下一台签发一次性配对码（PSU-2.68）。 */
   issuePairingCode(): Promise<IssuedPairingCode>;
   /** 未接入的机器兑换配对码；令牌进本机受保护存储，不回到这里。 */
@@ -777,26 +778,25 @@ export interface ArchiveApi {
   ): Promise<FavoriteListResponse>;
   /** 立即增量刷新当前账号的本地微信收藏（PSU-2.317）。仅本地端实现。 */
   refreshFavorites?(accountId: string): Promise<FavoriteRefreshResponse>;
-  /** 查询当前账号未缓存收藏统计、聊天归档可回填数与自动预热可用性（PSU-2.318）。仅本地端实现。 */
+  /** 查询当前账号未缓存收藏统计、聊天归档可回填数与微信手动点开位置指引（PSU-2.324）。仅本地端实现。 */
   getFavoritesPreloadSummary?(
     accountId: string,
     options?: { signal?: AbortSignal },
   ): Promise<FavoritePreloadSummary>;
   /** 零点击从聊天归档静默回填同源收藏附件（PSU-2.318）。仅本地端实现。 */
   backfillFavoritesFromChat?(accountId: string): Promise<FavoriteBackfillResponse>;
-  /** 读取当前收藏预热 / 监听会话状态（PSU-2.318）。仅本地端实现。 */
+  /** 读取当前收藏目录监听会话状态（PSU-2.324）。仅本地端实现。 */
   getFavoritesPreloadSession?(options?: { signal?: AbortSignal }): Promise<FavoritePreloadSession>;
-  /** 启动后台目录监听或受控「图片与视频」挂机预热（PSU-2.318）。仅本地端实现。 */
+  /** 启动后台目录监听（被动轮询缓存目录，不操控微信窗口，PSU-2.324）。仅本地端实现。 */
   startFavoritesPreload?(input: {
     accountId: string;
-    mode: "watch_only" | "auto_media";
-    maxItems?: number;
+    mode: "watch_only";
   }): Promise<FavoritePreloadSession>;
-  /** 暂停正在运行的收藏预热会话（PSU-2.318）。仅本地端实现。 */
+  /** 暂停正在运行的收藏目录监听会话（PSU-2.324）。仅本地端实现。 */
   pauseFavoritesPreload?(): Promise<FavoritePreloadSession>;
-  /** 从断点继续已暂停的收藏预热会话（PSU-2.318）。仅本地端实现。 */
+  /** 恢复已暂停的收藏目录监听会话（PSU-2.324）。仅本地端实现。 */
   resumeFavoritesPreload?(): Promise<FavoritePreloadSession>;
-  /** 停止当前收藏预热或监听会话（PSU-2.318）。仅本地端实现。 */
+  /** 停止当前收藏目录监听会话（PSU-2.324）。仅本地端实现。 */
   stopFavoritesPreload?(): Promise<FavoritePreloadSession>;
   /** 读取单条微信收藏详情与附件/快照状态（PSU-2.317）。仅本地端实现。 */
   getFavorite?(
@@ -1048,6 +1048,20 @@ const retryAfterFrom = (response: Response): number | null => {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 };
 
+const responseRequestMeta = new WeakMap<Response, { method: string; url: string }>();
+
+const requestUrlFrom = (input: RequestInfo | URL): string => {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+};
+
+const requestMethodFrom = (input: RequestInfo | URL, init?: RequestInit): string => {
+  if (typeof init?.method === "string" && init.method.trim() !== "") return init.method;
+  if (input instanceof Request && input.method) return input.method;
+  return "GET";
+};
+
 const throwEnvelopeError = (
   errorBody: unknown,
   response: Response,
@@ -1060,6 +1074,13 @@ const throwEnvelopeError = (
     rejectedPatternsFrom(errorBody),
     upstreamErrorCodeFrom(errorBody),
   );
+  const meta = responseRequestMeta.get(response);
+  recordLastApiError({
+    code: error.code,
+    status: response.status,
+    method: meta?.method ?? "UNKNOWN",
+    url: meta?.url || response.url,
+  });
   if (error.code === "REMOTE_SIGN_IN_REQUIRED") onUnauthenticated?.();
   if (error.code === "REMOTE_REAUTH_REQUIRED") onReauthRequired?.();
   throw error;
@@ -1167,17 +1188,29 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
   // 不在这里翻译成 ArchiveApiError，视图拿到的就是一个裸 TypeError，
   // 于是各自套用「XX 加载失败」的兜底文案，把「服务连不上」说成「搜索坏了」。
   const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+    const reqUrl = requestUrlFrom(input);
+    const reqMethod = requestMethodFrom(input, init);
     try {
       const response = await rawFetch(input, init);
+      if (!response.ok) {
+        responseRequestMeta.set(response, { method: reqMethod, url: reqUrl });
+      }
       try {
-        const url = new URL(input instanceof Request ? input.url : String(input), "https://example.invalid");
+        const url = new URL(reqUrl, "https://example.invalid");
         if (url.pathname === "/api/v1/search" || url.pathname === "/api/v1/remote/search") noteSearchHeaders(response);
       } catch { /* Diagnostic metadata must never change a successful response. */ }
       return response;
     } catch (error: unknown) {
       // 取消是调用方自己发起的，不是服务出问题，得原样抛回去。
       if (isAbortError(error)) throw error;
-      throw new ArchiveApiError(fallbackError());
+      const fallback = fallbackError();
+      recordLastApiError({
+        code: fallback.code,
+        status: null,
+        method: reqMethod,
+        url: reqUrl,
+      });
+      throw new ArchiveApiError(fallback);
     }
   };
   const client = createClient<paths>({
@@ -1338,6 +1371,7 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         limit?: number;
         source_account_id?: string;
         q?: string;
+        tag?: string;
       } = {};
       if (options.cursor !== undefined) query.cursor = options.cursor;
       if (options.limit !== undefined) query.limit = options.limit;
@@ -1345,6 +1379,9 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         query.source_account_id = options.sourceAccountId;
       }
       if (options.q !== undefined && options.q !== "") query.q = options.q;
+      if (options.tag !== undefined && options.tag !== null && options.tag.trim() !== "") {
+        query.tag = options.tag.trim();
+      }
       return unwrap(
         await client.GET("/api/v1/remote/conversations", {
           params: { query },
@@ -1990,6 +2027,14 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         }),
       );
     },
+    async getKeyAcquisitionStatus() {
+      return unwrap(
+        await client.GET("/api/v1/sources/key-acquisition/status", {
+          headers: requestHeaders(),
+          cache: "no-store",
+        }),
+      );
+    },
     async deleteKey(sourceId) {
       const result = await client.DELETE("/api/v1/sources/{source_id}/key", {
         params: { path: { source_id: sourceId } },
@@ -2044,10 +2089,13 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       return page.items;
     },
     async listConversations(accountId, options = {}) {
-      const query: { account_id: string; q?: string; cursor?: string; limit?: number } = {
+      const query: { account_id: string; q?: string; tag?: string; cursor?: string; limit?: number } = {
         account_id: accountId,
       };
       if (options.q !== undefined && options.q !== "") query.q = options.q;
+      if (options.tag !== undefined && options.tag !== null && options.tag.trim() !== "") {
+        query.tag = options.tag.trim();
+      }
       if (options.cursor !== undefined) query.cursor = options.cursor;
       if (options.limit !== undefined) query.limit = options.limit;
       return unwrap(
@@ -2610,41 +2658,6 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         }),
       );
     },
-    async startWechatCleanupDrive(conversationId, accountId, keepMonths) {
-      return unwrap(
-        await client.POST("/api/v1/conversations/{conversation_id}/wechat-cleanup/drive", {
-          params: {
-            path: { conversation_id: conversationId },
-            query: { account_id: accountId, keep_months: keepMonths },
-          },
-          headers: requestHeaders(),
-        }),
-      );
-    },
-    async getWechatCleanupDrive() {
-      return unwrap(
-        await client.GET("/api/v1/wechat-cleanup/drive", { headers: requestHeaders() }),
-      );
-    },
-    async getWechatCleanupObserved(sessionId) {
-      return unwrap(
-        await client.GET("/api/v1/wechat-cleanup/observed", {
-          params: { query: sessionId === undefined ? {} : { session_id: sessionId } }, headers: requestHeaders(),
-        }),
-      );
-    },
-    async closeWechatCleanupHint(sessionId) {
-      const result = await client.POST("/api/v1/wechat-cleanup/hint/close", {
-        params: { query: sessionId === undefined ? {} : { session_id: sessionId } }, headers: requestHeaders(),
-      });
-      if (!result.response.ok) unwrap(result);
-    },
-    async cancelWechatCleanupDrive(sessionId) {
-      const result = await client.POST("/api/v1/wechat-cleanup/drive/cancel", {
-        params: { query: sessionId === undefined ? {} : { session_id: sessionId } }, headers: requestHeaders(),
-      });
-      if (!result.response.ok) unwrap(result);
-    },
     async issuePairingCode() {
       return unwrap(
         await client.POST("/api/v1/remote/pairing-codes", {
@@ -2688,6 +2701,7 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         category?: FavoriteCategory;
         cache_state?: FavoriteCacheState;
         q?: string;
+        tag?: string;
         cursor?: string;
         limit?: number;
       } = { account_id: accountId };
@@ -2699,6 +2713,9 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       }
       if (favoriteOptions.q !== undefined && favoriteOptions.q.trim() !== "") {
         query.q = favoriteOptions.q.trim();
+      }
+      if (favoriteOptions.tag !== undefined && favoriteOptions.tag !== null && favoriteOptions.tag.trim() !== "") {
+        query.tag = favoriteOptions.tag.trim();
       }
       if (favoriteOptions.cursor !== undefined && favoriteOptions.cursor !== "") {
         query.cursor = favoriteOptions.cursor;
@@ -2753,7 +2770,6 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
           body: {
             account_id: input.accountId,
             mode: input.mode,
-            max_items: input.maxItems ?? 200,
           },
           headers: requestHeaders(),
         }),
@@ -2885,6 +2901,7 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         source_account_id?: string;
         category?: FavoriteCategory;
         q?: string;
+        tag?: string;
         cursor?: string;
         limit?: number;
       } = {};
@@ -2896,6 +2913,9 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       }
       if (favoriteOptions.q !== undefined && favoriteOptions.q.trim() !== "") {
         query.q = favoriteOptions.q.trim();
+      }
+      if (favoriteOptions.tag !== undefined && favoriteOptions.tag !== null && favoriteOptions.tag.trim() !== "") {
+        query.tag = favoriteOptions.tag.trim();
       }
       if (favoriteOptions.cursor !== undefined && favoriteOptions.cursor !== "") {
         query.cursor = favoriteOptions.cursor;

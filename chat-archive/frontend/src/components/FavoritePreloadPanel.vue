@@ -4,6 +4,7 @@ import {
   Eye,
   FileText,
   Image,
+  MapPin,
   Pause,
   Play,
   RefreshCw,
@@ -19,6 +20,7 @@ import { useFavoritePreload } from "@/composables/useFavoritePreload";
 import { useModalFocus } from "@/composables/useModalFocus";
 import { preloadReasonCopy, preloadStepCopy } from "@/lib/favoritePreloadCopy";
 import { formatBytes } from "@/utils/format";
+import { formatConversationListTime } from "@/utils/time";
 
 const props = defineProps<{
   accountId: string | null;
@@ -29,6 +31,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:uncachedOnly": [value: boolean];
+  locate: [favoriteId: string];
   updated: [];
 }>();
 
@@ -45,6 +48,7 @@ const {
   isActiveSession,
   isTerminalSession,
   otherUncachedCount,
+  manualGuides,
   effectiveBackfillCandidates,
   recommendedAction,
   sessionProgressPercent,
@@ -66,6 +70,11 @@ const showSidebarBar = computed(
     props.accountId !== null &&
     (props.uncachedAttachmentCount > 0 || props.uncachedOnly || isActiveSession.value),
 );
+
+const onLocateItem = (favoriteId: string): void => {
+  closePanel();
+  emit("locate", favoriteId);
+};
 </script>
 
 <template>
@@ -76,11 +85,11 @@ const showSidebarBar = computed(
   >
     <div class="fav-preload-bar-text">
       <template v-if="session?.state === 'running'">
-        <strong>{{ session.mode === "auto_media" ? "正在预热图片与视频" : "后台监听入库中" }}</strong>
+        <strong>后台监听入库中</strong>
         <span>已补齐 {{ session.recovered_count }} 个</span>
       </template>
       <template v-else-if="session?.state === 'paused'">
-        <strong>{{ session.mode === "watch_only" ? "后台监听已暂停" : "预热已礼貌暂停" }}</strong>
+        <strong>后台监听已暂停</strong>
         <span>已补齐 {{ session.recovered_count }} 个</span>
       </template>
       <template v-else>
@@ -132,7 +141,7 @@ const showSidebarBar = computed(
               补齐收藏原件
             </h2>
             <SettingsTip label="补齐说明">
-              补齐后会自动随同步进入远程归档，全端均可查看；可先从聊天归档免点回填，其余项开启监听后在微信里点开即可自动入库。
+              先从聊天归档免点回填，其余项按下方位置在微信里点开即可入库。
             </SettingsTip>
           </div>
           <button
@@ -174,15 +183,7 @@ const showSidebarBar = computed(
                   aria-hidden="true"
                 />
                 <strong>
-                  {{
-                    session.state === "running"
-                      ? session.mode === "auto_media"
-                        ? "自动帮点中"
-                        : "后台监听中"
-                      : session.mode === "watch_only"
-                        ? "监听已暂停"
-                        : "已暂停"
-                  }}
+                  {{ session.state === "running" ? "后台监听中" : "监听已暂停" }}
                 </strong>
               </div>
               <span class="fav-preload-session-counts">
@@ -202,7 +203,7 @@ const showSidebarBar = computed(
                 :class="{
                   'is-indeterminate':
                     session.state === 'running' &&
-                    (session.mode === 'watch_only' || sessionProgressPercent === null || sessionProgressPercent === 0),
+                    (sessionProgressPercent === null || sessionProgressPercent === 0),
                 }"
                 :style="
                   sessionProgressPercent !== null && sessionProgressPercent > 0
@@ -264,7 +265,7 @@ const showSidebarBar = computed(
                   :stroke-width="2"
                   aria-hidden="true"
                 />
-                {{ session.mode === "watch_only" ? "继续监听" : "继续" }}
+                继续监听
               </AppAction>
             </div>
           </div>
@@ -441,13 +442,94 @@ const showSidebarBar = computed(
                       actionBusy ||
                       (summary !== null && summary.uncached_attachment_count === 0)
                   "
-                  @click="onStart('watch_only')"
+                  @click="onStart"
                 >
                   开启
                 </AppAction>
               </div>
             </div>
           </template>
+
+          <section
+            v-if="manualGuides.length > 0"
+            class="fav-preload-guides"
+            aria-label="微信手动点开位置指引"
+          >
+            <div class="fav-preload-guides-head">
+              <div class="fav-preload-guides-title">
+                <MapPin
+                  :size="14"
+                  :stroke-width="2"
+                  aria-hidden="true"
+                />
+                <h3>微信手动点开位置</h3>
+              </div>
+              <span
+                class="fav-preload-guides-note"
+                :class="{ 'is-warn': summary !== null && !summary.wechat_running }"
+              >
+                {{ summary !== null && !summary.wechat_running ? "请先打开电脑版微信" : "不代点微信" }}
+              </span>
+            </div>
+
+            <div
+              v-for="group in manualGuides"
+              :key="group.category_key"
+              class="fav-preload-guide-group"
+            >
+              <div class="fav-preload-guide-group-head">
+                <strong class="fav-preload-guide-tab">{{ group.wechat_tab }}</strong>
+                <span class="fav-preload-guide-counts">
+                  {{ group.item_count }} 条 · {{ group.attachment_count }} 个
+                  <template v-if="group.total_bytes > 0">
+                    · {{ formatBytes(group.total_bytes) }}
+                  </template>
+                </span>
+              </div>
+              <p class="fav-preload-guide-hint">
+                {{ group.action_hint }}
+              </p>
+
+              <ul class="fav-preload-guide-items">
+                <li
+                  v-for="item in group.items"
+                  :key="item.favorite_id"
+                  class="fav-preload-guide-item"
+                >
+                  <div class="fav-preload-guide-item-copy">
+                    <strong
+                      class="fav-preload-guide-item-title"
+                      data-feedback-mask="message-preview"
+                    >{{ item.title }}</strong>
+                    <div class="fav-preload-guide-item-meta">
+                      <span
+                        v-if="item.source_display_name !== ''"
+                        data-feedback-mask="conversation-name"
+                      >{{ item.source_display_name }}</span>
+                      <span>{{ formatConversationListTime(item.favorited_at) }}</span>
+                      <span>缺 {{ item.uncached_attachment_count }} 个</span>
+                      <span v-if="item.uncached_bytes > 0">{{ formatBytes(item.uncached_bytes) }}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="fav-preload-locate-btn"
+                    data-feedback-action="定位待补齐收藏"
+                    @click="onLocateItem(item.favorite_id)"
+                  >
+                    查看
+                  </button>
+                </li>
+              </ul>
+
+              <p
+                v-if="group.truncated > 0"
+                class="fav-preload-guide-more"
+              >
+                还有 {{ group.truncated }} 条未展开，请筛「仅看未缓存」查看。
+              </p>
+            </div>
+          </section>
         </div>
       </section>
     </div>

@@ -1130,11 +1130,25 @@ class ServerUpdateService:
                 if manual:
                     raise ArchiveError(error_code) from None
                 return self.status()
-        except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+        except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+            is_unpublished_channel = (
+                isinstance(exc, urllib.error.HTTPError)
+                and exc.code == 404
+                and previous_entry is None
+            )
             with self._lock:
                 self._phase = "idle"
-                self._consecutive_failures += 1
                 self._state["checked_at"] = now
+                if is_unpublished_channel:
+                    self._consecutive_failures = 0
+                    self._state["last_offer"] = None
+                    self._state["manifest_state"] = "channel_unpublished"
+                    self._state["last_error_code"] = None
+                    if self._state["auto_check_enabled"]:
+                        self._state["next_check_at"] = self._next_schedule_timestamp(failed=False)
+                    self._save_state()
+                    return self.status()
+                self._consecutive_failures += 1
                 self._state["manifest_state"] = "network_error"
                 self._state["last_error_code"] = ErrorCode.UPDATE_UNAVAILABLE.value
                 if self._state["auto_check_enabled"]:

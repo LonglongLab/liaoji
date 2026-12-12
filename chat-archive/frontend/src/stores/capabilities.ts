@@ -4,6 +4,8 @@ import {
   type ArchiveApi,
   type AuthState,
   type Deployment,
+  type DeploymentCapabilities,
+  type RemoteArchiveStatus,
 } from "@/api/archiveApi";
 import type { CapabilityStates } from "@/lib/capabilities";
 import { apiErrorMessage } from "@/utils/errors";
@@ -18,6 +20,9 @@ interface CapabilityStoreState {
   deployment: Deployment | null;
   authState: AuthState | null;
   states: CapabilityStates;
+  /** 仅远程端已认证时由后端随 capabilities 附带（PSU-2.320），免去进工作区前二次探测。 */
+  remoteStatus: RemoteArchiveStatus | null;
+  remoteStatusUpdatedAt: number;
   loaded: boolean;
   error: string | null;
 }
@@ -35,26 +40,46 @@ export const useCapabilityStore = defineStore("capabilities", {
     deployment: null,
     authState: null,
     states: {},
+    remoteStatus: null,
+    remoteStatusUpdatedAt: 0,
     loaded: false,
     error: null,
   }),
   actions: {
+    applyPayload(payload: DeploymentCapabilities): void {
+      this.deployment = payload.deployment;
+      this.authState = payload.auth_state;
+      // 未认证的远程端不带 capabilities。缺席就是空表，不是「全都有」。
+      this.states = Object.fromEntries(
+        (payload.capabilities ?? []).map((entry) => [entry.id, entry.state]),
+      );
+      if (
+        payload.deployment === "remote" &&
+        payload.auth_state === "authenticated" &&
+        payload.remote_status !== undefined
+      ) {
+        this.remoteStatus = payload.remote_status;
+        this.remoteStatusUpdatedAt = Date.now();
+      } else {
+        this.remoteStatus = null;
+        this.remoteStatusUpdatedAt = 0;
+      }
+      this.loaded = true;
+      this.error = null;
+    },
+    clearRemoteStatus(): void {
+      this.remoteStatus = null;
+      this.remoteStatusUpdatedAt = 0;
+    },
     async refresh(api: CapabilityReader): Promise<void> {
       this.loaded = false;
       this.error = null;
+      this.clearRemoteStatus();
       await this.load(api);
     },
     async load(api: CapabilityReader): Promise<void> {
       try {
-        const payload = await api.getCapabilities();
-        this.deployment = payload.deployment;
-        this.authState = payload.auth_state;
-        // 未认证的远程端不带 capabilities。缺席就是空表，不是「全都有」。
-        this.states = Object.fromEntries(
-          (payload.capabilities ?? []).map((entry) => [entry.id, entry.state]),
-        );
-        this.loaded = true;
-        this.error = null;
+        this.applyPayload(await api.getCapabilities());
       } catch (error: unknown) {
         this.error = messageFrom(error);
       }

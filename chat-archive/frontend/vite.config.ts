@@ -191,6 +191,18 @@ export default defineConfig(({ mode }) => {
         "@": fileURLToPath(new URL("./src", import.meta.url)),
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // 82 KB 汉字拼音表仅通讯录/抽屉/下拉搜索按需使用，独立成块避免被 PrimeVue Portal 误并入会话首屏。
+              { name: "pinyin-data", test: /src[/\\]lib[/\\](?:pinyin|pinyinData)\.ts$/ },
+            ],
+          },
+        },
+      },
+    },
     server: {
       host: "127.0.0.1",
       port: 4173,

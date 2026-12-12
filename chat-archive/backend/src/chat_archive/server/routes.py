@@ -70,7 +70,9 @@ def schema_version_of(metadata_store: object) -> str:
 # 纯服务端与读/推理加法，上行同步字节仍维持 v14。
 # v19（PSU-2.317）= 自托管 SQLite 微信收藏单向追加同步与只读查询，
 # 独立 /favorites 发布流与 /query/favorites 读端点，冻结 PostgreSQL 保持 1。
-RECORD_MODEL_VERSION = 19
+# v20（PSU-2.325）= 微信原生标签跨端只读同步（联系人标签 + 收藏标签），
+# 扩展 RosterIdentity / FavoriteSyncInput 及会话/收藏标签筛选与计数，冻结 PostgreSQL 保持 1。
+RECORD_MODEL_VERSION = 20
 
 
 def record_model_version_of(metadata_store: object) -> int:

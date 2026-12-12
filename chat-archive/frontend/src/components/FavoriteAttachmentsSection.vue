@@ -143,16 +143,16 @@ let thumbGen = 0;
 const loadMediaThumbnails = async (gen: number): Promise<void> => {
   if (props.mode !== "remote" && props.api.getFavoriteAttachment === undefined) return;
   const hero = singleHeroMedia.value;
-  const readyThumbTargets = galleryMediaAttachments.value.filter(
+  const thumbTargets = galleryMediaAttachments.value.filter(
     (att) =>
-      att.cache_status === "ready" &&
-      (att.kind === "image" || att.kind === "emoji" || att.has_thumbnail),
+      att.has_thumbnail ||
+      (att.cache_status === "ready" && (att.kind === "image" || att.kind === "emoji")),
   );
 
   const thumbTask = Promise.all(
-    readyThumbTargets.map(async (att) => {
+    thumbTargets.map(async (att) => {
       try {
-        // 单图直接由下方原图任务加载全清原图，若有缩略图则先铺缩略图避免闪烁。
+        // 单图原件已就绪且无缩略图时直接由下方原图任务加载；原件未就绪但有缩略图时仍加载缩略图预览。
         if (hero !== null && att.id === hero.id && !att.has_thumbnail) return;
         const variant = att.has_thumbnail ? "thumbnail" : "original";
         const loaded = await loadAttachmentBlob(att.id, variant);
@@ -378,20 +378,39 @@ const onPreviewDownload = (attachmentId: string): void => {
     <div
       v-else
       class="fav-hero-uncached"
+      :class="{ 'has-thumb': Boolean(thumbUrls[singleHeroMedia.id]) }"
     >
-      <Video
-        v-if="singleHeroMedia.kind === 'video'"
-        :size="24"
-        :stroke-width="1.7"
-        aria-hidden="true"
-      />
-      <ImageIcon
-        v-else
-        :size="24"
-        :stroke-width="1.7"
-        aria-hidden="true"
-      />
-      <span>{{ mode === "remote" ? "该媒体尚未同步到远程归档" : "该媒体尚未在微信本地缓存" }}</span>
+      <img
+        v-if="thumbUrls[singleHeroMedia.id]"
+        class="fav-hero-uncached-thumb"
+        :src="thumbUrls[singleHeroMedia.id]"
+        :alt="singleHeroMedia.file_name ?? (singleHeroMedia.kind === 'video' ? '视频缩略图' : '图片缩略图')"
+      >
+      <template v-else>
+        <Video
+          v-if="singleHeroMedia.kind === 'video'"
+          :size="24"
+          :stroke-width="1.7"
+          aria-hidden="true"
+        />
+        <ImageIcon
+          v-else
+          :size="24"
+          :stroke-width="1.7"
+          aria-hidden="true"
+        />
+      </template>
+      <span class="fav-hero-uncached-caption">
+        {{
+          thumbUrls[singleHeroMedia.id]
+            ? (mode === "remote"
+              ? "当前仅展示缩略图，原件尚未同步到远程归档"
+              : "当前仅展示缩略图，原件尚未在微信本地缓存")
+            : (mode === "remote"
+              ? "该媒体尚未同步到远程归档"
+              : "该媒体尚未在微信本地缓存")
+        }}
+      </span>
     </div>
   </section>
 
@@ -434,6 +453,12 @@ const onPreviewDownload = (attachmentId: string): void => {
           />
           <span>{{ att.cache_status === "ready" ? "点击查看" : mode === "remote" ? "暂未同步" : "微信未缓存" }}</span>
         </div>
+        <span
+          v-if="att.cache_status !== 'ready' && thumbUrls[att.id]"
+          class="fav-media-uncached-badge"
+        >
+          {{ mode === "remote" ? "仅缩略图" : "原件未缓存" }}
+        </span>
         <span
           v-if="att.kind === 'video' && thumbUrls[att.id]"
           class="fav-media-video-badge"

@@ -169,6 +169,8 @@ class InProcessRemoteArchiveTransport:
             announcement=item.announcement,
             my_group_alias=item.my_group_alias,
             member_count=item.member_count,
+            tags=item.tags,
+            matched_member_tag=item.matched_member_tag,
         )
 
     @staticmethod
@@ -333,6 +335,7 @@ class InProcessRemoteArchiveTransport:
         recent: bool = False,
         after_position: RemoteConversationPosition | None = None,
         query: str | None = None,
+        tag: str | None = None,
         limit: int = 100,
         source_account_id: str | None = None,
     ) -> RemoteConversationPage:
@@ -350,6 +353,7 @@ class InProcessRemoteArchiveTransport:
                 limit=limit,
                 source_account_id=source_account_id,
                 query=query,
+                tag=tag,
             )
             spot = recent_page.next_position
             return RemoteConversationPage(
@@ -366,6 +370,7 @@ class InProcessRemoteArchiveTransport:
                         conversation_id=spot.conversation_id,
                     )
                 ),
+                tag_counts=dict(recent_page.tag_counts),
             )
         if source_account_id is None:
             page = self._metadata.list_conversations(

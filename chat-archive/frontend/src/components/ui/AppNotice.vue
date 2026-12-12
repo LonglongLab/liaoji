@@ -114,6 +114,7 @@ const toneIcon = computed(() => {
           v-if="canReportDiagnostic"
           :compact="layout === 'bar'"
           :standalone="!hasBody"
+          :error-code="errorCode"
         />
       </div>
       <div v-if="hasActions && layout !== 'bar'" class="app-notice__actions">

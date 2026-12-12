@@ -63,6 +63,13 @@ const verdictText = (report: ExportReport): string => {
   return "已选择的可用附件均已带上。";
 };
 
+const isExportReport = (value: unknown): value is ExportReport =>
+  typeof value === "object"
+  && value !== null
+  && typeof (value as Partial<ExportReport>).included === "number"
+  && typeof (value as Partial<ExportReport>).missing === "number"
+  && typeof (value as Partial<ExportReport>).excluded === "number";
+
 const entries = computed(() =>
   props.items.map((item) => {
     const eligible =
@@ -70,7 +77,8 @@ const entries = computed(() =>
       && item.format === "html"
       && item.bundle_available === true
       && !item.deletion_pending;
-    const inlineReport = item.report ?? props.fallbackReports?.[item.id] ?? null;
+    const rawReport = item.report ?? props.fallbackReports?.[item.id] ?? null;
+    const inlineReport = isExportReport(rawReport) ? rawReport : null;
     const reportLoading = eligible && inlineReport === null && Boolean(props.fallbackReportLoading?.[item.id]);
     const reportError = eligible && inlineReport === null ? (props.fallbackReportErrors?.[item.id] ?? null) : null;
     return {

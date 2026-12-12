@@ -8,9 +8,11 @@ import type { FavoriteCategory, FavoriteSummary } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import AppShell from "@/components/AppShell.vue";
 import FavoriteDetailPane from "@/components/FavoriteDetailPane.vue";
+import FavoriteListItemCard from "@/components/FavoriteListItemCard.vue";
 import FavoritePreloadPanel from "@/components/FavoritePreloadPanel.vue";
 import FavoriteSelectionDock from "@/components/FavoriteSelectionDock.vue";
 import RemoteUnconfiguredCard from "@/components/RemoteUnconfiguredCard.vue";
+import TagFilterStrip from "@/components/TagFilterStrip.vue";
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
 import { useDebouncedTrimmed } from "@/composables/useDebouncedValue";
@@ -27,7 +29,6 @@ import { workspaceKey } from "@/lib/workspaceContext";
 import { useOnboardingStore } from "@/stores/onboarding";
 import "@/styles/favorites.css";
 import { apiErrorMessage } from "@/utils/errors";
-import { formatConversationListTime } from "@/utils/time";
 
 const props = withDefaults(defineProps<{ mode?: "local" | "remote" }>(), { mode: "local" });
 const isRemote = computed(() => props.mode === "remote");
@@ -48,12 +49,13 @@ const accountName = computed(() =>
 const emptyListCopy = computed(() =>
   favoriteListEmptyCopy({
     uncachedOnly: uncachedOnly.value,
-    filtered: debouncedQuery.value !== "" || selectedCategory.value !== "all",
+    filtered: debouncedQuery.value !== "" || selectedCategory.value !== "all" || selectedTag.value !== null,
     isRemote: isRemote.value,
   }),
 );
 
 const selectedCategory = ref<FavoriteCategory | "all">("all");
+const selectedTag = ref<string | null>(null);
 const uncachedOnly = ref(false);
 const searchInput = ref("");
 const debouncedQuery = useDebouncedTrimmed(searchInput, 220);
@@ -79,6 +81,7 @@ const listQuery = useInfiniteQuery({
       workspace.archiveId.value,
       accountId.value,
       selectedCategory.value,
+      selectedTag.value,
       !isRemote.value && uncachedOnly.value ? "uncached" : "all",
       debouncedQuery.value,
     ] as const,
@@ -92,6 +95,7 @@ const listQuery = useInfiniteQuery({
   queryFn: ({ pageParam, signal }) => {
     const common = {
       category: selectedCategory.value === "all" ? null : selectedCategory.value,
+      tag: selectedTag.value,
       q: debouncedQuery.value,
       ...(pageParam === undefined ? {} : { cursor: pageParam }),
       limit: 50,
@@ -120,6 +124,7 @@ const totalCount = computed(() => firstPage.value?.total_count ?? 0);
 const uncachedItemCount = computed(() => firstPage.value?.uncached_item_count ?? 0);
 const uncachedAttachmentCount = computed(() => firstPage.value?.uncached_attachment_count ?? 0);
 const categoryCounts = computed<Record<string, number>>(() => firstPage.value?.category_counts ?? {});
+const tagCounts = computed<Record<string, number>>(() => firstPage.value?.tag_counts ?? {});
 const sourceState = computed(() => firstPage.value?.source_state ?? "ready");
 const sourceNotice = computed(() =>
   favoriteSourceNotice(sourceState.value, firstPage.value?.last_error_code ?? null, props.mode),
@@ -132,9 +137,7 @@ const listErrorText = computed(() =>
 watch(
   () => detailLayer.value,
   (layerId) => {
-    if (layerId !== null) {
-      selectedId.value = layerId;
-    }
+    if (layerId !== null) selectedId.value = layerId;
   },
 );
 
@@ -149,8 +152,7 @@ watch(
       selectedId.value = null;
       return;
     }
-    const stillVisible = selectedId.value !== null && list.some((row) => row.id === selectedId.value);
-    if (!stillVisible) {
+    if (selectedId.value === null || !list.some((row) => row.id === selectedId.value)) {
       selectedId.value = list[0]?.id ?? null;
     }
   },
@@ -158,12 +160,11 @@ watch(
 );
 
 watch(accountId, () => {
-  if (detailLayer.value !== null) {
-    detailLayer.close();
-  }
+  if (detailLayer.value !== null) detailLayer.close();
   selectedId.value = null;
   selectedIds.value = [];
   selectionMode.value = false;
+  selectedTag.value = null;
   uncachedOnly.value = false;
   refreshMessage.value = null;
   refreshError.value = null;
@@ -173,6 +174,18 @@ watch(accountId, () => {
 const onPreloadUpdated = (): void => {
   void queryClient.invalidateQueries({ queryKey: ["favorites", "local"] });
   void queryClient.invalidateQueries({ queryKey: ["favorite-detail", "local"] });
+};
+
+const onLocateFavorite = (favoriteId: string): void => {
+  selectedCategory.value = "all";
+  selectedTag.value = null;
+  searchInput.value = "";
+  uncachedOnly.value = true;
+  selectionMode.value = false;
+  selectedIds.value = [];
+  articleError.value = null;
+  selectedId.value = favoriteId;
+  detailLayer.open(favoriteId);
 };
 
 const detailQuery = useQuery({
@@ -203,10 +216,8 @@ const detailErrorText = computed(() =>
     : apiErrorMessage(detailQuery.error.value, "暂时无法加载该条收藏详情。"),
 );
 
-const chipCount = (id: FavoriteCategory | "all"): number => {
-  if (id === "all") return totalCount.value;
-  return categoryCounts.value[id] ?? 0;
-};
+const chipCount = (id: FavoriteCategory | "all"): number =>
+  id === "all" ? totalCount.value : (categoryCounts.value[id] ?? 0);
 
 const openFavorite = (id: string): void => {
   if (selectionMode.value) {
@@ -218,8 +229,11 @@ const openFavorite = (id: string): void => {
   detailLayer.open(id);
 };
 
-const closeMobileDetail = (): void => {
-  detailLayer.close();
+const closeMobileDetail = (): void => detailLayer.close();
+
+const onSelectTag = (tag: string): void => {
+  selectedTag.value = selectedTag.value === tag ? null : tag;
+  if (detailLayer.value !== null) detailLayer.close();
 };
 
 const toggleSelectionMode = (): void => {
@@ -234,11 +248,9 @@ const toggleSelectAll = (): void => {
   selectedIds.value = allVisibleSelected.value ? [] : items.value.map((row) => row.id);
 };
 const toggleSelectItem = (id: string): void => {
-  if (selectedIds.value.includes(id)) {
-    selectedIds.value = selectedIds.value.filter((item) => item !== id);
-  } else {
-    selectedIds.value = [...selectedIds.value, id];
-  }
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((item) => item !== id)
+    : [...selectedIds.value, id];
 };
 
 const onRefresh = async (): Promise<void> => {
@@ -388,7 +400,7 @@ const onJumpSource = (jump: { conversationId: string; messageId: string | null }
               v-model="searchInput"
               class="fav-search-input"
               type="search"
-              placeholder="搜索标题、正文、来源或链接…"
+              placeholder="搜索标题、正文、标签、来源或链接…"
               aria-label="搜索微信收藏"
             >
             <button
@@ -429,6 +441,14 @@ const onJumpSource = (jump: { conversationId: string; messageId: string | null }
             </button>
           </div>
 
+          <TagFilterStrip
+            :tag-counts="tagCounts"
+            :selected-tag="selectedTag"
+            mask-reason="message-preview"
+            aria-label="按收藏标签筛选"
+            @update:selected-tag="selectedTag = $event"
+          />
+
           <FavoritePreloadPanel
             v-if="!isRemote"
             :account-id="accountId"
@@ -436,6 +456,7 @@ const onJumpSource = (jump: { conversationId: string; messageId: string | null }
             :uncached-attachment-count="uncachedAttachmentCount"
             :uncached-only="uncachedOnly"
             @update:uncached-only="uncachedOnly = $event"
+            @locate="onLocateFavorite"
             @updated="onPreloadUpdated"
           />
         </header>
@@ -525,67 +546,17 @@ const onJumpSource = (jump: { conversationId: string; messageId: string | null }
             v-else
             class="fav-items"
           >
-            <li
+            <FavoriteListItemCard
               v-for="item in items"
               :key="item.id"
-              class="fav-item-row"
-            >
-              <label
-                v-if="selectionMode"
-                class="fav-select-check"
-              >
-                <input
-                  type="checkbox"
-                  :checked="selectedIds.includes(item.id)"
-                  :aria-label="`选择收藏：${item.type_label}`"
-                  @change="toggleSelectItem(item.id)"
-                >
-              </label>
-              <button
-                type="button"
-                data-feedback-action="打开收藏条目"
-                class="fav-item-card"
-                :class="{ 'is-selected': selectedId === item.id }"
-                :aria-current="selectedId === item.id ? 'true' : undefined"
-                @click="openFavorite(item.id)"
-              >
-                <div class="fav-item-top">
-                  <span class="fav-type-pill">{{ item.type_label }}</span>
-                  <span class="fav-item-time">{{ formatConversationListTime(item.favorited_at) }}</span>
-                </div>
-                <div
-                  class="fav-item-title"
-                  data-feedback-mask="message-preview"
-                >
-                  {{ item.title }}
-                </div>
-                <div
-                  v-if="item.summary !== '' && item.summary !== item.title"
-                  class="fav-item-summary"
-                  data-feedback-mask="message-preview"
-                >
-                  {{ item.summary }}
-                </div>
-                <div class="fav-item-meta">
-                  <span
-                    v-if="item.source_display_name"
-                    data-feedback-mask="conversation-name"
-                  >{{ item.source_display_name }}</span>
-                  <span
-                    v-if="item.has_article_snapshot"
-                    class="fav-meta-badge is-safe"
-                  >正文已留存</span>
-                  <span
-                    v-if="item.uncached_attachment_count > 0"
-                    class="fav-meta-badge is-warn"
-                  >未缓存 {{ item.uncached_attachment_count }}</span>
-                  <span
-                    v-if="item.source_deleted"
-                    class="fav-meta-badge"
-                  >已保留副本</span>
-                </div>
-              </button>
-            </li>
+              :item="item"
+              :selected="selectedId === item.id"
+              :selection-mode="selectionMode"
+              :checked="selectedIds.includes(item.id)"
+              :selected-tag="selectedTag"
+              @open="openFavorite"
+              @toggle-select="toggleSelectItem"
+            />
           </ul>
 
           <div
@@ -629,6 +600,7 @@ const onJumpSource = (jump: { conversationId: string; messageId: string | null }
         @export-single="(id) => runExport([id])"
         @fetch-article="onFetchArticle"
         @retry-detail="detailQuery.refetch()"
+        @select-tag="onSelectTag"
       />
     </div>
   </AppShell>

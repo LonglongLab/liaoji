@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
-import { computed, ref, toRef, watch } from "vue";
+import { X } from "@lucide/vue";
+import { computed, defineAsyncComponent, ref, toRef, watch } from "vue";
 
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import HighlightText from "@/components/HighlightText.vue";
-import WechatCleanupSection from "@/components/WechatCleanupSection.vue";
 import { useModalFocus } from "@/composables/useModalFocus";
+
+const WechatCleanupSection = defineAsyncComponent(() => import("@/components/WechatCleanupSection.vue"));
 import type { CapabilityState } from "@/api/archiveApi";
 import { matchesDirectoryFields } from "@/lib/pinyin";
 import type { RenderConversationDetail, RenderMember } from "@/lib/transcript";
@@ -30,9 +32,6 @@ const props = withDefaults(
      * 有值时名单区整个让位给它——列一个空名单等于断言这个群没有别人。
      */
     membersUnavailableNote?: string | null;
-    /** 这一端能不能导出会话／能不能在会话里检索。远端两样都还没有。 */
-    exportAvailable?: boolean;
-    searchAvailable?: boolean;
     /**
      * 「在微信中清理」（PSU-2.189）：视图按能力清单给出这一端的状态。不传＝这一端没有
      * 这件事（远程网页），整块不出现；抽屉自己不判「是不是远程」。
@@ -41,13 +40,11 @@ const props = withDefaults(
   }>(),
   {
     membersUnavailableNote: null,
-    exportAvailable: true,
-    searchAvailable: true,
     wechatCleanup: null,
   },
 );
 
-const emit = defineEmits<{ close: []; export: []; search: []; "load-more-members": [] }>();
+const emit = defineEmits<{ close: []; "load-more-members": [] }>();
 
 const { container, initial, onKeydown } = useModalFocus(
   toRef(props, "open"),
@@ -97,33 +94,56 @@ const emptyMemberNote = computed(() =>
     ? "群成员名单尚未从本机上传"
     : "档案中没有可用成员",
 );
+
+const contactTags = computed<readonly string[]>(() => {
+  const conv = props.conversation;
+  if (conv === null || conv.is_group !== false) return [];
+  const fromContact = conv.contact?.tags ?? [];
+  return fromContact.length > 0 ? fromContact : (conv.tags ?? []);
+});
 </script>
 
 <template>
   <div
     v-if="open"
     ref="container"
-    class="info-drawer"
-    role="dialog"
-    aria-modal="true"
-    aria-label="会话信息"
+    class="info-drawer-layer"
+    @click.self="emit('close')"
     @keydown="onKeydown"
   >
-    <header class="info-drawer-head">
-      <button
-        ref="initial"
-        class="info-drawer-back"
-        type="button"
-        aria-label="返回会话"
-        @click="emit('close')"
-      >
-        ←
-      </button>
-      <strong>会话信息</strong>
-      <span aria-hidden="true" />
-    </header>
-    <template v-if="conversation !== null">
-      <div class="info-drawer-body">
+    <div
+      class="info-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="会话信息"
+    >
+      <header class="info-drawer-head">
+        <button
+          ref="initial"
+          class="info-drawer-back"
+          type="button"
+          aria-label="返回会话"
+          @click="emit('close')"
+        >
+          <span
+            class="info-drawer-icon-mobile"
+            aria-hidden="true"
+          >←</span>
+          <X
+            class="info-drawer-icon-desktop"
+            :size="18"
+            :stroke-width="2"
+            aria-hidden="true"
+          />
+        </button>
+        <strong>会话信息</strong>
+        <span
+          class="info-drawer-head-spacer"
+          aria-hidden="true"
+        />
+      </header>
+      <template v-if="conversation !== null">
+        <div class="info-drawer-body">
         <div class="info-identity">
           <AvatarBadge
             :name="conversation.display_name"
@@ -139,24 +159,34 @@ const emptyMemberNote = computed(() =>
           </h2>
         </div>
         <section
-          v-if="conversation.is_group === false && conversation.contact !== null"
+          v-if="conversation.is_group === false && (conversation.contact !== null || contactTags.length > 0)"
           class="info-section"
         >
           <strong>联系人</strong>
           <dl class="info-contact">
-            <div v-if="conversation.contact.remark !== null">
+            <div v-if="conversation.contact !== null && conversation.contact.remark !== null">
               <dt>备注</dt>
               <dd data-feedback-mask="contact-name">
                 {{ conversation.contact.remark }}
               </dd>
             </div>
-            <div v-if="conversation.contact.signature !== null">
+            <div v-if="contactTags.length > 0">
+              <dt>标签</dt>
+              <dd class="info-tag-list">
+                <span
+                  v-for="tag in contactTags"
+                  :key="tag"
+                  class="info-tag-pill"
+                ># <span data-feedback-mask="contact-name">{{ tag }}</span></span>
+              </dd>
+            </div>
+            <div v-if="conversation.contact !== null && conversation.contact.signature !== null">
               <dt>签名</dt>
               <dd data-feedback-mask="contact-name">
                 {{ conversation.contact.signature }}
               </dd>
             </div>
-            <div v-if="conversation.contact.source_description !== null">
+            <div v-if="conversation.contact !== null && conversation.contact.source_description !== null">
               <dt>来源</dt>
               <dd data-feedback-mask="contact-name">
                 {{ conversation.contact.source_description }}
@@ -319,49 +349,26 @@ const emptyMemberNote = computed(() =>
             {{ conversation.announcement ?? "档案中没有可用公告" }}
           </p>
         </section>
-      </div>
-      <footer
-        v-if="searchAvailable || exportAvailable || (wechatCleanup !== null && wechatCleanup.state !== 'unsupported')"
-        class="info-drawer-actions"
-        aria-label="会话操作"
-      >
-        <div
-          v-if="searchAvailable || exportAvailable"
-          class="info-actions-main"
-        >
-          <AppAction
-            v-if="searchAvailable"
-            class="button secondary info-search"
-            variant="secondary"
-            type="button"
-            @click="emit('search')"
-          >
-            查找聊天记录
-          </AppAction>
-          <AppAction
-            v-if="exportAvailable"
-            data-feedback-action="导出这个会话"
-            class="button secondary info-export"
-            variant="secondary"
-            type="button"
-            @click="emit('export')"
-          >
-            导出这个会话
-          </AppAction>
         </div>
-        <WechatCleanupSection
+        <footer
           v-if="wechatCleanup !== null && wechatCleanup.state !== 'unsupported'"
-          :conversation-id="conversation.id"
-          :account-id="wechatCleanup.accountId"
-          :state="wechatCleanup.state"
-        />
-      </footer>
-    </template>
-    <p
-      v-else
-      class="info-note"
-    >
-      正在加载会话信息……
-    </p>
+          class="info-drawer-actions"
+          aria-label="会话操作"
+        >
+          <WechatCleanupSection
+            :conversation-id="conversation.id"
+            :conversation-name="conversation.display_name"
+            :account-id="wechatCleanup.accountId"
+            :state="wechatCleanup.state"
+          />
+        </footer>
+      </template>
+      <p
+        v-else
+        class="info-note"
+      >
+        正在加载会话信息……
+      </p>
+    </div>
   </div>
 </template>

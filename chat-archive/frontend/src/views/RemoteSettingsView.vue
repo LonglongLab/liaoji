@@ -47,45 +47,170 @@ media.addEventListener("change", onMediaChange);
 onBeforeUnmount(() => media.removeEventListener("change", onMediaChange));
 const stateOf = (id: "totp" | "browser-session" | "device-revocation" | "remote-backup" | "object-storage-config" | "backup-management" | "pairing-code" | "agent-access" | "semantic-management" | "server-updates") =>
   capabilityState(capabilities.deployment, capabilities.states, id);
-const groups = [
-  { id: "security", label: "登录与安全", capability: "browser-session" },
-  { id: "devices", label: "同步设备", capability: "device-revocation" },
-  { id: "remote", label: "远程与备份", capability: null },
-  { id: "semantic", label: "语义检索", capability: "semantic-management" },
-  { id: "agent-access", label: "授权管理", capability: "agent-access" },
-  { id: "updates", label: "服务更新", capability: "server-updates" },
-  { id: "appearance", label: "外观", capability: null },
-  { id: "about", label: "关于", capability: null },
-] as const;
-type GroupId = (typeof groups)[number]["id"];
-const visibleGroups = computed(() => groups.filter(group => group.id === "remote"
-  ? stateOf("object-storage-config") !== "unsupported" || stateOf("remote-backup") !== "unsupported"
-  : group.capability === null || stateOf(group.capability) !== "unsupported"));
+
+type GroupId = "security" | "appearance" | "ai" | "sync-backup" | "about";
+interface GroupDefinition {
+  id: GroupId;
+  label: string;
+}
+
+const hasAgentAccess = computed(() => stateOf("agent-access") !== "unsupported");
+const hasSemanticManagement = computed(() => stateOf("semantic-management") !== "unsupported");
+const hasSyncDevices = computed(() => stateOf("device-revocation") !== "unsupported");
+const hasObjectStorage = computed(() => stateOf("object-storage-config") !== "unsupported");
+const hasRemoteBackup = computed(() => stateOf("remote-backup") !== "unsupported");
+const hasStorageOrBackup = computed(() => hasObjectStorage.value || hasRemoteBackup.value);
+const hasServerUpdates = computed(() => stateOf("server-updates") !== "unsupported");
+
+const groups = computed<GroupDefinition[]>(() => [
+  { id: "security", label: "登录与安全" },
+  { id: "appearance", label: "外观" },
+  { id: "ai", label: "AI 与检索" },
+  { id: "sync-backup", label: "同步与备份" },
+  { id: "about", label: hasServerUpdates.value ? "更新与关于" : "关于" },
+]);
+
+const isGroupVisible = (id: GroupId): boolean => {
+  switch (id) {
+    case "security":
+      return stateOf("browser-session") !== "unsupported";
+    case "appearance":
+    case "about":
+      return true;
+    case "ai":
+      return hasAgentAccess.value || hasSemanticManagement.value;
+    case "sync-backup":
+      return hasSyncDevices.value || hasStorageOrBackup.value;
+  }
+};
+
+const visibleGroups = computed(() => groups.value.filter(group => isGroupVisible(group.id)));
+
+// 兼容所有历史 #hash 深链：外部跳转（配对、MCP 审批、更新提醒、存储/备份二级页）均落到对应分组并定位。
+const itemGroups: Readonly<Record<string, GroupId>> = {
+  security: "security",
+  appearance: "appearance",
+  ai: "ai",
+  "agent-access": "ai",
+  semantic: "ai",
+  "sync-backup": "sync-backup",
+  devices: "sync-backup",
+  remote: "sync-backup",
+  storage: "sync-backup",
+  backup: "sync-backup",
+  updates: "about",
+  about: "about",
+};
+
+const isHashUnsupported = (rawHash: string): boolean => {
+  switch (rawHash) {
+    case "security":
+      return !isGroupVisible("security");
+    case "ai":
+      return !isGroupVisible("ai");
+    case "agent-access":
+      return !hasAgentAccess.value;
+    case "semantic":
+      return !hasSemanticManagement.value;
+    case "sync-backup":
+      return !isGroupVisible("sync-backup");
+    case "devices":
+      return !hasSyncDevices.value;
+    case "remote":
+      return !hasStorageOrBackup.value;
+    case "storage":
+      return !hasObjectStorage.value;
+    case "backup":
+      return !hasRemoteBackup.value;
+    case "updates":
+      return !hasServerUpdates.value;
+    default:
+      return false;
+  }
+};
+
 const subpage = computed(() => route.hash === "#storage" ? "storage" : route.hash === "#backup" ? "backup" : null);
 const selectedGroup = computed<GroupId | null>(() => {
-  const hash = subpage.value === null ? route.hash.slice(1) : "remote";
-  const group = visibleGroups.value.find(entry => entry.id === hash);
-  return group?.id ?? (mobile.value ? null : visibleGroups.value[0]?.id ?? null);
+  if (subpage.value !== null) return isGroupVisible("sync-backup") ? "sync-backup" : null;
+  const rawHash = route.hash.slice(1);
+  const mapped = itemGroups[rawHash];
+  if (mapped !== undefined && isGroupVisible(mapped)) return mapped;
+  return mobile.value ? null : visibleGroups.value[0]?.id ?? null;
 });
 const consentId = computed(() => {
   const value = route.query.mcp_request;
   return typeof value === "string" && /^[A-Za-z0-9_-]{32}$/.test(value) ? value : undefined;
 });
-const heading = computed(() => subpage.value === "storage" ? "附件存储" : subpage.value === "backup" ? "定期备份" : groups.find(group => group.id === selectedGroup.value)?.label ?? "设置");
+const heading = computed(() =>
+  subpage.value === "storage"
+    ? "附件存储"
+    : subpage.value === "backup"
+      ? "定期备份"
+      : groups.value.find(group => group.id === selectedGroup.value)?.label ?? "设置",
+);
+const aiEntrySummary = computed(() => {
+  if (hasAgentAccess.value && hasSemanticManagement.value) {
+    return stateOf("agent-access") === "not_configured"
+      ? "归档尚未配置 · 语义检索"
+      : "AI 助手授权与语义检索";
+  }
+  if (hasAgentAccess.value) {
+    return stateOf("agent-access") === "not_configured" ? "归档尚未配置" : "AI 助手连接与授权范围";
+  }
+  return "语义检索：模型、外部 API 与索引状态";
+});
+const syncBackupEntrySummary = computed(() => {
+  const parts: string[] = [];
+  if (hasSyncDevices.value) {
+    parts.push(
+      stateOf("device-revocation") === "not_configured"
+        ? "归档尚未配置"
+        : loading.value
+          ? "正在读取设备…"
+          : `${String(devices.value.length)} 台电脑已配对`,
+    );
+  }
+  if (hasObjectStorage.value && hasRemoteBackup.value) parts.push("附件存储与定期备份");
+  else if (hasObjectStorage.value) parts.push("附件存储");
+  else if (hasRemoteBackup.value) parts.push("定期备份");
+  return parts.join(" · ");
+});
 const frame = ref<HTMLElement | null>(null);
-const go = (group: GroupId | null): void => { void router.push({ path: "/remote/settings", hash: group === null ? "" : `#${group}` }); };
+const go = (group: GroupId | null): void => {
+  const hash =
+    group === null
+      ? ""
+      : group === "about" && hasServerUpdates.value
+        ? "#updates"
+        : `#${group}`;
+  void router.push({ path: "/remote/settings", hash });
+};
 watch([() => route.hash, visibleGroups, () => capabilities.loaded, () => capabilities.authState], ([hash]) => {
+  const rawHash = hash.slice(1);
   if (capabilities.loaded && capabilities.authState === "authenticated" &&
-    ((subpage.value === "backup" && stateOf("remote-backup") === "unsupported") ||
-     (subpage.value === "storage" && stateOf("object-storage-config") === "unsupported"))) {
+    ((subpage.value === "backup" && !hasRemoteBackup.value) ||
+     (subpage.value === "storage" && !hasObjectStorage.value))) {
     void router.replace({ path: "/remote/settings", hash: "#security" });
+    return;
   }
   // Locked/anonymous responses intentionally omit capabilities; they do not retire settings categories.
-  if (capabilities.loaded && capabilities.authState === "authenticated" && hash !== "" && groups.some(group => `#${group.id}` === hash) && !visibleGroups.value.some(group => `#${group.id}` === hash)) {
-    void router.replace({ path: "/remote/settings", hash: visibleGroups.value[0] ? `#${visibleGroups.value[0].id}` : "" });
+  if (capabilities.loaded && capabilities.authState === "authenticated" && rawHash !== "" && rawHash in itemGroups && isHashUnsupported(rawHash)) {
+    const fallbackGroup = itemGroups[rawHash];
+    const nextHash = fallbackGroup !== undefined && isGroupVisible(fallbackGroup)
+      ? `#${fallbackGroup}`
+      : visibleGroups.value[0]
+        ? `#${visibleGroups.value[0].id}`
+        : "";
+    if (nextHash !== hash) void router.replace({ path: "/remote/settings", hash: nextHash });
+    return;
   }
   void nextTick(() => {
-    if (frame.value && frame.value.getBoundingClientRect().top < 0) frame.value.scrollIntoView({ block: "start" });
+    const scrollSectionHashes = new Set(["semantic", "remote", "about"]);
+    const target = subpage.value === null && scrollSectionHashes.has(rawHash)
+      ? globalThis.document.getElementById(rawHash)
+      : null;
+    if (target !== null && typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "start" });
+    else if (frame.value && frame.value.getBoundingClientRect().top < 0) frame.value.scrollIntoView({ block: "start" });
   });
 }, { immediate: true });
 
@@ -326,9 +451,9 @@ const disableTotp = async (): Promise<void> => {
             v-if="subpage !== null || (mobile && selectedGroup !== null)"
             class="settings-back"
             type="button"
-            :aria-label="subpage !== null ? '返回远程与备份' : '返回设置首页'"
+            :aria-label="subpage !== null ? '返回同步与备份' : '返回设置首页'"
             data-testid="remote-settings-back"
-            @click="go(subpage !== null ? 'remote' : null)"
+            @click="go(subpage !== null ? 'sync-backup' : null)"
           >
             ‹
           </button>
@@ -387,7 +512,7 @@ const disableTotp = async (): Promise<void> => {
             class="remote-settings-home"
           >
             <p class="remote-settings-caption">
-              管理远程归档的登录、设备与备份。
+              管理登录安全、外观、AI 与同步备份。
             </p>
             <div class="settings-list">
               <button
@@ -400,13 +525,10 @@ const disableTotp = async (): Promise<void> => {
               >
                 <span><strong>{{ group.label }}</strong>
                   <small v-if="group.id === 'security'">{{ loading ? '正在读取登录设备…' : `${sessions.length} 个登录设备` }}</small>
-                  <small v-else-if="group.id === 'devices'">{{ stateOf('device-revocation') === 'not_configured' ? '归档尚未配置' : loading ? '正在读取设备…' : `${devices.length} 台电脑已配对` }}</small>
-                  <small v-else-if="group.id === 'remote'">附件存储与定期备份</small>
-                  <small v-else-if="group.id === 'semantic'">模型、外部 API 与索引状态</small>
-                  <small v-else-if="group.id === 'agent-access'">{{ stateOf('agent-access') === 'not_configured' ? '归档尚未配置' : 'AI 助手连接与授权范围' }}</small>
-                  <small v-else-if="group.id === 'updates'">版本检查、应用层热更新与回退</small>
                   <small v-else-if="group.id === 'appearance'">页面风格与深浅模式</small>
-                  <small v-else-if="group.id === 'about'">版本、许可证与答谢</small>
+                  <small v-else-if="group.id === 'ai'">{{ aiEntrySummary }}</small>
+                  <small v-else-if="group.id === 'sync-backup'">{{ syncBackupEntrySummary }}</small>
+                  <small v-else-if="group.id === 'about'">{{ hasServerUpdates ? '服务更新、版本与开源答谢' : '版本、许可证与答谢' }}</small>
                 </span><span
                   class="remote-settings-chevron"
                   aria-hidden="true"
@@ -671,8 +793,38 @@ const disableTotp = async (): Promise<void> => {
             </div>
           </section>
 
+          <AppearanceSettingsPanel
+            v-if="selectedGroup === 'appearance'"
+            id="appearance"
+          />
+
+          <div
+            v-if="selectedGroup === 'ai' && hasAgentAccess"
+            id="agent-access"
+            class="remote-settings-section"
+          >
+            <AgentAccessSection
+              :local="false"
+              :configured="stateOf('agent-access') === 'available'"
+              :workspace-account-id="workspaceAccountId"
+              :open-account-switcher="openAccountSwitcher"
+              :consent-id="consentId"
+              :addition-ticket="typeof route.query.mcp_add === 'string' ? route.query.mcp_add : undefined"
+            />
+          </div>
           <section
-            v-show="selectedGroup === 'devices'"
+            v-if="selectedGroup === 'ai' && hasSemanticManagement"
+            id="semantic"
+            class="settings-group"
+            data-testid="remote-settings-semantic"
+          >
+            <SemanticSettingsPanel />
+          </section>
+
+          <section
+            v-if="hasSyncDevices"
+            v-show="selectedGroup === 'sync-backup' && subpage === null"
+            id="devices"
             data-testid="remote-settings-devices"
             class="settings-group remote-pairing-panel"
           >
@@ -752,54 +904,44 @@ const disableTotp = async (): Promise<void> => {
             </p>
           </section>
 
-          <RemoteSettingsSummary
-            v-if="selectedGroup === 'remote' && subpage === null"
-            mode="browser"
-            :shows-object-storage="stateOf('object-storage-config') !== 'unsupported'"
-            :shows-backup="stateOf('remote-backup') !== 'unsupported'"
-            @open="openRemoteConfig"
-          />
+          <div
+            v-if="selectedGroup === 'sync-backup' && subpage === null && hasStorageOrBackup"
+            id="remote"
+            class="remote-settings-section"
+          >
+            <RemoteSettingsSummary
+              mode="browser"
+              :shows-object-storage="hasObjectStorage"
+              :shows-backup="hasRemoteBackup"
+              @open="openRemoteConfig"
+            />
+          </div>
           <section
-            v-if="selectedGroup === 'remote' && subpage === 'storage' && stateOf('object-storage-config') !== 'unsupported'"
+            v-if="selectedGroup === 'sync-backup' && subpage === 'storage' && hasObjectStorage"
             class="settings-group"
             data-testid="remote-settings-storage"
           >
             <ObjectStorageSettingsPanel mode="browser" />
           </section>
           <section
-            v-if="selectedGroup === 'remote' && subpage === 'backup' && stateOf('remote-backup') !== 'unsupported'"
+            v-if="selectedGroup === 'sync-backup' && subpage === 'backup' && hasRemoteBackup"
             data-testid="remote-settings-backup"
             class="settings-group remote-backup-panel"
           >
             <BackupSettingsPanel :mode="stateOf('backup-management') === 'available' ? 'browser' : 'status'" />
           </section>
+
           <section
-            v-if="selectedGroup === 'semantic' && stateOf('semantic-management') !== 'unsupported'"
-            class="settings-group"
-            data-testid="remote-settings-semantic"
-          >
-            <SemanticSettingsPanel />
-          </section>
-          <section
-            v-if="selectedGroup === 'updates' && stateOf('server-updates') !== 'unsupported'"
+            v-if="selectedGroup === 'about' && hasServerUpdates"
+            id="updates"
             class="settings-group"
             data-testid="remote-settings-updates"
           >
+            <h3 class="settings-group-title">
+              服务更新
+            </h3>
             <ServerUpdateSettingsPanel />
           </section>
-          <AgentAccessSection
-            v-if="selectedGroup === 'agent-access'"
-            :local="false"
-            :configured="stateOf('agent-access') === 'available'"
-            :workspace-account-id="workspaceAccountId"
-            :open-account-switcher="openAccountSwitcher"
-            :consent-id="consentId"
-            :addition-ticket="typeof route.query.mcp_add === 'string' ? route.query.mcp_add : undefined"
-          />
-          <AppearanceSettingsPanel
-            v-if="selectedGroup === 'appearance'"
-            id="appearance"
-          />
           <AboutSection v-if="selectedGroup === 'about'" />
         </div>
       </div>
@@ -926,6 +1068,9 @@ const disableTotp = async (): Promise<void> => {
 </template>
 
 <style scoped>
+.remote-settings-section {
+  scroll-margin-top: 12px;
+}
 .remote-device-state {
   display: inline-flex;
   align-items: center;

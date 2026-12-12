@@ -3,7 +3,7 @@ import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
 import { Info, ShieldCheck } from "@lucide/vue";
 import { useQueryClient } from "@tanstack/vue-query";
-import { computed, provide, ref, watch, type Ref } from "vue";
+import { computed, defineAsyncComponent, provide, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useArchiveApi } from "@/api/injection";
@@ -11,10 +11,11 @@ import { useRemoteAuthStore } from "@/stores/remoteAuth";
 import { workspaceKey } from "@/lib/workspaceContext";
 import { errorMessage } from "@/utils/errors";
 import AppShell from "@/components/AppShell.vue";
-import ConversationInfoDrawer from "@/components/ConversationInfoDrawer.vue";
 import ConversationList from "@/components/ConversationList.vue";
-import MergedForwardViewer from "@/components/MergedForwardViewer.vue";
 import ConversationSearchPanel from "@/components/ConversationSearchPanel.vue";
+
+const ConversationInfoDrawer = defineAsyncComponent(() => import("@/components/ConversationInfoDrawer.vue"));
+const MergedForwardViewer = defineAsyncComponent(() => import("@/components/MergedForwardViewer.vue"));
 import MessageTranscript from "@/components/MessageTranscript.vue";
 import RemoteUnconfiguredCard from "@/components/RemoteUnconfiguredCard.vue";
 import {
@@ -296,6 +297,10 @@ const highlightedRecordKey = computed(() =>
 );
 /** 会话信息抽屉（`layer=info`，PSU-2.47）。 */
 const infoOpen = computed(() => routeLayer.value === "info");
+const infoDrawerMounted = ref(infoOpen.value);
+watch(infoOpen, (open) => {
+  if (open) infoDrawerMounted.value = true;
+});
 const routeAccountId = computed(() => queryString(route.query.account));
 
 // 账号作用域（PSU-2.35b）：v3 远端按账号读，旧远端回落到不过滤的既有口径。
@@ -678,6 +683,7 @@ const infoDetail = computed<RenderConversationDetail | null>(() => {
     : null;
   return {
     ...conversation,
+    tags: roster?.tags ?? conversation.tags ?? [],
     media_count: null,
     member_count: roster?.member_count ?? null,
     announcement: roster?.announcement ?? null,
@@ -1291,14 +1297,13 @@ const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
         />
       </div>
       <ConversationInfoDrawer
+        v-if="infoDrawerMounted"
         :conversation="infoDetail"
         :members="remoteMembers"
         :members-loading="membersQuery.isLoading.value"
         :members-fetching-more="membersQuery.isFetchingNextPage.value"
         :members-have-more="membersQuery.hasNextPage.value"
         :members-unavailable-note="membersUnavailableNote"
-        :export-available="false"
-        :search-available="false"
         :open="infoOpen"
         @close="closeConversationLayer"
         @load-more-members="membersQuery.fetchNextPage()"

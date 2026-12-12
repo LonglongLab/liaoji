@@ -320,6 +320,8 @@ export const remoteConversationToRender = (
   // 远程归档没有按类型分的附件计数。保持 null，让「N 个媒体」那一处不出现，
   // 而不是印一个 0 冒充「一个都没有」。
   media_count: null,
+  tags: item.tags ?? [],
+  matched_member_tag: item.matched_member_tag ?? null,
   // 与消息同一条规矩：取不到就不写这个键。`avatar_ref` 在本机形状里是可选的，
   // **所以 TS 不会替你报缺**——这一行是这个单元里最容易漏掉的一行。
   ...(() => {
@@ -373,6 +375,8 @@ export const remoteConversationPlaceholder = (
       announcement: null,
       my_group_alias: null,
       member_count: null,
+      tags: [],
+      matched_member_tag: null,
     },
     remembered,
   );

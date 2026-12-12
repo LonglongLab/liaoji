@@ -279,7 +279,7 @@ const pillClass = (tone: Tone): string => (tone === "unknown" ? "settings-pill" 
 
     <section class="settings-group">
       <h3 class="settings-group-title">
-        远程归档
+        {{ browser ? "存储与备份" : "远程归档" }}
       </h3>
       <div class="settings-list">
         <button

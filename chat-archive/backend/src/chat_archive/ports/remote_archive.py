@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, cast, runtime_checkable
 
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
+from chat_archive.domain.tags import MatchedMemberTag, empty_tag_counts
 
 
 class RemoteArchiveError(RuntimeError):
@@ -121,6 +122,9 @@ class RemoteConversationSummary:
     my_group_alias: str | None = None
     # **没有 roster 时是 None，不是 0**：0 会声称「这个群是空的」，而没有群是空的。
     member_count: int | None = None
+    # PSU-2.325：单聊联系人原生微信标签与群聊成员标签命中提示（仅 SQLite v20）。
+    tags: tuple[str, ...] = ()
+    matched_member_tag: MatchedMemberTag | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +212,7 @@ class RemoteConversationPage:
     # order. Exactly one of the two is meaningful per page, decided by which
     # order was asked for -- the same arrangement ``RemoteMessagePage`` uses.
     next_position: RemoteConversationPosition | None = None
+    tag_counts: Mapping[str, int] = field(default_factory=empty_tag_counts)
 
 
 @dataclass(frozen=True)
@@ -530,6 +535,7 @@ class RemoteArchiveTransport(Protocol):
         recent: bool = False,
         after_position: RemoteConversationPosition | None = None,
         query: str | None = None,
+        tag: str | None = None,
         limit: int = 100,
         source_account_id: str | None = None,
     ) -> RemoteConversationPage:

@@ -103,6 +103,99 @@ _FilterValue = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 
 
 
+def build_authenticated_capabilities(
+    context: BrowserSessionContext,
+    *,
+    auth_store: DeviceAuthStore,
+    metadata_store: MetadataStore,
+    presign_attachment: PresignAttachment | None = None,
+    object_storage_ready: Callable[[], bool] = lambda: False,
+    backup_config_store: SqliteBackupConfigStore | None = None,
+    share_service: ShareService | None = None,
+    workspace: RemoteWorkspace | None = None,
+    storage_management: bool = False,
+    pairing_management: bool = False,
+    agent_access: Literal["available", "not_configured"] | None = None,
+    semantic_service: SemanticService | None = None,
+    server_update_service: ServerUpdateService | None = None,
+) -> dict[str, object]:
+    """构造已认证远程端的完整能力清单与归档状态（供 capabilities 与解锁端点共用，PSU-2.320）。"""
+    archives = auth_store.list_archives()
+    has_archive = bool(archives)
+    claimed = [{"id": item, "state": "available"} for item in _ALWAYS_AVAILABLE]
+    claimed.extend(
+        {"id": item, "state": "available" if has_archive else "not_configured"}
+        for item in _NEEDS_AN_ARCHIVE
+    )
+    storage_ready = (
+        has_archive and presign_attachment is not None and object_storage_ready()
+    )
+    claimed.extend(
+        {"id": item, "state": "available" if storage_ready else "not_configured"}
+        for item in _NEEDS_OBJECT_STORAGE
+    )
+    claimed.append(
+        {"id": "totp", "state": "available" if context.totp_enabled else "not_configured"}
+    )
+    if storage_management:
+        claimed.append({"id": "object-storage-config", "state": "available"})
+    if pairing_management:
+        claimed.append({"id": "pairing-code", "state": "available"})
+    if agent_access is not None:
+        claimed.append({"id": "agent-access", "state": agent_access if has_archive else "not_configured"})
+    if backup_config_store is not None:
+        claimed.append({"id": "backup-management", "state": "available"})
+        # 这一端做得到备份这件事，只是可能还没配。做不到的一律不提。
+        claimed.append(
+            {
+                "id": _BACKUP_CAPABILITY,
+                "state": (
+                    "available"
+                    if backup_config_store.summary().configured
+                    else "not_configured"
+                ),
+            }
+        )
+    if share_service is not None:
+        # 在线分享（PSU-2.182）：只有自建 SQLite 给了 share_service。要有归档才谈得上。
+        claimed.extend(
+            {"id": item, "state": "available" if has_archive else "not_configured"}
+            for item in ("share", "remote-shares")
+        )
+    if workspace is not None:
+        claimed.extend(
+            {"id": item, "state": "available" if has_archive else "not_configured"}
+            for item in ("remote-stats", "remote-export")
+        )
+    if supports_remote_favorites(metadata_store):
+        claimed.append(
+            {"id": "remote-favorites", "state": "available" if has_archive else "not_configured"}
+        )
+    if semantic_service is not None:
+        claimed.append({"id": "semantic-management", "state": "available"})
+        claimed.append(
+            {
+                "id": "remote-semantic-search",
+                "state": (
+                    "available"
+                    if has_archive and semantic_service.is_enabled()
+                    else "not_configured"
+                ),
+            }
+        )
+    if server_update_service is not None:
+        claimed.append({"id": "server-updates", "state": "available"})
+    return {
+        "deployment": "remote",
+        "auth_state": "authenticated",
+        "capabilities": claimed,
+        "remote_status": {
+            "configured": has_archive,
+            "archive_id": archives[0].id if archives else None,
+        },
+    }
+
+
 def register_bff_routes(
     app: FastAPI,
     gate: BrowserGate,
@@ -119,6 +212,7 @@ def register_bff_routes(
     semantic_service: SemanticService | None = None,
     server_update_service: ServerUpdateService | None = None,
     management: BrowserManagement | None = None,
+    authenticated_capabilities: Callable[[BrowserSessionContext], dict[str, object]] | None = None,
 ) -> None:
     def _archive_id() -> str:
         archives = auth_store.list_archives()
@@ -142,6 +236,29 @@ def register_bff_routes(
             )
         )
 
+    def _default_capabilities(context: BrowserSessionContext) -> dict[str, object]:
+        return build_authenticated_capabilities(
+            context,
+            auth_store=auth_store,
+            metadata_store=metadata_store,
+            presign_attachment=presign_attachment,
+            object_storage_ready=object_storage_ready,
+            backup_config_store=backup_config_store,
+            share_service=share_service,
+            workspace=workspace,
+            storage_management=storage_management,
+            pairing_management=pairing_management,
+            agent_access=agent_access,
+            semantic_service=semantic_service,
+            server_update_service=server_update_service,
+        )
+
+    capabilities_builder = (
+        authenticated_capabilities
+        if authenticated_capabilities is not None
+        else _default_capabilities
+    )
+
     @app.get("/api/v1/capabilities")
     def capabilities(request: Request) -> dict[str, object]:
         state = gate.store.state()
@@ -156,73 +273,7 @@ def register_bff_routes(
             # 已登录但未解锁（PSU-2.213）：锁定页只需要知道「该去解锁了」，
             # 不列任何私人能力，也不透露是否已有归档。细节走 reauth/state。
             return {"deployment": "remote", "auth_state": "reauth_required"}
-        has_archive = bool(auth_store.list_archives())
-        claimed = [{"id": item, "state": "available"} for item in _ALWAYS_AVAILABLE]
-        claimed.extend(
-            {"id": item, "state": "available" if has_archive else "not_configured"}
-            for item in _NEEDS_AN_ARCHIVE
-        )
-        storage_ready = (
-            has_archive and presign_attachment is not None and object_storage_ready()
-        )
-        claimed.extend(
-            {"id": item, "state": "available" if storage_ready else "not_configured"}
-            for item in _NEEDS_OBJECT_STORAGE
-        )
-        claimed.append(
-            {"id": "totp", "state": "available" if context.totp_enabled else "not_configured"}
-        )
-        if storage_management:
-            claimed.append({"id": "object-storage-config", "state": "available"})
-        if pairing_management:
-            claimed.append({"id": "pairing-code", "state": "available"})
-        if agent_access is not None:
-            claimed.append({"id": "agent-access", "state": agent_access if has_archive else "not_configured"})
-        if backup_config_store is not None:
-            claimed.append({"id": "backup-management", "state": "available"})
-            # 这一端做得到备份这件事，只是可能还没配。做不到的一律不提。
-            claimed.append(
-                {
-                    "id": _BACKUP_CAPABILITY,
-                    "state": (
-                        "available"
-                        if backup_config_store.summary().configured
-                        else "not_configured"
-                    ),
-                }
-            )
-        if share_service is not None:
-            # 在线分享（PSU-2.182）：只有自建 SQLite 给了 share_service。要有归档才谈得上。
-            claimed.extend(
-                {"id": item, "state": "available" if has_archive else "not_configured"}
-                for item in ("share", "remote-shares")
-            )
-        if workspace is not None:
-            claimed.extend({"id": item, "state": "available" if has_archive else "not_configured"}
-                           for item in ("remote-stats", "remote-export"))
-        if supports_remote_favorites(metadata_store):
-            claimed.append(
-                {"id": "remote-favorites", "state": "available" if has_archive else "not_configured"}
-            )
-        if semantic_service is not None:
-            claimed.append({"id": "semantic-management", "state": "available"})
-            claimed.append(
-                {
-                    "id": "remote-semantic-search",
-                    "state": (
-                        "available"
-                        if has_archive and semantic_service.is_enabled()
-                        else "not_configured"
-                    ),
-                }
-            )
-        if server_update_service is not None:
-            claimed.append({"id": "server-updates", "state": "available"})
-        return {
-            "deployment": "remote",
-            "auth_state": "authenticated",
-            "capabilities": claimed,
-        }
+        return capabilities_builder(context)
 
     if semantic_service is not None:
         active_management = BrowserManagement(gate) if management is None else management
@@ -284,6 +335,7 @@ def register_bff_routes(
         request: Request,
         cursor: str | None = Query(default=None, min_length=1, max_length=4096),
         q: str | None = Query(default=None, min_length=1, max_length=512),
+        tag: str | None = Query(default=None, min_length=1, max_length=128),
         source_account_id: str | None = Query(default=None, min_length=1, max_length=128),
         limit: int = Query(default=100, ge=1, le=500),
     ) -> dict[str, object]:
@@ -294,6 +346,7 @@ def register_bff_routes(
                 limit=limit,
                 source_account_id=source_account_id,
                 query=q,
+                tag=tag,
             )
         )
 

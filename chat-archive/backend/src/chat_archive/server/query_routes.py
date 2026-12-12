@@ -150,6 +150,15 @@ def _conversation(item: ConversationSummary) -> dict[str, object]:
         "announcement": item.announcement,
         "my_group_alias": item.my_group_alias,
         "member_count": item.member_count,
+        "tags": list(item.tags),
+        "matched_member_tag": (
+            {
+                "member_name": item.matched_member_tag.member_name,
+                "tag": item.matched_member_tag.tag,
+            }
+            if item.matched_member_tag is not None
+            else None
+        ),
     }
 
 
@@ -360,6 +369,7 @@ def register_query_routes(
         order: str = Query(default="conversation_id", pattern="^(conversation_id|recent)$"),
         after_last_created_at: int | None = Query(default=None, ge=0),
         q: str | None = Query(default=None, max_length=512),
+        tag: str | None = Query(default=None, max_length=128),
         source_account_id: str | None = Query(default=None, min_length=1, max_length=128),
         limit: int = Query(default=100, ge=1, le=_MAX_PAGE),
     ) -> dict[str, object]:
@@ -384,6 +394,7 @@ def register_query_routes(
                 limit=limit,
                 source_account_id=source_account_id,
                 query=q,
+                tag=tag,
             )
             position = recent_page.next_position
             return {
@@ -397,11 +408,12 @@ def register_query_routes(
                     }
                 ),
                 "has_more": recent_page.has_more,
+                "tag_counts": dict(recent_page.tag_counts),
             }
-        if q is not None:
+        if q is not None or tag is not None:
             # 过滤只在浏览顺序上定义。默认顺序按标识分页，配上过滤就成了
             # 「按标识排的搜索结果」——没有调用方要这个，也没人测过它。
-            raise RemoteServerError("QUERY_INVALID", "会话名过滤要求 order=recent。")
+            raise RemoteServerError("QUERY_INVALID", "会话过滤要求 order=recent。")
         if scoped is None:
             page = metadata_store.list_conversations(
                 archive_id,

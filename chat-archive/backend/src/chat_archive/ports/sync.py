@@ -29,6 +29,8 @@ FORWARD_MEDIA_BATCH_VERIFY_MIN_VERSION = 17
 # 微信收藏跨端单向追加同步（记录模型 v19，PSU-2.317 二期，仅 self_hosted_sqlite）。
 FAVORITES_MIN_VERSION = 19
 FAVORITE_SLICE_ROWS = 100
+# 微信原生标签跨端只读同步（记录模型 v20，PSU-2.325，仅 self_hosted_sqlite）。
+TAGS_MIN_VERSION = 20
 
 # The two versions that changed the *upload* bytes, named rather than compared
 # against ``LOCAL_RECORD_MODEL_VERSION``. That shortcut held only while this
@@ -145,6 +147,7 @@ class OutboxIdentity:
     remark: str | None
     avatar_blob_id: str | None
     source_updated_at: int
+    tags: tuple[str, ...] | None = ()
 
 
 @dataclass(frozen=True)

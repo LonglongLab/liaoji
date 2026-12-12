@@ -349,6 +349,7 @@ export const EMPTY_FAVORITE_LIST_PAGE: FavoriteListResponse = {
   last_synced_at: null,
   last_error_code: null,
   category_counts: {},
+  tag_counts: {},
   items: [],
   next_cursor: null,
   has_more: false,

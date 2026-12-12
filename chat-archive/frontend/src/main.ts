@@ -11,6 +11,7 @@ import { registerPrivateQueryClient } from "./lib/privateCaches";
 import { installNativeWindowVisibility } from "./lib/nativeWindowVisibility";
 import { browserReauthChannel } from "./lib/reauthChannel";
 import { installReauthSync } from "./lib/reauthSync";
+import { browserServerReloadChannel, installServerReloadSync } from "./lib/serverReloadSync";
 import { installWorkspaceGuard, router } from "./router";
 import { isShareWorkspace } from "./lib/workspaceRouting";
 import { useCapabilityStore } from "./stores/capabilities";
@@ -66,7 +67,9 @@ app.use(VueQueryPlugin, { queryClient });
 // 423（日常解锁到期，PSU-2.213）同理：会话还在，但要先去锁定页，并清掉已拉到的私人数据。
 const api: ArchiveApi = createArchiveApi({
   onUnauthenticated: () => {
-    useCapabilityStore().loaded = false;
+    const capabilities = useCapabilityStore();
+    capabilities.loaded = false;
+    capabilities.clearRemoteStatus();
     void router.replace("/login");
   },
   onReauthRequired: () => {
@@ -79,6 +82,15 @@ const reauthSync = installReauthSync({
   api,
   channel: __APP_TARGET__ === "remote" ? browserReauthChannel() : null,
 });
+if (__APP_TARGET__ !== "local") {
+  installServerReloadSync({
+    api,
+    channel: browserServerReloadChannel(),
+    shouldReload: () =>
+      useCapabilityStore().deployment === "remote" &&
+      !isShareWorkspace(router.currentRoute.value.meta.workspace),
+  });
+}
 app.use(router);
 app.provide(archiveApiKey, api);
 installWorkspaceGuard(router, api);

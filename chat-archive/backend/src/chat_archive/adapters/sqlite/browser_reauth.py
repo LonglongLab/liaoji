@@ -55,6 +55,9 @@ DEFAULT_FRESH_SECONDS = 5 * 60
 # 设备 Cookie 有效期取 Chrome 上限 400 天，每次绑定顺延；180 天没有任何会话的设备清理。
 DEFAULT_DEVICE_COOKIE_SECONDS = 400 * 24 * 60 * 60
 DEFAULT_DEVICE_STALE_SECONDS = 180 * 24 * 60 * 60
+# 已绑定设备的 last_seen_at 至多每小时落盘一次（清理阈值是 180 天），避免每次
+# GET /api/v1/auth/reauth/state 都对 auth.sqlite 抢写锁并 fsync（PSU-2.320）。
+_DEVICE_TOUCH_INTERVAL_SECONDS = 60 * 60
 # 系统时间明显回退（恢复旧备份、校时错误）时，旧授权不能因此「重新年轻」。
 _CLOCK_ROLLBACK_TOLERANCE_SECONDS = 60
 _MAX_GRANT_LENGTH = 256
@@ -429,6 +432,23 @@ class SqliteBrowserReauthStore:
             if cookie_value and len(cookie_value) <= _MAX_DEVICE_COOKIE_LENGTH
             else None
         )
+        # 读优先短路径（PSU-2.320）：已绑定且最近 1 小时内刷新过活跃时间的设备免抢写锁。
+        with closing(self._connect()) as connection:
+            fast_bound = connection.execute(
+                """SELECT d.cookie_digest, d.last_seen_at
+                   FROM browser_session_devices s
+                   JOIN browser_devices d ON d.id = s.device_id
+                   WHERE s.session_id = ?""",
+                (session_id,),
+            ).fetchone()
+        if fast_bound is not None:
+            age = now - int(fast_bound["last_seen_at"])
+            if 0 <= age < _DEVICE_TOUCH_INTERVAL_SECONDS:
+                if presented is not None and constant_time_equal(
+                    str(fast_bound["cookie_digest"]), _device_digest(presented)
+                ):
+                    return DeviceCookie(value=presented, created=False)
+                return None
         with self._writer_lock, closing(self._write()) as connection:
             try:
                 exists = connection.execute(
@@ -601,35 +621,40 @@ class SqliteBrowserReauthStore:
         with closing(self._connect()) as connection:
             return self._fresh_until(connection, session_id) is not None
 
+    def _session_state_on(
+        self, connection: sqlite3.Connection, session_id: str, grant_value: str | None
+    ) -> ReauthSessionState:
+        device = self._device_row(connection, session_id)
+        policy = self._policy_of(connection, session_id)
+        expiry = self._grant_expiry(connection, session_id, grant_value)
+        notice = connection.execute(
+            "SELECT 1 FROM browser_reauth_notices WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        return ReauthSessionState(
+            enabled=policy.enabled,
+            policy_version=policy.policy_version,
+            unlocked=expiry is not None,
+            unlocked_until=expiry,
+            fresh_until=self._fresh_until(connection, session_id),
+            passkey_count=self._passkey_count(
+                connection, None if device is None else str(device["id"])
+            ),
+            migration_notice=notice is not None,
+        )
+
     def session_state(self, session_id: str, grant_value: str | None) -> ReauthSessionState:
         with closing(self._connect()) as connection:
-            device = self._device_row(connection, session_id)
-            policy = self._policy_of(connection, session_id)
-            expiry = self._grant_expiry(connection, session_id, grant_value)
-            notice = connection.execute(
-                "SELECT 1 FROM browser_reauth_notices WHERE session_id = ?", (session_id,)
-            ).fetchone()
-            return ReauthSessionState(
-                enabled=policy.enabled,
-                policy_version=policy.policy_version,
-                unlocked=expiry is not None,
-                unlocked_until=expiry,
-                fresh_until=self._fresh_until(connection, session_id),
-                passkey_count=self._passkey_count(
-                    connection, None if device is None else str(device["id"])
-                ),
-                migration_notice=notice is not None,
-            )
+            return self._session_state_on(connection, session_id, grant_value)
 
-    def list_passkeys(self, session_id: str) -> list[StoredPasskey]:
-        with closing(self._connect()) as connection:
-            rows = connection.execute(
-                """SELECT k.* FROM browser_passkeys k
-                   JOIN browser_session_devices s ON s.device_id = k.device_id
-                   WHERE s.session_id = ?
-                   ORDER BY k.created_at ASC, k.id ASC""",
-                (session_id,),
-            ).fetchall()
+    @staticmethod
+    def _passkeys_on(connection: sqlite3.Connection, session_id: str) -> list[StoredPasskey]:
+        rows = connection.execute(
+            """SELECT k.* FROM browser_passkeys k
+               JOIN browser_session_devices s ON s.device_id = k.device_id
+               WHERE s.session_id = ?
+               ORDER BY k.created_at ASC, k.id ASC""",
+            (session_id,),
+        ).fetchall()
         return [
             StoredPasskey(
                 id=str(row["id"]),
@@ -645,7 +670,65 @@ class SqliteBrowserReauthStore:
             for row in rows
         ]
 
+    def list_passkeys(self, session_id: str) -> list[StoredPasskey]:
+        with closing(self._connect()) as connection:
+            return self._passkeys_on(connection, session_id)
+
     # ------------------------------------------------------------- challenges
+
+    def _guard_backoff_on(self, connection: sqlite3.Connection, session_id: str) -> None:
+        row = connection.execute(
+            "SELECT failure_count, last_failure_at FROM browser_reauth_sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is None or row["last_failure_at"] is None:
+            return
+        remaining = int(row["last_failure_at"]) + backoff_seconds(int(row["failure_count"])) - self._now()
+        if remaining > 0:
+            raise BrowserAuthThrottled(remaining)
+
+    def _insert_challenge(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+        purpose: ReauthPurpose,
+        challenge: bytes,
+        now: int,
+    ) -> ReauthChallenge:
+        self._ensure_session(connection, session_id)
+        self._require_device(connection, session_id)
+        policy = self._policy_of(connection, session_id)
+        connection.execute(
+            "DELETE FROM browser_webauthn_challenges WHERE expires_at <= ?", (now,)
+        )
+        # 每条会话、每种用途只保留最新一个挑战：旧挑战没有继续存在的理由。
+        connection.execute(
+            "DELETE FROM browser_webauthn_challenges WHERE session_id = ? AND purpose = ?",
+            (session_id, purpose),
+        )
+        record = ReauthChallenge(
+            id=f"wc_{generate_opaque_id()}",
+            purpose=purpose,
+            challenge=challenge,
+            policy_version=policy.policy_version,
+            lock_version=self._lock_version(connection, session_id),
+            expires_at=now + self._challenge_seconds,
+        )
+        connection.execute(
+            """INSERT INTO browser_webauthn_challenges
+                 (id, session_id, purpose, challenge, policy_version, lock_version, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                record.id,
+                session_id,
+                purpose,
+                challenge,
+                record.policy_version,
+                record.lock_version,
+                record.expires_at,
+            ),
+        )
+        return record
 
     def create_challenge(
         self, session_id: str, purpose: ReauthPurpose, challenge: bytes
@@ -655,41 +738,36 @@ class SqliteBrowserReauthStore:
         now = self._now()
         with self._writer_lock, closing(self._write()) as connection:
             try:
-                self._ensure_session(connection, session_id)
-                self._require_device(connection, session_id)
-                policy = self._policy_of(connection, session_id)
-                connection.execute(
-                    "DELETE FROM browser_webauthn_challenges WHERE expires_at <= ?", (now,)
-                )
-                # 每条会话、每种用途只保留最新一个挑战：旧挑战没有继续存在的理由。
-                connection.execute(
-                    "DELETE FROM browser_webauthn_challenges WHERE session_id = ? AND purpose = ?",
-                    (session_id, purpose),
-                )
-                record = ReauthChallenge(
-                    id=f"wc_{generate_opaque_id()}",
-                    purpose=purpose,
-                    challenge=challenge,
-                    policy_version=policy.policy_version,
-                    lock_version=self._lock_version(connection, session_id),
-                    expires_at=now + self._challenge_seconds,
-                )
-                connection.execute(
-                    """INSERT INTO browser_webauthn_challenges
-                         (id, session_id, purpose, challenge, policy_version, lock_version, expires_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        record.id,
-                        session_id,
-                        purpose,
-                        challenge,
-                        record.policy_version,
-                        record.lock_version,
-                        record.expires_at,
-                    ),
-                )
+                record = self._insert_challenge(connection, session_id, purpose, challenge, now)
                 connection.commit()
                 return record
+            except BaseException:
+                connection.rollback()
+                raise
+
+    def prepare_auth_challenge(
+        self,
+        session_id: str,
+        purpose: Literal["unlock", "manage"],
+        challenge: bytes,
+    ) -> tuple[ReauthChallenge, list[tuple[bytes, tuple[str, ...]]]]:
+        """合并解锁/管理挑战的开关检查、退避校验、凭据读取与挑战入库（PSU-2.320）。"""
+        if len(challenge) < 32:
+            raise ValueError("challenge must carry at least 32 random bytes")
+        now = self._now()
+        with self._writer_lock, closing(self._write()) as connection:
+            try:
+                policy = self._policy_of(connection, session_id)
+                if purpose == "unlock" and not policy.enabled:
+                    raise BrowserReauthConflict()
+                self._guard_backoff_on(connection, session_id)
+                passkeys = self._passkeys_on(connection, session_id)
+                allow = [(item.credential_id, item.transports) for item in passkeys]
+                if not allow:
+                    raise BrowserReauthConflict()
+                record = self._insert_challenge(connection, session_id, purpose, challenge, now)
+                connection.commit()
+                return record, allow
             except BaseException:
                 connection.rollback()
                 raise
@@ -730,6 +808,51 @@ class SqliteBrowserReauthStore:
             raise BrowserReauthRejected()
         return record
 
+    def prepare_verification(
+        self, session_id: str, challenge_id: str, purposes: tuple[ReauthPurpose, ...]
+    ) -> tuple[ReauthChallenge, list[StoredPasskey], bytes]:
+        """单连接完成退避检查、原子作废挑战与读取验签所需凭据（PSU-2.320）。
+
+        挑战删除仍先独立提交再进入密码学验签，保持一次性防重放边界不变。
+        """
+        if not challenge_id or len(challenge_id) > 128:
+            with closing(self._connect()) as connection:
+                self._guard_backoff_on(connection, session_id)
+            raise BrowserReauthRejected()
+        with self._writer_lock, closing(self._write()) as connection:
+            committed = False
+            try:
+                self._guard_backoff_on(connection, session_id)
+                row = connection.execute(
+                    "SELECT * FROM browser_webauthn_challenges WHERE id = ? AND session_id = ?",
+                    (challenge_id, session_id),
+                ).fetchone()
+                if row is None:
+                    connection.rollback()
+                    raise BrowserReauthRejected()
+                connection.execute(
+                    "DELETE FROM browser_webauthn_challenges WHERE id = ?", (challenge_id,)
+                )
+                connection.commit()
+                committed = True
+                record = ReauthChallenge(
+                    id=str(row["id"]),
+                    purpose=cast(ReauthPurpose, str(row["purpose"])),
+                    challenge=bytes(row["challenge"]),
+                    policy_version=int(row["policy_version"]),
+                    lock_version=int(row["lock_version"]),
+                    expires_at=int(row["expires_at"]),
+                )
+                if record.purpose not in purposes or self._now() >= record.expires_at:
+                    raise BrowserReauthRejected()
+                passkeys = self._passkeys_on(connection, session_id)
+                user_handle = bytes(self._require_device(connection, session_id)["user_handle"])
+                return record, passkeys, user_handle
+            except BaseException:
+                if not committed:
+                    connection.rollback()
+                raise
+
     def _assert_versions(
         self, connection: sqlite3.Connection, session_id: str, challenge: ReauthChallenge
     ) -> ReauthPolicy:
@@ -747,15 +870,7 @@ class SqliteBrowserReauthStore:
 
     def guard_backoff(self, session_id: str) -> None:
         with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT failure_count, last_failure_at FROM browser_reauth_sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-        if row is None or row["last_failure_at"] is None:
-            return
-        remaining = int(row["last_failure_at"]) + backoff_seconds(int(row["failure_count"])) - self._now()
-        if remaining > 0:
-            raise BrowserAuthThrottled(remaining)
+            self._guard_backoff_on(connection, session_id)
 
     def record_failure(self, session_id: str) -> None:
         """系统验证与口令解锁的失败共用一个按会话计数。"""
@@ -896,7 +1011,7 @@ class SqliteBrowserReauthStore:
         )
         return ReauthGrantToken(value=value, expires_at=expires_at)
 
-    def complete_verification(
+    def complete_verification_with_state(
         self,
         session_id: str,
         challenge: ReauthChallenge,
@@ -904,8 +1019,9 @@ class SqliteBrowserReauthStore:
         passkey_id: str,
         new_sign_count: int,
         backed_up: bool,
-    ) -> ReauthGrantToken | None:
-        """验签通过之后落账：解锁签发授权；安全管理只打开一个短的新鲜窗口。"""
+        existing_grant_value: str | None = None,
+    ) -> tuple[ReauthGrantToken | None, ReauthSessionState]:
+        """验签通过之后同连接落账并读回最新状态（PSU-2.320）。"""
         now = self._now()
         with self._writer_lock, closing(self._write()) as connection:
             try:
@@ -942,12 +1058,35 @@ class SqliteBrowserReauthStore:
                 else:
                     raise BrowserReauthRejected()
                 connection.commit()
-                return token
+                grant_value = token.value if token is not None else existing_grant_value
+                state = self._session_state_on(connection, session_id, grant_value)
+                return token, state
             except BaseException:
                 connection.rollback()
                 raise
 
-    def unlock_with_password(self, session_id: str) -> ReauthGrantToken:
+    def complete_verification(
+        self,
+        session_id: str,
+        challenge: ReauthChallenge,
+        *,
+        passkey_id: str,
+        new_sign_count: int,
+        backed_up: bool,
+    ) -> ReauthGrantToken | None:
+        """验签通过之后落账：解锁签发授权；安全管理只打开一个短的新鲜窗口。"""
+        token, _state = self.complete_verification_with_state(
+            session_id,
+            challenge,
+            passkey_id=passkey_id,
+            new_sign_count=new_sign_count,
+            backed_up=backed_up,
+        )
+        return token
+
+    def unlock_with_password_with_state(
+        self, session_id: str
+    ) -> tuple[ReauthGrantToken, ReauthSessionState]:
         with self._writer_lock, closing(self._write()) as connection:
             try:
                 self._ensure_session(connection, session_id)
@@ -960,10 +1099,15 @@ class SqliteBrowserReauthStore:
                 self._open_fresh(connection, session_id, method="password", passkey_id=None)
                 self._audit(connection, "browser_reauth_unlocked_password", session_id)
                 connection.commit()
-                return token
+                state = self._session_state_on(connection, session_id, token.value)
+                return token, state
             except BaseException:
                 connection.rollback()
                 raise
+
+    def unlock_with_password(self, session_id: str) -> ReauthGrantToken:
+        token, _state = self.unlock_with_password_with_state(session_id)
+        return token
 
     def mark_password_fresh(self, session_id: str) -> None:
         with self._writer_lock, closing(self._write()) as connection:
