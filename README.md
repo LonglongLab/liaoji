@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/assets/liaoji.svg" width="88" height="88" alt="聊记标志" />
+<img src="docs/assets/liaoji.svg" width="88" height="88" alt="聊册标志" />
 
-# 聊记 · Liaoji
+# 聊册 · Liaoji
 
 ### 让重要的对话，随时找得到。
 
@@ -12,19 +12,19 @@
 
 [![官方网站](https://img.shields.io/badge/官网-liaoji.gcdev.dev-245b3f)](https://liaoji.gcdev.dev/) [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20OAuth-1f6feb)](#mcp-server-claude-code--cursor--codex) [![部署方式](https://img.shields.io/badge/部署-自托管-137a3d)](#快速开始) [![运行时](https://img.shields.io/badge/运行时-Python-3178c6)](#选择运行时) [![授权](https://img.shields.io/badge/授权-源码可查看与自构建-6b7280)](SOURCE-LICENSE.txt)
 
-[官方网站](https://liaoji.gcdev.dev/) · [下载桌面端（Windows / Mac）](https://liaoji.gcdev.dev/download/) · [完整操作手册](https://liaoji.gcdev.dev/docs/) · [微信记录接入 MCP](https://liaoji.gcdev.dev/docs/wechat-mcp/) · [Docker 一键部署](https://liaoji.gcdev.dev/docs/wechat-self-hosted/)
+[官方网站](https://liaoji.gcdev.dev/) · [下载桌面端（Windows / Mac）](https://liaoji.gcdev.dev/download/) · [完整操作手册](https://liaoji.gcdev.dev/docs/) · [微信记录接入 MCP](https://liaoji.gcdev.dev/docs/wechat-mcp/) · [Docker 一键部署](https://liaoji.gcdev.dev/docs/wechat-self-hosted/) · [English Guide](https://liaoji.gcdev.dev/docs/en/)
 
-[为什么用聊记](#为什么用聊记) · [功能亮点](#功能亮点) · [MCP Server](#mcp-server-claude-code--cursor--codex) · [快速开始](#快速开始) · [构建指南](BUILD.md)
+[为什么用聊册](#为什么用聊册) · [功能亮点](#功能亮点) · [MCP Server](#mcp-server-claude-code--cursor--codex) · [快速开始](#快速开始) · [构建指南](BUILD.md)
 
 </div>
 
 ---
 
-## 为什么用聊记
+## 为什么用聊册
 
 一段值得回看的讨论、一张当时随手发出的照片、一句多年后还想找到的话。
 
-**聊天记录的价值，往往在聊完之后。** 聊记把已在本地整理好的记录接到你自己的归档服务上，让它们可以被查找、阅读、导出和分享。
+**聊天记录的价值，往往在聊完之后。** 聊册把已在本地整理好的记录接到你自己的归档服务上，让它们可以被查找、阅读、导出和分享。
 
 - **找回一句话**：用关键词和筛选缩小范围，再回到会话里读上下文。
 - **换个设备继续看**：电脑负责采集与同步，手机和其他电脑通过远程网页访问已归档内容。
@@ -32,13 +32,15 @@
 - **按会话授权给 AI 检索（MCP）**：通过远程 OAuth `/mcp` 只读端点或桌面本机 MCP，按指定聊天范围安全连接 Claude Code、Cursor、Codex 等 AI 工具。
 - **把历史留在自己手里**：自己选择服务器、对象存储和备份位置。
 
-> 本仓库是聊记（Liaoji）的**远程端**，接收本地端同步的已解析记录。它不能单独读取或解密微信数据库；首次建立档案需要配合 [Windows x64 / Apple Silicon Mac 本地客户端](https://liaoji.gcdev.dev/download/)。
+> 本仓库是聊册（Liaoji）的**远程端**，接收本地端同步的已解析记录。它不能单独读取或解密微信数据库；首次建立档案需要配合 [Windows x64 / Apple Silicon Mac 本地客户端](https://liaoji.gcdev.dev/download/)。
 
 ### 常用文档入口
 
-- [聊记官网首页](https://liaoji.gcdev.dev/) · [下载 Windows / Mac 安装包](https://liaoji.gcdev.dev/download/)
+- [聊册官网首页](https://liaoji.gcdev.dev/) · [下载 Windows / Mac 安装包](https://liaoji.gcdev.dev/download/) · [English Overview](https://liaoji.gcdev.dev/docs/en/)
+- [Windows 微信 4.x 聊天记录导出与备份指南](https://liaoji.gcdev.dev/docs/windows-wechat-export/)
+- [Mac（Apple Silicon）微信 4.x 免费导出与备份指南](https://liaoji.gcdev.dev/docs/mac-wechat-export/)
+- [微信语音批量导出 MP3 与离线永久保存](https://liaoji.gcdev.dev/docs/wechat-voice-export/)
 - [微信聊天记录接入 MCP（Claude Code / Cursor / Codex）](https://liaoji.gcdev.dev/docs/wechat-mcp/)
-- [Mac（Apple Silicon）导出与备份微信聊天记录指南](https://liaoji.gcdev.dev/docs/mac-wechat-export/)
 - [Docker 自托管微信聊天记录归档与手机浏览器回看](https://liaoji.gcdev.dev/docs/wechat-self-hosted/)
 - [微信聊天记录备份与导出方案对比](https://liaoji.gcdev.dev/docs/compare/)
 
@@ -72,7 +74,7 @@ flowchart LR
 
 ## MCP Server (Claude Code / Cursor / Codex)
 
-**Liaoji (聊记)** ships a built-in **Streamable HTTP MCP Server** with **per-chat scoped authorization** (up to 500 selected chats per grant, revocable and rotatable anytime) instead of exposing an entire chat database to an LLM:
+**Liaoji (聊册)** ships a built-in **Streamable HTTP MCP Server** with **per-chat scoped authorization** (up to 500 selected chats per grant, revocable and rotatable anytime) instead of exposing an entire chat database to an LLM:
 
 - **Local Desktop MCP** (Windows x64 & Apple Silicon macOS): `http://127.0.0.1:8000/mcp` with Bearer token authentication — exposes 6 read-only tools + 1 local on-demand sync tool.
 - **Self-Hosted Remote MCP** (this repository, SQLite mode): `https://<your-domain>/mcp` with standard **OAuth** — exposes 6 strictly read-only tools over HTTPS for cross-device AI clients.
@@ -233,7 +235,7 @@ python build.py --backend-only
 
 欢迎通过 [Issues](https://github.com/LonglongLab/liaoji/issues) 描述问题或提出想法。复现材料请用合成数据，并附版本、运行时和操作步骤；不要上传真实聊天、联系人、数据库、日志原件或访问令牌。
 
-如果聊记对你有帮助，欢迎点一颗 ⭐，也欢迎告诉我们：你最想找回怎样的一段对话？
+如果聊册对你有帮助，欢迎点一颗 ⭐，也欢迎告诉我们：你最想找回怎样的一段对话？
 
 ## 授权
 
