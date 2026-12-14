@@ -34,6 +34,7 @@ import AppAction from "@/components/ui/AppAction.vue";
 import OpenRemoteWeb from "@/components/OpenRemoteWeb.vue";
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import ImportProgressBanner from "@/components/ImportProgressBanner.vue";
+import RemoteUpdateEntryPrompt from "@/components/RemoteUpdateEntryPrompt.vue";
 import SyncProgressBanner from "@/components/SyncProgressBanner.vue";
 import UpdateEntryPrompt from "@/components/UpdateEntryPrompt.vue";
 import NativeWindowControls from "@/components/NativeWindowControls.vue";
@@ -42,6 +43,7 @@ import { useModalFocus } from "@/composables/useModalFocus";
 import {
   canOpenRemoteWeb,
   capabilityState,
+  supportsRemoteUpdatePrompt,
   topbarEntry,
   visibleNavItems,
   workspaceShellMeta,
@@ -208,6 +210,15 @@ const healthEntry = computed(() =>
 const settingsEntry = computed(() =>
   topbarEntry(capabilities.deployment, capabilities.states, props.mode, "settings"),
 );
+const remoteUpdatePromptEnabled = computed(
+  () =>
+    props.mode === "remote" &&
+    supportsRemoteUpdatePrompt(
+      capabilities.deployment,
+      capabilities.authState,
+      capabilities.states,
+    ),
+);
 const showsRemoteWebEntry = computed(() =>
   canOpenRemoteWeb(capabilities.deployment, capabilities.states),
 );
@@ -297,6 +308,93 @@ const switcherTriggerBindings = computed(() =>
     : {},
 );
 
+const SKIP_LINK_TAB_WINDOW_MS = 150;
+const skipLink = ref<HTMLAnchorElement | null>(null);
+const skipLinkRevealed = ref(false);
+let lastIntentionalTabAt: number | null = null;
+
+const nowMs = (): number => globalThis.performance.now();
+
+const dismissSkipLink = (): void => {
+  lastIntentionalTabAt = null;
+  skipLinkRevealed.value = false;
+  const el = skipLink.value;
+  if (el !== null && globalThis.document.activeElement === el) {
+    el.blur();
+  }
+};
+
+const onSkipLinkFocus = (): void => {
+  const armedAt = lastIntentionalTabAt;
+  lastIntentionalTabAt = null;
+  const isIntentionalTab =
+    armedAt !== null &&
+    nowMs() - armedAt <= SKIP_LINK_TAB_WINDOW_MS &&
+    globalThis.document.visibilityState !== "hidden";
+  if (!isIntentionalTab) {
+    skipLinkRevealed.value = false;
+    skipLink.value?.blur();
+    return;
+  }
+  skipLinkRevealed.value = true;
+};
+
+const onSkipLinkBlur = (): void => {
+  skipLinkRevealed.value = false;
+};
+
+const onSkipLinkClick = (event: MouseEvent): void => {
+  const main = globalThis.document.getElementById("main-content");
+  if (main instanceof HTMLElement) {
+    event.preventDefault();
+    skipLinkRevealed.value = false;
+    lastIntentionalTabAt = null;
+    main.focus({ preventScroll: true });
+    return;
+  }
+  dismissSkipLink();
+};
+
+const onSkipLinkOutsidePointer = (event: Event): void => {
+  const el = skipLink.value;
+  const target = event.target;
+  if (el !== null && target instanceof Node && el.contains(target)) {
+    return;
+  }
+  if (
+    lastIntentionalTabAt !== null ||
+    skipLinkRevealed.value ||
+    (el !== null && globalThis.document.activeElement === el)
+  ) {
+    dismissSkipLink();
+  }
+};
+
+const onDocumentWheel = (): void => {
+  if (
+    skipLinkRevealed.value ||
+    (skipLink.value !== null && globalThis.document.activeElement === skipLink.value)
+  ) {
+    dismissSkipLink();
+  }
+};
+
+const onWindowBlur = (): void => {
+  dismissSkipLink();
+};
+
+const onWindowFocus = (): void => {
+  lastIntentionalTabAt = null;
+};
+
+const onVisibilityChange = (): void => {
+  if (globalThis.document.visibilityState === "hidden") {
+    dismissSkipLink();
+  } else {
+    lastIntentionalTabAt = null;
+  }
+};
+
 const onDocumentPointerDown = (event: PointerEvent): void => {
   const target = event.target;
   if (
@@ -313,6 +411,29 @@ const onDocumentKeyDown = (event: KeyboardEvent): void => {
   if (event.key === "Escape" && accountSwitcherOpen.value) {
     event.preventDefault();
     closeAccountSwitcher(true);
+    return;
+  }
+  if (
+    event.key === "Escape" &&
+    !event.isComposing &&
+    (skipLinkRevealed.value ||
+      (skipLink.value !== null && globalThis.document.activeElement === skipLink.value))
+  ) {
+    event.preventDefault();
+    dismissSkipLink();
+    return;
+  }
+  if (
+    !event.defaultPrevented &&
+    event.key === "Tab" &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.isComposing
+  ) {
+    lastIntentionalTabAt = nowMs();
+  } else if (event.key !== "Shift") {
+    lastIntentionalTabAt = null;
   }
 };
 
@@ -322,19 +443,32 @@ if (route !== null) {
     () => {
       closeAccountSwitcher(false);
       closeMobileMore(false);
+      dismissSkipLink();
     },
   );
 }
 
 onMounted(() => {
   globalThis.document.addEventListener("pointerdown", onDocumentPointerDown);
+  globalThis.document.addEventListener("pointerdown", onSkipLinkOutsidePointer, true);
+  globalThis.document.addEventListener("mousedown", onSkipLinkOutsidePointer, true);
+  globalThis.document.addEventListener("wheel", onDocumentWheel, { passive: true });
   globalThis.document.addEventListener("keydown", onDocumentKeyDown);
+  globalThis.document.addEventListener("visibilitychange", onVisibilityChange);
+  globalThis.addEventListener("blur", onWindowBlur);
+  globalThis.addEventListener("focus", onWindowFocus);
 });
 
 onBeforeUnmount(() => {
   titlebarDrag.dispose();
   globalThis.document.removeEventListener("pointerdown", onDocumentPointerDown);
+  globalThis.document.removeEventListener("pointerdown", onSkipLinkOutsidePointer, true);
+  globalThis.document.removeEventListener("mousedown", onSkipLinkOutsidePointer, true);
+  globalThis.document.removeEventListener("wheel", onDocumentWheel);
   globalThis.document.removeEventListener("keydown", onDocumentKeyDown);
+  globalThis.document.removeEventListener("visibilitychange", onVisibilityChange);
+  globalThis.removeEventListener("blur", onWindowBlur);
+  globalThis.removeEventListener("focus", onWindowFocus);
 });
 </script>
 
@@ -344,8 +478,13 @@ onBeforeUnmount(() => {
     :class="{ 'is-app-shell': variant === 'app' }"
   >
     <a
+      ref="skipLink"
       class="skip-link"
+      :class="{ 'is-revealed': skipLinkRevealed }"
       href="#main-content"
+      @focus="onSkipLinkFocus"
+      @blur="onSkipLinkBlur"
+      @click="onSkipLinkClick"
     >跳到主要内容</a>
 
     <div
@@ -700,6 +839,11 @@ onBeforeUnmount(() => {
           </button>
           <UpdateEntryPrompt
             v-if="settingsEntry !== null && shellMeta.supportsUpdatePrompt"
+            :to="settingsEntry.to"
+            :current="currentPath === settingsEntry.to"
+          />
+          <RemoteUpdateEntryPrompt
+            v-else-if="settingsEntry !== null && remoteUpdatePromptEnabled"
             :to="settingsEntry.to"
             :current="currentPath === settingsEntry.to"
           />

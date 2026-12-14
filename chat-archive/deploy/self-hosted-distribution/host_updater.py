@@ -55,7 +55,27 @@ TRUSTED_PUBLIC_KEYS: tuple[str, str] = (
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}\Z")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\Z"
+)
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
+
+
+def _parse_semver_key(value: str) -> tuple[tuple[int, int, int], int, tuple[tuple[int, int | str], ...]]:
+    match = _SEMVER_RE.fullmatch(value)
+    if match is None:
+        raise HostUpdaterError("MANIFEST_INVALID", "manifest version invalid")
+    prerelease = match[4]
+    identifiers: list[tuple[int, int | str]] = []
+    if prerelease:
+        for identifier in prerelease.split("."):
+            if identifier.isdigit():
+                identifiers.append((0, int(identifier)))
+            else:
+                identifiers.append((1, identifier))
+    return (int(match[1]), int(match[2]), int(match[3])), int(prerelease is None), tuple(identifiers)
 
 # Pure-stdlib RFC 8032 Ed25519 verifier.
 _ED_P = 2**255 - 19
@@ -181,6 +201,10 @@ def _default_fetch(url: str, max_bytes: int) -> bytes:
     try:
         with opener.open(req, timeout=30) as resp:
             data = resp.read(max_bytes + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise HostUpdaterError("NOT_FOUND", "official deployment manifest not published") from None
+        raise HostUpdaterError("NETWORK_ERROR", "failed to fetch official deployment manifest") from None
     except (urllib.error.URLError, OSError):
         raise HostUpdaterError("NETWORK_ERROR", "failed to fetch official deployment manifest") from None
     if len(data) > max_bytes:
@@ -475,22 +499,74 @@ class HostUpdater:
             self._save_state(state)
             self._write_status("checking", request_id=request_id)
 
-            manifest_url = self.channels[channel]
             ledger = cast(dict[str, Any], state.setdefault("channel_ledger", {}))
-            prev = cast(dict[str, Any], ledger.get(channel, {}))
-            prev_rev = prev.get("revision") if type(prev.get("revision")) is int else None
-            prev_pub = prev.get("published_at") if type(prev.get("published_at")) is int else None
+            channels_to_check = (
+                ("stable", "preview")
+                if channel == "preview" and "stable" in self.channels
+                else (channel,)
+            )
+            verified_candidates: list[tuple[str, str, dict[str, Any]]] = []
+            fetch_errors: list[HostUpdaterError] = []
+            for ch in channels_to_check:
+                candidate_url = self.channels[ch]
+                prev = cast(dict[str, Any], ledger.get(ch, {}))
+                prev_rev = prev.get("revision") if type(prev.get("revision")) is int else None
+                prev_pub = prev.get("published_at") if type(prev.get("published_at")) is int else None
+                try:
+                    raw_manifest = self._fetch(candidate_url, MAX_MANIFEST_BYTES)
+                    candidate_manifest = verify_signed_deployment_manifest(
+                        raw_manifest,
+                        expected_url=candidate_url,
+                        public_keys=self.public_keys,
+                        now=now,
+                        previous_revision=prev_rev,
+                        previous_published_at=prev_pub,
+                    )
+                    verified_candidates.append((ch, candidate_url, candidate_manifest))
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404 and prev_rev is None:
+                        continue
+                    fetch_errors.append(
+                        HostUpdaterError("NETWORK_ERROR", "failed to fetch official deployment manifest")
+                    )
+                except (urllib.error.URLError, OSError):
+                    fetch_errors.append(
+                        HostUpdaterError("NETWORK_ERROR", "failed to fetch official deployment manifest")
+                    )
+                except HostUpdaterError as exc:
+                    if exc.code == "NOT_FOUND" and prev_rev is None:
+                        continue
+                    fetch_errors.append(exc)
 
-            raw_manifest = self._fetch(manifest_url, MAX_MANIFEST_BYTES)
-            manifest = verify_signed_deployment_manifest(
-                raw_manifest,
-                expected_url=manifest_url,
-                public_keys=self.public_keys,
-                now=now,
-                previous_revision=prev_rev,
-                previous_published_at=prev_pub,
+            error_severity = {
+                "SIGNATURE_INVALID": 6,
+                "SIGNATURE_MISSING": 5,
+                "MANIFEST_REPLAY": 5,
+                "MANIFEST_INVALID": 4,
+                "CLOCK_SKEW": 3,
+                "MANIFEST_STALE": 2,
+                "NETWORK_ERROR": 1,
+            }
+
+            if not verified_candidates:
+                if fetch_errors:
+                    raise max(fetch_errors, key=lambda err: error_severity.get(err.code, 0))
+                raise HostUpdaterError("CHANNEL_UNPUBLISHED", "official deployment manifest not published")
+
+            winning_channel, manifest_url, manifest = max(
+                verified_candidates,
+                key=lambda item: (_parse_semver_key(str(item[2]["version"])), item[0] == "stable"),
             )
             target_version = str(manifest["version"])
+            last_succeeded = state.get("last_succeeded_version")
+            if isinstance(last_succeeded, str) and _SEMVER_RE.fullmatch(last_succeeded) is not None:
+                target_key = _parse_semver_key(target_version)
+                last_key = _parse_semver_key(last_succeeded)
+                if fetch_errors and target_key <= last_key:
+                    raise max(fetch_errors, key=lambda err: error_severity.get(err.code, 0))
+                if target_key < last_key:
+                    self._write_status("idle", target_version=last_succeeded, request_id=request_id)
+                    return 0
             self._write_status("pulling", target_version=target_version, request_id=request_id)
 
             installer_script = self.install_dir / "install.sh"
@@ -541,11 +617,12 @@ class HostUpdater:
                 )
                 return 2
 
-            ledger[channel] = {
-                "revision": int(manifest["manifest_revision"]),
-                "published_at": int(manifest["published_at"]),
-                "version": target_version,
-            }
+            for verified_ch, _verified_url, verified_manifest in verified_candidates:
+                ledger[verified_ch] = {
+                    "revision": int(verified_manifest["manifest_revision"]),
+                    "published_at": int(verified_manifest["published_at"]),
+                    "version": str(verified_manifest["version"]),
+                }
             state["last_succeeded_version"] = target_version
             self._save_state(state)
             self._write_status("succeeded", target_version=target_version, request_id=request_id)

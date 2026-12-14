@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import Body, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from chat_archive.server.browser_management import BrowserManagement
 from chat_archive.server.browser_routes import BrowserGate
-from chat_archive.server.update_service import ServerUpdateService
+from chat_archive.server.update_service import CheckTrigger, ServerUpdateService
 
 
 class ServerUpdatePreferencesRequest(BaseModel):
@@ -21,6 +21,23 @@ class ServerUpdatePreferencesRequest(BaseModel):
 
     auto_check_enabled: bool | None = None
     channel: Literal["stable", "preview"] | None = None
+
+
+class ServerUpdateCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: CheckTrigger = "manual"
+
+
+class ServerUpdatePostponeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(
+        min_length=5,
+        max_length=64,
+        pattern=r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$",
+    )
+    until: int | None = Field(default=None, ge=1)
 
 
 class ServerUpdateApplyRequest(BaseModel):
@@ -63,10 +80,25 @@ def register_bff_update_routes(
         )
 
     @app.post("/api/v1/remote/updates/check")
-    async def check_remote_updates(request: Request) -> dict[str, object]:
+    async def check_remote_updates(
+        request: Request,
+        body: ServerUpdateCheckRequest | None = Body(default=None),
+    ) -> dict[str, object]:
         gate.guard_origin(request)
         gate.require(request)
-        return await run_in_threadpool(update_service.check, manual=True)
+        trigger: CheckTrigger = "manual" if body is None else body.trigger
+        if trigger == "manual":
+            return await run_in_threadpool(update_service.check, manual=True)
+        return update_service.request_check(trigger=trigger)
+
+    @app.post("/api/v1/remote/updates/postpone")
+    def postpone_remote_update_reminder(
+        request: Request,
+        body: ServerUpdatePostponeRequest,
+    ) -> dict[str, object]:
+        gate.guard_origin(request)
+        gate.require(request)
+        return update_service.postpone(version=body.version, until=body.until)
 
     @app.post("/api/v1/remote/updates/apply", status_code=202)
     async def apply_remote_update(
@@ -95,6 +127,8 @@ def register_bff_update_routes(
 
 __all__ = [
     "ServerUpdateApplyRequest",
+    "ServerUpdateCheckRequest",
+    "ServerUpdatePostponeRequest",
     "ServerUpdatePreferencesRequest",
     "ServerUpdateRollbackRequest",
     "register_bff_update_routes",

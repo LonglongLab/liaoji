@@ -729,7 +729,7 @@ onBeforeUnmount(() => {
 
       <form
         v-if="reviewing"
-        class="stack"
+        class="stack agent-review"
         @submit.prevent="resolveAddition(true)"
       >
         <h2>新增聊天</h2>
@@ -1569,11 +1569,11 @@ onBeforeUnmount(() => {
 <style scoped>
 .stack { display: grid; gap: 12px; justify-items: start; min-width: 0; }
 .agent-controls, .agent-list-heading { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; }
-.agent-authorizations, .agent-service, .agent-scope-editor { width: min(100%, 48rem); }
+.agent-authorizations, .agent-service, .agent-scope-editor, .agent-review, .stack > .notice-warn { width: 100%; }
 .agent-service, .agent-grant, .agent-empty, .agent-scope-editor {
   border: 1px solid var(--rule);
-  border-radius: 12px;
-  background: var(--surface-pop);
+  border-radius: 14px;
+  background: var(--surface);
 }
 .agent-service { display: flex; align-items: center; gap: 10px; padding: 11px 14px; }
 .agent-service-meta { display: flex; flex-wrap: wrap; column-gap: 12px; align-items: center; margin-inline-end: auto; min-width: 0; }
@@ -1626,14 +1626,14 @@ onBeforeUnmount(() => {
   padding: 7px 10px;
   border: 1px solid var(--rule-soft);
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--surface-pop);
 }
 .agent-editor-account .app-select { min-width: 0; flex: 1; }
 .agent-editor-account-name { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .agent-scope-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .agent-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .agent-scope-choices label { display: flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; }
-.agent-scope-choices label { min-height: 50px; border: 1px solid var(--rule); border-radius: 9px; background: var(--surface); padding: 8px 12px; }
+.agent-scope-choices label { min-height: 50px; border: 1px solid var(--rule); border-radius: 9px; background: var(--surface-pop); padding: 8px 12px; }
 .agent-scope-choices label:has(:checked) { border-color: var(--accent-solid); background: var(--safe-bg); color: var(--accent-ink); }
 .agent-scope-choices input { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent-solid); }
 .agent-scope-note { margin: 0; color: var(--ink-soft); font-size: .85rem; }
@@ -1644,12 +1644,12 @@ onBeforeUnmount(() => {
 .agent-selected-chats li { display: flex; align-items: center; gap: 4px; max-width: 100%; padding-inline-start: 9px; border-radius: 8px; background: var(--surface-sunken); font-size: .85rem; overflow-wrap: anywhere; }
 .agent-all-scope { border: 1px solid var(--safe-border); border-radius: 10px; padding: 14px; background: var(--safe-bg); }
 .agent-all-scope p { margin: 4px 0 0; color: var(--ink-soft); }
-.agent-favorites-toggle { border: 1px solid var(--rule); border-radius: 10px; padding: 11px 12px; background: var(--surface); }
+.agent-favorites-toggle { border: 1px solid var(--rule); border-radius: 10px; padding: 11px 12px; background: var(--surface-pop); }
 .agent-favorites-label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .agent-favorites-label input { width: 18px; height: 18px; margin-top: 2px; flex: none; accent-color: var(--accent-solid); }
 .agent-favorites-label strong { display: block; font-size: .92rem; }
 .agent-favorites-label small { display: block; margin-top: 2px; color: var(--ink-soft); font-size: .82rem; }
-.agent-editor-footer { display: grid; gap: 8px; margin: 0 calc(-1 * var(--editor-padding)); padding: 12px var(--editor-padding); border-top: 1px solid var(--rule-soft); border-radius: 0 0 12px 12px; background: var(--surface-pop); }
+.agent-editor-footer { display: grid; gap: 8px; margin: 0 calc(-1 * var(--editor-padding)); padding: 12px var(--editor-padding); border-top: 1px solid var(--rule-soft); border-radius: 0 0 13px 13px; background: var(--surface); }
 .agent-editor-footer p { margin: 0; }
 .agent-editor-footer .agent-controls { justify-content: flex-end; }
 .agent-controls input { min-width: 0; max-width: 100%; }

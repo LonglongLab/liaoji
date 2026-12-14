@@ -520,6 +520,19 @@ export const canOpenRemoteWeb = (
   deployment === "local" &&
   capabilityState(deployment, states, "archive-status") !== "unsupported";
 
+/**
+ * 远程端主动检测与顶栏更新提醒仅在已认证且声明 `server-updates` 能力的
+ * 自托管 SQLite 远程部署上启用；冻结 PostgreSQL、未登录态与本机端均不挂载（PSU-2.327）。
+ */
+export const supportsRemoteUpdatePrompt = (
+  deployment: Deployment | null,
+  authState: string | null | undefined,
+  states: CapabilityStates,
+): boolean =>
+  deployment === "remote" &&
+  authState === "authenticated" &&
+  capabilityState(deployment, states, "server-updates") === "available";
+
 export interface WorkspaceShellMeta {
   readonly brandAriaLabel: string;
   readonly pillLabel: string;

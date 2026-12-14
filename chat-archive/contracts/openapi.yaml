@@ -1840,10 +1840,34 @@ paths:
     x-chat-archive-profiles: [self_hosted_sqlite]
     post:
       operationId: checkRemoteUpdates
-      summary: 立即向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位）
+      summary: 向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位，支持双渠道择优与节流自动触发）
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateCheckRequest" }
       responses:
         "200":
-          description: 最新检查结果与服务端更新状态
+          description: 不带请求体或 trigger=manual 时同步检查并返回最新状态；自动触发（startup/focus/visible/online）由后端复核开关与 5 分钟冷却后按需后台检查并立即返回当前状态（PSU-2.327）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/remote/updates/postpone:
+    x-chat-archive-deployments: [remote]
+    x-chat-archive-profiles: [self_hosted_sqlite]
+    post:
+      operationId: postponeRemoteUpdateReminder
+      summary: 暂缓指定服务端版本的网页弹窗提醒（最长 24 小时，跨浏览器设备同步，PSU-2.327）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePostponeRequest" }
+      responses:
+        "200":
+          description: 已持久化暂缓，返回当前服务端更新状态
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ServerUpdateStatus" }
@@ -7321,6 +7345,10 @@ components:
           enum: [stable, preview]
         auto_check_enabled: { type: boolean }
         available_version: { type: [string, "null"] }
+        offer_channel:
+          type: [string, "null"]
+          enum: [stable, preview, null]
+          description: 命中当前 available_version 的真实来源渠道（正式版或预览版，PSU-2.327）
         update_kind:
           type: [string, "null"]
           enum: [quick, full_host, full_cli, immutable_manual, null]
@@ -7336,6 +7364,17 @@ components:
         draining: { type: boolean }
         checked_at: { type: [integer, "null"] }
         next_check_at: { type: [integer, "null"] }
+        consecutive_check_failures:
+          type: integer
+          minimum: 0
+          description: 连续自动或手动更新检查失败次数（成功或未发布时归零，PSU-2.327）
+        postponed_version:
+          type: [string, "null"]
+          description: 当前 24 小时暂缓提醒的服务端版本号（PSU-2.327）
+        postponed_until:
+          type: [integer, "null"]
+          minimum: 1
+          description: 暂缓提醒截止的 Unix 毫秒时间戳（PSU-2.327）
         last_error_code: { type: [string, "null"] }
         manifest_state: { type: [string, "null"] }
         pre_upgrade_snapshot_at: { type: [integer, "null"] }

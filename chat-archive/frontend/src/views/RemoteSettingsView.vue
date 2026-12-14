@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
+import { useQuery } from "@tanstack/vue-query";
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { ArchiveApiError, type BrowserSessionSummary, type RemoteDeviceSummary } from "@/api/archiveApi";
+import { ArchiveApiError, type BrowserSessionSummary, type RemoteDeviceSummary, type ServerUpdateStatus } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
 import { workspaceKey } from "@/lib/workspaceContext";
 import AppShell from "@/components/AppShell.vue";
@@ -23,6 +24,7 @@ import ServerPairingCard from "@/components/ServerPairingCard.vue";
 import ServerUpdateSettingsPanel from "@/components/ServerUpdateSettingsPanel.vue";
 import { capabilityState } from "@/lib/capabilities";
 import { recordBrowserClientInfo } from "@/lib/browserClientInfo";
+import { remoteReminderVersion } from "@/lib/remoteUpdateReminder";
 import { errorMessage } from "@/utils/errors";
 import { formatDateTimeSeparator } from "@/utils/time";
 import { useCapabilityStore } from "@/stores/capabilities";
@@ -61,6 +63,17 @@ const hasObjectStorage = computed(() => stateOf("object-storage-config") !== "un
 const hasRemoteBackup = computed(() => stateOf("remote-backup") !== "unsupported");
 const hasStorageOrBackup = computed(() => hasObjectStorage.value || hasRemoteBackup.value);
 const hasServerUpdates = computed(() => stateOf("server-updates") !== "unsupported");
+
+const serverUpdateStatusQuery = useQuery({
+  queryKey: ["remote-server-updates-status"] as const,
+  queryFn: (): Promise<ServerUpdateStatus> => api.getRemoteUpdateStatus(),
+  enabled: computed(() => hasServerUpdates.value && typeof api.getRemoteUpdateStatus === "function"),
+  retry: false,
+  staleTime: 30_000,
+});
+const serverUpdateBadgeVersion = computed(() =>
+  hasServerUpdates.value ? remoteReminderVersion(serverUpdateStatusQuery.data.value) : null,
+);
 
 const groups = computed<GroupDefinition[]>(() => [
   { id: "security", label: "登录与安全" },
@@ -442,7 +455,12 @@ const disableTotp = async (): Promise<void> => {
           type="button"
           @click="go(group.id)"
         >
-          {{ group.label }}
+          {{ group.label }}<span
+            v-if="group.id === 'about' && serverUpdateBadgeVersion !== null"
+            class="remote-settings-update-dot"
+            data-testid="remote-settings-update-dot"
+            aria-hidden="true"
+          />
         </button>
       </nav>
       <div class="settings-workspace">
@@ -528,7 +546,13 @@ const disableTotp = async (): Promise<void> => {
                   <small v-else-if="group.id === 'appearance'">页面风格与深浅模式</small>
                   <small v-else-if="group.id === 'ai'">{{ aiEntrySummary }}</small>
                   <small v-else-if="group.id === 'sync-backup'">{{ syncBackupEntrySummary }}</small>
-                  <small v-else-if="group.id === 'about'">{{ hasServerUpdates ? '服务更新、版本与开源答谢' : '版本、许可证与答谢' }}</small>
+                  <small v-else-if="group.id === 'about'">
+                    {{ serverUpdateBadgeVersion !== null
+                      ? `发现新版本 v${serverUpdateBadgeVersion}`
+                      : hasServerUpdates
+                        ? '服务更新、版本与开源答谢'
+                        : '版本、许可证与答谢' }}
+                  </small>
                 </span><span
                   class="remote-settings-chevron"
                   aria-hidden="true"
@@ -801,7 +825,7 @@ const disableTotp = async (): Promise<void> => {
           <div
             v-if="selectedGroup === 'ai' && hasAgentAccess"
             id="agent-access"
-            class="remote-settings-section"
+            class="settings-group remote-settings-section"
           >
             <AgentAccessSection
               :local="false"
@@ -1114,11 +1138,10 @@ const disableTotp = async (): Promise<void> => {
 }
 .remote-pairing-panel {
   box-sizing: border-box;
-  max-width: 640px;
   padding: 20px 24px;
   border: 1px solid var(--rule);
-  border-radius: 18px;
-  background: var(--surface-pop);
+  border-radius: 14px;
+  background: var(--surface);
 }
 .remote-pairing-panel .settings-list {
   border: 0;
@@ -1159,6 +1182,15 @@ const disableTotp = async (): Promise<void> => {
 }
 .remote-pairing-panel .remote-device-state {
   flex: none;
+}
+.remote-settings-update-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+  vertical-align: middle;
 }
 @media (max-width: 600px) {
   .remote-pairing-panel {

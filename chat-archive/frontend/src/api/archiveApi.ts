@@ -468,7 +468,8 @@ export interface ArchiveApi {
   rebuildRemoteSemanticIndex(input?: SemanticRebuildRequest): Promise<SemanticStatus>;
   getRemoteUpdateStatus(): Promise<ServerUpdateStatus>;
   updateRemoteUpdatePreferences(input: ServerUpdatePreferencesRequest): Promise<ServerUpdateStatus>;
-  checkRemoteUpdates(): Promise<ServerUpdateStatus>;
+  checkRemoteUpdates(trigger?: UpdateCheckTrigger): Promise<ServerUpdateStatus>;
+  postponeRemoteUpdateReminder(version: string, until?: number): Promise<ServerUpdateStatus>;
   applyRemoteUpdate(input: ServerUpdateApplyRequest): Promise<ServerUpdateStatus>;
   rollbackRemoteUpdate(input: ServerUpdateRollbackRequest): Promise<ServerUpdateStatus>;
   localSemanticSearch(
@@ -1843,9 +1844,20 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
         }),
       );
     },
-    async checkRemoteUpdates() {
+    async checkRemoteUpdates(trigger) {
       return unwrap(
-        await client.POST("/api/v1/remote/updates/check", { headers: requestHeaders() }),
+        await client.POST("/api/v1/remote/updates/check", {
+          ...(trigger === undefined ? {} : { body: { trigger } }),
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async postponeRemoteUpdateReminder(version, until) {
+      return unwrap(
+        await client.POST("/api/v1/remote/updates/postpone", {
+          body: { version, ...(until === undefined ? {} : { until }) },
+          headers: requestHeaders(),
+        }),
       );
     },
     async applyRemoteUpdate(input) {

@@ -6,10 +6,18 @@ import { ArchiveApiError, type ServerUpdateApplyRequest, type ServerUpdateStatus
 import { useArchiveApi } from "@/api/injection";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
+import SettingsTip from "@/components/SettingsTip.vue";
 import UpdateDownloadProgressBar from "@/components/UpdateDownloadProgressBar.vue";
 import type { ServerManagementHandle } from "@/components/serverManagement";
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
+import {
+  describeServerAutoCheckFailure,
+  describeServerAutoCheckSchedule,
+  describeServerUpdatePhase,
+  formatServerHostUpdaterLabel,
+  formatServerRuntimeModeLabel,
+} from "@/lib/remoteUpdateReminder";
 import {
   announceServerVersionReload,
   consumePostReloadVersion,
@@ -67,47 +75,21 @@ type PendingDialog =
 const pendingDialog = ref<PendingDialog | null>(null);
 const proofRef = ref<ServerManagementHandle | null>(null);
 
-const runtimeModeLabel = computed(() => {
-  const mode = status.value?.runtime_mode;
-  if (mode === "app_layer") return "支持应用层热更新";
-  if (mode === "immutable_locked") return "不可变镜像已锁定";
-  return "完整镜像模式";
-});
-
-const HOST_UPDATER_LABELS: Record<ServerUpdateStatus["host_updater"]["state"], string> = {
-  unavailable: "未启用",
-  idle: "已启用 · 空闲",
-  requested: "已触发 · 等待执行",
-  checking: "正在核验官方清单",
-  pulling: "正在拉取新镜像",
-  restarting: "正在重建容器",
-  verifying: "正在核验服务健康",
-  succeeded: "上次升级成功",
-  failed: "上次升级失败",
-};
-
-const hostUpdaterLabel = computed(() => {
-  const host = status.value?.host_updater;
-  return host !== undefined && host.available ? HOST_UPDATER_LABELS[host.state] : "未启用（可选）";
-});
-
-const phaseNotice = computed(() => {
-  const current = status.value;
-  if (current === null) return null;
-  if (current.phase === "snapshotting") return "正在创建升级前数据库快照。";
-  if (current.phase === "draining" || current.phase === "restarting") {
-    return "正在切换新版本并重启服务，完成后将自动刷新页面。";
-  }
-  if (current.phase === "host_upgrading") {
-    return `宿主机助手正在执行升级：${hostUpdaterLabel.value}。`;
-  }
-  return null;
-});
+const runtimeModeLabel = computed(() => formatServerRuntimeModeLabel(status.value?.runtime_mode));
+const hostUpdaterLabel = computed(() => formatServerHostUpdaterLabel(status.value?.host_updater));
+const phaseNotice = computed(() => describeServerUpdatePhase(status.value, hostUpdaterLabel.value));
 
 const offerSizeLabel = computed(() => {
   const size = status.value?.offer_size ?? null;
   return size !== null && size > 0 ? formatBytes(size) : null;
 });
+
+const offerChannelBadge = computed(() => {
+  const ch = status.value?.offer_channel;
+  return ch === "preview" ? "预览版" : ch === "stable" ? "正式版" : null;
+});
+const autoCheckFailureText = computed(() => describeServerAutoCheckFailure(status.value));
+const autoCheckScheduleText = computed(() => describeServerAutoCheckSchedule(status.value));
 
 const hasUpdate = computed(() => status.value?.available_version !== null && status.value?.available_version !== undefined);
 const isApplying = computed(() => status.value !== null && ACTIVE_PHASES.has(status.value.phase) && status.value.phase !== "checking");
@@ -119,6 +101,11 @@ const channelUnpublished = computed(
     actionError.value === null &&
     actionMessage.value === null &&
     phaseNotice.value === null,
+);
+const channelUnpublishedText = computed(() =>
+  status.value?.channel === "preview"
+    ? "当前暂未发布可用的更新清单，请稍后再试。"
+    : "当前暂未发布正式版清单，可开启「接收预览版」或稍后再试。",
 );
 
 const triggerReload = (): void => {
@@ -204,28 +191,69 @@ const checkNow = async (): Promise<void> => {
 const toggleAutoCheck = async (event: Event): Promise<void> => {
   const target = event.target as HTMLInputElement;
   if (busy.value || status.value === null) return;
+  const previous = status.value.auto_check_enabled;
+  const nextEnabled = target.checked;
   busy.value = true;
   actionError.value = null;
+  actionMessage.value = null;
+  let savedPreference = false;
   try {
-    await api.updateRemoteUpdatePreferences({ auto_check_enabled: target.checked });
-    await statusQuery.refetch();
+    const saved = await api.updateRemoteUpdatePreferences({ auto_check_enabled: nextEnabled });
+    savedPreference = true;
+    queryClient.setQueryData(STATUS_QUERY_KEY, saved);
+    if (!previous && nextEnabled && saved.configured) {
+      const checked = await api.checkRemoteUpdates();
+      queryClient.setQueryData(STATUS_QUERY_KEY, checked);
+    } else {
+      await statusQuery.refetch();
+    }
   } catch (error: unknown) {
-    actionError.value = errorMessage(error, "保存更新偏好失败。");
+    if (!savedPreference) {
+      target.checked = previous;
+      actionError.value = errorMessage(error, "保存更新偏好失败。");
+    } else {
+      actionError.value = "设置已保存，暂时无法检查新版本。请稍后重试。";
+      try {
+        const refreshed = await api.getRemoteUpdateStatus();
+        queryClient.setQueryData(STATUS_QUERY_KEY, refreshed);
+      } catch {
+        // Keep the saved preference error if refreshing status also fails.
+      }
+    }
   } finally {
     busy.value = false;
   }
 };
 
-const selectChannel = async (channel: "stable" | "preview"): Promise<void> => {
-  if (busy.value || status.value === null || status.value.channel === channel) return;
+const togglePreview = async (event: Event): Promise<void> => {
+  const target = event.target as HTMLInputElement;
+  if (busy.value || status.value === null) return;
+  const nextChannel: "stable" | "preview" = target.checked ? "preview" : "stable";
+  if (status.value.channel === nextChannel) return;
+  const previousChecked = status.value.channel === "preview";
   busy.value = true;
   actionError.value = null;
   actionMessage.value = null;
+  let savedChannel = false;
   try {
-    const updated = await api.updateRemoteUpdatePreferences({ channel });
-    queryClient.setQueryData(STATUS_QUERY_KEY, updated);
+    const saved = await api.updateRemoteUpdatePreferences({ channel: nextChannel });
+    savedChannel = true;
+    queryClient.setQueryData(STATUS_QUERY_KEY, saved);
+    const checked = await api.checkRemoteUpdates();
+    queryClient.setQueryData(STATUS_QUERY_KEY, checked);
   } catch (error: unknown) {
-    actionError.value = errorMessage(error, "切换更新渠道失败。");
+    if (!savedChannel) {
+      target.checked = previousChecked;
+      actionError.value = errorMessage(error, "切换更新偏好失败。");
+    } else {
+      actionError.value = "渠道已保存，暂时无法检查新版本。请稍后重试。";
+      try {
+        const refreshed = await api.getRemoteUpdateStatus();
+        queryClient.setQueryData(STATUS_QUERY_KEY, refreshed);
+      } catch {
+        // Keep the saved channel error if refreshing status also fails.
+      }
+    }
   } finally {
     busy.value = false;
   }
@@ -322,7 +350,7 @@ const confirmPendingAction = async (): Promise<void> => {
         </template>
       </AppNotice>
       <AppNotice v-if="channelUnpublished" tone="info" layout="inline" data-testid="server-update-channel-unpublished">
-        当前渠道暂未发布更新清单，可切换其他渠道或稍后再试。
+        {{ channelUnpublishedText }}
       </AppNotice>
       <AppNotice v-if="phaseNotice !== null" tone="info" layout="callout" title="更新进行中" data-testid="server-update-phase">
         {{ phaseNotice }}
@@ -342,8 +370,26 @@ const confirmPendingAction = async (): Promise<void> => {
       <div class="settings-list">
         <div class="settings-row">
           <div class="settings-row-main">
-            <div class="settings-row-title">当前服务版本</div>
-            <div class="settings-row-sub">底座版本 v{{ status.builtin_version }} · {{ runtimeModeLabel }}</div>
+            <div class="settings-row-title">
+              <span>当前服务版本</span>
+              <SettingsTip
+                v-if="autoCheckScheduleText !== null"
+                label="自动检查"
+              >
+                <span data-testid="server-auto-check-schedule">{{ autoCheckScheduleText }}</span>
+                开启后每 30 分钟左右检查一次，打开或切回网页时也会按需补查。
+              </SettingsTip>
+            </div>
+            <div class="settings-row-sub">
+              底座版本 v{{ status.builtin_version }} · {{ runtimeModeLabel }} · {{ status.channel === "preview" ? "接收正式版和预览版" : "仅接收正式版" }}
+            </div>
+            <div
+              v-if="autoCheckFailureText !== null"
+              class="settings-row-sub"
+              data-testid="server-auto-check-failure"
+            >
+              {{ autoCheckFailureText }}
+            </div>
           </div>
           <div class="settings-row-trail">
             <span class="status-badge is-neutral" data-testid="server-current-version">v{{ status.current_version }}</span>
@@ -372,14 +418,21 @@ const confirmPendingAction = async (): Promise<void> => {
 
         <div class="settings-row">
           <div class="settings-row-main">
-            <div class="settings-row-title">每日自动检查更新</div>
+            <div class="settings-row-title">
+              <label for="server-update-auto-check">有新版本时提醒我</label>
+              <SettingsTip label="提醒说明">
+                开启后服务端每 30 分钟左右自动检查，打开网页时也会按需补查。
+                关闭后只在手动点「立即检查更新」时联网检查，绝不静默安装。
+              </SettingsTip>
+            </div>
             <div class="settings-row-sub">仅检查并提醒，绝不静默安装。</div>
           </div>
           <div class="settings-row-trail">
             <input
+              id="server-update-auto-check"
               class="settings-switch"
               type="checkbox"
-              aria-label="每日自动检查更新"
+              aria-label="有新版本时提醒我"
               :checked="status.auto_check_enabled"
               :disabled="busy"
               data-testid="server-update-auto-check"
@@ -390,33 +443,35 @@ const confirmPendingAction = async (): Promise<void> => {
 
         <div class="settings-row">
           <div class="settings-row-main">
-            <div class="settings-row-title">更新渠道</div>
-            <div class="settings-row-sub">预览版含最新改进，正式版更稳定。</div>
+            <div class="settings-row-title">
+              <label for="server-update-preview">接收预览版</label>
+            </div>
+            <div class="settings-row-sub">
+              同时接收正式版和预览版，优先更新到更高版本。预览版可能不稳定；关闭后不会降级。
+            </div>
           </div>
           <div class="settings-row-trail">
-            <div class="server-update-channels" role="group" aria-label="更新渠道">
-              <button
-                type="button"
-                class="server-channel-btn"
-                :class="{ 'is-active': status.channel === 'stable' }"
-                :disabled="busy || isApplying"
-                data-testid="server-channel-stable"
-                @click="selectChannel('stable')"
-              >正式版</button>
-              <button
-                type="button"
-                class="server-channel-btn"
-                :class="{ 'is-active': status.channel === 'preview' }"
-                :disabled="busy || isApplying"
-                data-testid="server-channel-preview"
-                @click="selectChannel('preview')"
-              >预览版</button>
-            </div>
+            <input
+              id="server-update-preview"
+              class="settings-switch"
+              type="checkbox"
+              aria-label="接收预览版"
+              :checked="status.channel === 'preview'"
+              :disabled="busy || isApplying"
+              data-testid="server-channel-preview-switch"
+              @change="togglePreview"
+            >
           </div>
         </div>
       </div>
 
-      <AppNotice v-if="hasUpdate && status.update_kind === 'quick'" tone="info" layout="callout" :title="`发现新版本 v${status.available_version}`" data-testid="server-update-offer-quick">
+      <AppNotice
+        v-if="hasUpdate && status.update_kind === 'quick'"
+        tone="info"
+        layout="callout"
+        :title="`发现新版本 v${status.available_version}${offerChannelBadge ? `（${offerChannelBadge}）` : ''}`"
+        data-testid="server-update-offer-quick"
+      >
         <p v-if="status.release_notes_summary">{{ status.release_notes_summary }}</p>
         <p>支持应用层快速热更新{{ offerSizeLabel ? `（约 ${offerSizeLabel}）` : "" }}。更新前会自动备份数据库。</p>
         <template #actions>
@@ -426,7 +481,13 @@ const confirmPendingAction = async (): Promise<void> => {
         </template>
       </AppNotice>
 
-      <AppNotice v-else-if="hasUpdate && status.update_kind === 'full_host'" tone="info" layout="callout" :title="`发现完整镜像更新 v${status.available_version}`" data-testid="server-update-offer-full-host">
+      <AppNotice
+        v-else-if="hasUpdate && status.update_kind === 'full_host'"
+        tone="info"
+        layout="callout"
+        :title="`发现完整镜像更新 v${status.available_version}${offerChannelBadge ? `（${offerChannelBadge}）` : ''}`"
+        data-testid="server-update-offer-full-host"
+      >
         <p v-if="status.release_notes_summary">{{ status.release_notes_summary }}</p>
         <p>此版本更新了基础运行环境。将由宿主机受限助手拉取签名镜像。</p>
         <template #actions>
@@ -436,7 +497,13 @@ const confirmPendingAction = async (): Promise<void> => {
         </template>
       </AppNotice>
 
-      <AppNotice v-else-if="hasUpdate && status.update_kind === 'full_cli'" tone="amber" layout="callout" :title="`发现完整镜像更新 v${status.available_version}`" data-testid="server-update-offer-full-cli">
+      <AppNotice
+        v-else-if="hasUpdate && status.update_kind === 'full_cli'"
+        tone="amber"
+        layout="callout"
+        :title="`发现完整镜像更新 v${status.available_version}${offerChannelBadge ? `（${offerChannelBadge}）` : ''}`"
+        data-testid="server-update-offer-full-cli"
+      >
         <p>此版本更新了基础运行环境。请在服务器终端运行下方升级命令。</p>
         <code class="server-update-command">{{ status.upgrade_command }}</code>
         <template #actions>
@@ -537,37 +604,6 @@ const confirmPendingAction = async (): Promise<void> => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.server-update-channels {
-  display: inline-flex;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-btn);
-  background: var(--surface-sunken);
-}
-
-.server-channel-btn {
-  padding: 5px 12px;
-  border: 0;
-  border-radius: calc(var(--radius-btn) - 2px);
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.server-channel-btn.is-active {
-  background: var(--surface);
-  color: var(--ink-strong);
-  font-weight: 600;
-}
-
-.server-channel-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .server-update-command {

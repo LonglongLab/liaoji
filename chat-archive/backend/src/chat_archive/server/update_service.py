@@ -67,9 +67,13 @@ from chat_archive.tls_context import client_context
 from chat_archive.version import SERVER_VERSION
 
 RESTART_EXIT_CODE = 75
-DAILY_CHECK_INTERVAL_SECONDS = 86_400
+AUTO_CHECK_INTERVAL_SECONDS = 30 * 60
+DAILY_CHECK_INTERVAL_SECONDS = AUTO_CHECK_INTERVAL_SECONDS
+RECOVERY_COOLDOWN_SECONDS = 5 * 60
+POSTPONE_MS = 24 * 60 * 60 * 1000
 DEFAULT_INITIAL_CHECK_DELAY_SECONDS = 60.0
-_BACKOFF_SECONDS = (300, 1_800, 7_200, 21_600)
+_BACKOFF_SECONDS = (60, 300, 900, 1_800)
+_MAX_WAIT_SLICE_SECONDS = 60.0
 MAX_PRE_UPGRADE_SNAPSHOTS = 3
 DEFAULT_SNAPSHOT_HEADROOM_BYTES = 128 * 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -94,6 +98,7 @@ _HOST_STATUS_STATES = frozenset(
 )
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
 _FORBIDDEN_LAYER_SUFFIXES = (
     ".so",
     ".dll",
@@ -136,6 +141,16 @@ UpdatePhase = Literal[
     "host_upgrading",
 ]
 ApplyMode = Literal["auto", "quick", "host_full"]
+CheckTrigger = Literal["manual", "startup", "focus", "visible", "online"]
+_AUTO_CHECK_TRIGGERS = frozenset({"startup", "focus", "visible", "online"})
+
+
+class _CheckTicket:
+    def __init__(self, generation: int) -> None:
+        self.generation = generation
+        self.done = False
+        self.status: dict[str, object] | None = None
+        self.error: ArchiveError | None = None
 
 FetchBytesFn = Callable[[str, int], bytes]
 StreamDownloadFn = Callable[[str, Path, int, Callable[[int, int | None], None]], str]
@@ -687,10 +702,16 @@ class ServerUpdateService:
         self._async_apply = async_apply
 
         self._lock = threading.RLock()
+        self._check_cond = threading.Condition(self._lock)
+        self._check_ticket: _CheckTicket | None = None
+        self._preference_generation = 0
+        self._last_attempt_at: float | None = None
+        self._explicit_wake = False
         self._phase: UpdatePhase = "idle"
         self._draining = False
         self._progress: _DownloadProgressTracker | None = None
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._checker_thread: threading.Thread | None = None
         self._apply_thread: threading.Thread | None = None
         self._consecutive_failures = 0
@@ -736,6 +757,8 @@ class ServerUpdateService:
             "failed_versions": [],
             "pre_upgrade_snapshot_at": None,
             "schema_max_by_layer": {},
+            "postponed_version": None,
+            "postponed_until": None,
         }
 
     def _load_state(self) -> dict[str, Any]:
@@ -936,22 +959,55 @@ class ServerUpdateService:
                     return "schema_migrated"
         return None
 
+    @staticmethod
+    def _offer_matches_preference(offer: Mapping[str, Any], preference: str) -> bool:
+        offer_ch = offer.get("channel")
+        if preference == "preview":
+            return offer_ch in {"stable", "preview"}
+        return offer_ch == "stable"
+
+    def _active_postpone(self) -> tuple[str | None, int | None]:
+        version = self._state.get("postponed_version")
+        until = self._state.get("postponed_until")
+        now_ms = int(self._clock() * 1000)
+        if (
+            isinstance(version, str)
+            and type(until) is int
+            and 0 < until - now_ms <= POSTPONE_MS
+        ):
+            return version, until
+        return None, None
+
     def _classify_offer(
         self,
         offer: Mapping[str, Any] | None,
         host_updater: Mapping[str, object],
-    ) -> tuple[str | None, UpdateKind | None, int | None, str | None, str | None]:
+    ) -> tuple[
+        str | None,
+        UpdateChannel | None,
+        UpdateKind | None,
+        int | None,
+        str | None,
+        str | None,
+    ]:
         if offer is None:
-            return None, None, None, None, None
+            return None, None, None, None, None, None
         version = offer.get("version")
         if not isinstance(version, str):
-            return None, None, None, None, None
+            return None, None, None, None, None, None
+        failed_versions = self._state.get("failed_versions", [])
+        if isinstance(failed_versions, list) and version in failed_versions:
+            return None, None, None, None, None, None
         try:
             if parse_semver_key(version) <= parse_semver_key(self._current_version):
-                return None, None, None, None, None
+                return None, None, None, None, None, None
         except ValueError:
-            return None, None, None, None, None
+            return None, None, None, None, None, None
 
+        raw_channel = offer.get("channel")
+        offer_channel: UpdateChannel | None = (
+            cast(UpdateChannel, raw_channel) if raw_channel in {"stable", "preview"} else None
+        )
         notes = offer.get("release_notes_summary")
         summary = notes if isinstance(notes, str) else None
         src = offer.get("source_url")
@@ -969,7 +1025,7 @@ class ServerUpdateService:
         min_boot = layer.get("min_boot_protocol")
 
         if self._runtime.immutable_locked:
-            return version, "immutable_manual", offer_size, summary, source_url
+            return version, offer_channel, "immutable_manual", offer_size, summary, source_url
         if (
             self._runtime.runtime_mode == "app_layer"
             and self._runtime.runtime_id is not None
@@ -977,10 +1033,10 @@ class ServerUpdateService:
             and type(min_boot) is int
             and min_boot <= self._runtime.boot_protocol
         ):
-            return version, "quick", offer_size, summary, source_url
+            return version, offer_channel, "quick", offer_size, summary, source_url
         if bool(host_updater.get("available")):
-            return version, "full_host", offer_size, summary, source_url
-        return version, "full_cli", offer_size, summary, source_url
+            return version, offer_channel, "full_host", offer_size, summary, source_url
+        return version, offer_channel, "full_cli", offer_size, summary, source_url
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -988,14 +1044,21 @@ class ServerUpdateService:
             host_updater = self._host_updater_status()
             raw_offer = self._state.get("last_offer")
             offer = cast(dict[str, Any], raw_offer) if isinstance(raw_offer, dict) else None
-            # Only surface offer matching the currently selected channel.
-            if offer is not None and offer.get("channel") != self._state["channel"]:
+            preference = cast(str, self._state["channel"])
+            # Stable preference only surfaces stable offers; preview opt-in surfaces both.
+            if offer is not None and not self._offer_matches_preference(offer, preference):
                 offer = None
-            available_version, update_kind, offer_size, notes, source_url = self._classify_offer(
-                offer, host_updater
-            )
+            (
+                available_version,
+                offer_channel,
+                update_kind,
+                offer_size,
+                notes,
+                source_url,
+            ) = self._classify_offer(offer, host_updater)
             previous_version = self._previous_target_version()
             rollback_blocked = self._compute_rollback_blocked_reason(previous_version)
+            postponed_version, postponed_until = self._active_postpone()
             phase = self._phase
             if phase == "idle" and host_updater["state"] in {
                 "requested",
@@ -1006,7 +1069,7 @@ class ServerUpdateService:
             }:
                 phase = "host_upgrading"
             return {
-                "configured": True,
+                "configured": bool(self._runtime.channels and self._runtime.public_keys),
                 "current_version": self._current_version,
                 "builtin_version": self._runtime.builtin_version,
                 "runtime_mode": self._runtime.runtime_mode,
@@ -1014,6 +1077,7 @@ class ServerUpdateService:
                 "channel": self._state["channel"],
                 "auto_check_enabled": bool(self._state["auto_check_enabled"]),
                 "available_version": available_version,
+                "offer_channel": offer_channel,
                 "update_kind": update_kind,
                 "offer_size": offer_size,
                 "release_notes_summary": notes,
@@ -1025,6 +1089,9 @@ class ServerUpdateService:
                 "draining": self._draining,
                 "checked_at": self._state.get("checked_at"),
                 "next_check_at": self._state.get("next_check_at"),
+                "consecutive_check_failures": self._consecutive_failures,
+                "postponed_version": postponed_version,
+                "postponed_until": postponed_until,
                 "last_error_code": self._state.get("last_error_code"),
                 "manifest_state": self._state.get("manifest_state"),
                 "pre_upgrade_snapshot_at": self._state.get("pre_upgrade_snapshot_at"),
@@ -1042,24 +1109,61 @@ class ServerUpdateService:
         channel: UpdateChannel | None = None,
     ) -> dict[str, object]:
         with self._lock:
+            now = int(self._clock())
+            was_enabled = bool(self._state["auto_check_enabled"])
             changed_channel = False
+            just_enabled = False
             if auto_check_enabled is not None:
-                self._state["auto_check_enabled"] = bool(auto_check_enabled)
-                if not auto_check_enabled:
+                enabled = bool(auto_check_enabled)
+                self._state["auto_check_enabled"] = enabled
+                if not enabled:
                     self._state["next_check_at"] = None
+                elif not was_enabled:
+                    just_enabled = True
             if channel is not None:
                 if channel not in {"stable", "preview"}:
                     raise ArchiveError(ErrorCode.QUERY_INVALID)
                 if channel != self._state["channel"]:
                     self._state["channel"] = channel
-                    self._state["last_offer"] = None
+                    self._preference_generation += 1
+                    raw_offer = self._state.get("last_offer")
+                    if not isinstance(raw_offer, dict) or not self._offer_matches_preference(
+                        cast(dict[str, Any], raw_offer), channel
+                    ):
+                        self._state["last_offer"] = None
                     self._state["manifest_state"] = None
                     self._state["last_error_code"] = None
+                    self._last_attempt_at = None
                     changed_channel = True
-            if self._state["auto_check_enabled"] and (
+            if just_enabled:
+                self._last_attempt_at = None
+                self._state["next_check_at"] = now
+            elif self._state["auto_check_enabled"] and (
                 self._state["next_check_at"] is None or changed_channel
             ):
-                self._state["next_check_at"] = int(self._clock()) + DAILY_CHECK_INTERVAL_SECONDS
+                self._state["next_check_at"] = now if changed_channel else now + AUTO_CHECK_INTERVAL_SECONDS
+            self._save_state()
+            should_wake = bool(self._state["auto_check_enabled"]) and (just_enabled or changed_channel)
+            if should_wake:
+                self._explicit_wake = True
+                self._wake_event.set()
+            elif not self._state["auto_check_enabled"]:
+                self._wake_event.set()
+            return self.status()
+
+    def postpone(self, *, version: str, until: int | None = None) -> dict[str, object]:
+        if _VERSION_RE.fullmatch(version) is None:
+            raise ArchiveError(ErrorCode.QUERY_INVALID)
+        with self._lock:
+            now_ms = int(self._clock() * 1000)
+            max_deadline = now_ms + POSTPONE_MS
+            deadline = max_deadline if until is None else min(until, max_deadline)
+            if deadline <= now_ms:
+                self._state["postponed_version"] = None
+                self._state["postponed_until"] = None
+            else:
+                self._state["postponed_version"] = version
+                self._state["postponed_until"] = deadline
             self._save_state()
             return self.status()
 
@@ -1084,62 +1188,198 @@ class ServerUpdateService:
         if failed:
             idx = min(self._consecutive_failures - 1, len(_BACKOFF_SECONDS) - 1)
             return now + _BACKOFF_SECONDS[max(idx, 0)]
-        jitter = secrets.randbelow(int(DAILY_CHECK_INTERVAL_SECONDS * 0.2) + 1)
-        return now + DAILY_CHECK_INTERVAL_SECONDS + jitter
+        jitter = secrets.randbelow(int(AUTO_CHECK_INTERVAL_SECONDS * 0.2) + 1)
+        return now + AUTO_CHECK_INTERVAL_SECONDS + jitter
+
+    def _run_async_auto_check(self) -> None:
+        if self._stop_event.is_set():
+            return
+        try:
+            self.check(manual=False)
+        except Exception:
+            logging.getLogger(__name__).debug("triggered auto update check failed", exc_info=True)
+
+    def request_check(self, *, trigger: CheckTrigger = "manual") -> dict[str, object]:
+        if trigger == "manual":
+            return self.check(manual=True)
+        if trigger not in _AUTO_CHECK_TRIGGERS:
+            raise ArchiveError(ErrorCode.QUERY_INVALID)
+        spawn_oneshot = False
+        with self._lock:
+            if not self._state.get("auto_check_enabled", True):
+                return self.status()
+            if not self._runtime.channels:
+                return self.status()
+            if self._phase != "idle" or self._check_ticket is not None:
+                return self.status()
+            now = self._clock()
+            last_at = self._last_attempt_at
+            if last_at is None:
+                persisted_checked = self._state.get("checked_at")
+                if isinstance(persisted_checked, (int, float)) and not isinstance(persisted_checked, bool):
+                    last_at = float(persisted_checked)
+            if last_at is not None and 0.0 <= (now - last_at) < RECOVERY_COOLDOWN_SECONDS:
+                return self.status()
+            self._last_attempt_at = now
+            self._state["next_check_at"] = int(now)
+            if self._checker_thread is not None and self._checker_thread.is_alive():
+                self._explicit_wake = True
+                self._wake_event.set()
+            else:
+                spawn_oneshot = True
+            snapshot = self.status()
+        if spawn_oneshot:
+            threading.Thread(
+                target=self._run_async_auto_check,
+                name=f"chat-archive-server-update-check-{trigger}",
+                daemon=True,
+            ).start()
+        return snapshot
 
     def check(self, *, manual: bool = True) -> dict[str, object]:
-        with self._lock:
-            if self._phase not in {"idle", "checking"}:
-                if manual:
-                    raise ArchiveError(ErrorCode.UPDATE_IN_PROGRESS)
-                return self.status()
-            channel = cast(UpdateChannel, self._state["channel"])
-            url = self._runtime.channels.get(channel)
-            if not url:
-                raise ArchiveError(ErrorCode.UPDATE_NOT_CONFIGURED)
-            previous_entry = self._ledger_entry_for(channel)
-            self._phase = "checking"
+        while True:
+            with self._lock:
+                if self._phase not in {"idle", "checking"}:
+                    if manual:
+                        raise ArchiveError(ErrorCode.UPDATE_IN_PROGRESS)
+                    return self.status()
+                in_flight = self._check_ticket
+                if in_flight is not None:
+                    if not manual:
+                        return self.status()
+                    while not in_flight.done:
+                        self._check_cond.wait()
+                    if in_flight.generation == self._preference_generation:
+                        if in_flight.error is not None:
+                            raise in_flight.error
+                        if in_flight.status is not None:
+                            return in_flight.status
+                        return self.status()
+                    # Channel changed while the previous check was in flight; re-run for the new channel.
+                    continue
+
+                preference = cast(UpdateChannel, self._state["channel"])
+                channels_to_check: tuple[UpdateChannel, ...] = (
+                    ("stable", "preview") if preference == "preview" else ("stable",)
+                )
+                targets: list[tuple[UpdateChannel, str, VerifiedChannelLedgerEntry | None]] = []
+                for ch in channels_to_check:
+                    url = self._runtime.channels.get(ch)
+                    if url:
+                        targets.append((ch, url, self._ledger_entry_for(ch)))
+                if not targets:
+                    raise ArchiveError(ErrorCode.UPDATE_NOT_CONFIGURED)
+
+                generation = self._preference_generation
+                ticket = _CheckTicket(generation)
+                self._check_ticket = ticket
+                self._phase = "checking"
+                self._last_attempt_at = self._clock()
+                break
 
         now = int(self._clock())
+        verified: list[tuple[UpdateChannel, dict[str, Any], VerifiedChannelLedgerEntry]] = []
+        failures: list[tuple[UpdateChannel, str, ErrorCode]] = []
+        unpublished_count = 0
+
         try:
-            payload = self._fetch_bytes(url, MAX_SERVER_MANIFEST_BYTES)
-            document, next_entry = verify_server_update_manifest_bytes(
-                payload,
-                public_keys=self._runtime.public_keys,
-                channel=channel,
-                url=url,
-                now=now,
-                previous=previous_entry,
-            )
-        except ServerManifestError as exc:
-            reason = str(exc)
-            error_code = (
-                ErrorCode.UPDATE_SIGNATURE_INVALID
-                if reason == "signature_invalid"
-                else ErrorCode.UPDATE_MANIFEST_INVALID
-            )
+            for ch, url, previous_entry in targets:
+                try:
+                    payload = self._fetch_bytes(url, MAX_SERVER_MANIFEST_BYTES)
+                    document, next_entry = verify_server_update_manifest_bytes(
+                        payload,
+                        public_keys=self._runtime.public_keys,
+                        channel=ch,
+                        url=url,
+                        now=now,
+                        previous=previous_entry,
+                    )
+                    verified.append((ch, document, next_entry))
+                except ServerManifestError as exc:
+                    reason = str(exc)
+                    error_code = (
+                        ErrorCode.UPDATE_SIGNATURE_INVALID
+                        if reason == "signature_invalid"
+                        else ErrorCode.UPDATE_MANIFEST_INVALID
+                    )
+                    failures.append((ch, reason, error_code))
+                except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+                    is_unpublished = (
+                        isinstance(exc, urllib.error.HTTPError)
+                        and exc.code == 404
+                        and previous_entry is None
+                    )
+                    if is_unpublished:
+                        unpublished_count += 1
+                    else:
+                        failures.append((ch, "network_error", ErrorCode.UPDATE_UNAVAILABLE))
+
             with self._lock:
                 self._phase = "idle"
-                self._consecutive_failures += 1
+                # Always persist verified channel ledgers so replay protection never regresses.
+                ledger = cast(dict[str, Any], self._state.setdefault("channel_ledger", {}))
+                for ch, _doc, next_entry in verified:
+                    ledger[ch] = {
+                        "revision": next_entry.revision,
+                        "digest": next_entry.digest,
+                        "version": next_entry.version,
+                        "published_at": next_entry.published_at,
+                    }
+
+                # Discard stale result if the channel preference changed mid-flight.
+                if generation != self._preference_generation or preference != self._state["channel"]:
+                    self._save_state()
+                    snapshot = self.status()
+                    ticket.status = snapshot
+                    return snapshot
+
                 self._state["checked_at"] = now
-                self._state["manifest_state"] = reason
-                self._state["last_error_code"] = error_code.value
-                if self._state["auto_check_enabled"]:
-                    self._state["next_check_at"] = self._next_schedule_timestamp(failed=True)
-                self._save_state()
-                if manual:
-                    raise ArchiveError(error_code) from None
-                return self.status()
-        except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
-            is_unpublished_channel = (
-                isinstance(exc, urllib.error.HTTPError)
-                and exc.code == 404
-                and previous_entry is None
-            )
-            with self._lock:
-                self._phase = "idle"
-                self._state["checked_at"] = now
-                if is_unpublished_channel:
+
+                if verified:
+                    raw_failed = self._state.get("failed_versions", [])
+                    failed_versions: set[str] = (
+                        {item for item in cast(list[object], raw_failed) if isinstance(item, str)}
+                        if isinstance(raw_failed, list)
+                        else set()
+                    )
+                    all_docs = [doc for _ch, doc, _entry in verified]
+                    eligible_docs = [doc for doc in all_docs if str(doc["version"]) not in failed_versions]
+                    higher_docs = [
+                        doc
+                        for doc in eligible_docs
+                        if parse_semver_key(str(doc["version"])) > parse_semver_key(self._current_version)
+                    ]
+                    pool = higher_docs or eligible_docs or all_docs
+                    winner = max(
+                        pool,
+                        key=lambda d: (parse_semver_key(str(d["version"])), d.get("channel") == "stable"),
+                    )
+                    if higher_docs:
+                        # A verified higher offer remains usable even during a partial single-channel outage.
+                        self._state["last_offer"] = winner
+                        self._consecutive_failures = 0
+                        self._state["last_error_code"] = None
+                        self._state["manifest_state"] = "update_available"
+                        if self._state["auto_check_enabled"]:
+                            self._state["next_check_at"] = self._next_schedule_timestamp(failed=False)
+                        self._save_state()
+                        snapshot = self.status()
+                        ticket.status = snapshot
+                        return snapshot
+
+                    if not failures:
+                        self._state["last_offer"] = winner
+                        self._consecutive_failures = 0
+                        self._state["last_error_code"] = None
+                        self._state["manifest_state"] = "up_to_date"
+                        if self._state["auto_check_enabled"]:
+                            self._state["next_check_at"] = self._next_schedule_timestamp(failed=False)
+                        self._save_state()
+                        snapshot = self.status()
+                        ticket.status = snapshot
+                        return snapshot
+
+                if not verified and not failures and unpublished_count == len(targets):
                     self._consecutive_failures = 0
                     self._state["last_offer"] = None
                     self._state["manifest_state"] = "channel_unpublished"
@@ -1147,38 +1387,41 @@ class ServerUpdateService:
                     if self._state["auto_check_enabled"]:
                         self._state["next_check_at"] = self._next_schedule_timestamp(failed=False)
                     self._save_state()
-                    return self.status()
+                    snapshot = self.status()
+                    ticket.status = snapshot
+                    return snapshot
+
+                # At least one checked channel failed and no higher verified offer is available.
+                severity = {
+                    ErrorCode.UPDATE_SIGNATURE_INVALID: 3,
+                    ErrorCode.UPDATE_MANIFEST_INVALID: 2,
+                    ErrorCode.UPDATE_UNAVAILABLE: 1,
+                }
+                _ch, reason, error_code = max(failures, key=lambda item: severity.get(item[2], 0))
                 self._consecutive_failures += 1
-                self._state["manifest_state"] = "network_error"
-                self._state["last_error_code"] = ErrorCode.UPDATE_UNAVAILABLE.value
+                self._state["manifest_state"] = reason
+                self._state["last_error_code"] = error_code.value
                 if self._state["auto_check_enabled"]:
                     self._state["next_check_at"] = self._next_schedule_timestamp(failed=True)
                 self._save_state()
+                err = ArchiveError(
+                    error_code,
+                    retryable=(error_code == ErrorCode.UPDATE_UNAVAILABLE),
+                )
+                ticket.error = err
                 if manual:
-                    raise ArchiveError(ErrorCode.UPDATE_UNAVAILABLE, retryable=True) from None
-                return self.status()
-
-        with self._lock:
-            self._phase = "idle"
-            self._consecutive_failures = 0
-            ledger = cast(dict[str, Any], self._state.setdefault("channel_ledger", {}))
-            ledger[channel] = {
-                "revision": next_entry.revision,
-                "digest": next_entry.digest,
-                "version": next_entry.version,
-                "published_at": next_entry.published_at,
-            }
-            self._state["last_offer"] = document
-            self._state["checked_at"] = now
-            self._state["last_error_code"] = None
-            is_newer = parse_semver_key(str(document["version"])) > parse_semver_key(
-                self._current_version
-            )
-            self._state["manifest_state"] = "update_available" if is_newer else "up_to_date"
-            if self._state["auto_check_enabled"]:
-                self._state["next_check_at"] = self._next_schedule_timestamp(failed=False)
-            self._save_state()
-            return self.status()
+                    raise err from None
+                snapshot = self.status()
+                ticket.status = snapshot
+                return snapshot
+        finally:
+            with self._lock:
+                if self._phase == "checking":
+                    self._phase = "idle"
+                ticket.done = True
+                if self._check_ticket is ticket:
+                    self._check_ticket = None
+                self._check_cond.notify_all()
 
     def _create_pre_upgrade_snapshot(self, target_version: str) -> int:
         present = [
@@ -1379,7 +1622,7 @@ class ServerUpdateService:
             now = int(self._clock())
             needs_refresh = (
                 offer is None
-                or offer.get("channel") != channel
+                or not self._offer_matches_preference(offer, channel)
                 or offer.get("version") != version
                 or int(offer.get("expires_at", 0)) <= now
             )
@@ -1394,11 +1637,16 @@ class ServerUpdateService:
         with self._lock:
             if self._phase != "idle":
                 raise ArchiveError(ErrorCode.UPDATE_IN_PROGRESS)
-            if offer is None or offer.get("version") != version:
+            channel = cast(UpdateChannel, self._state["channel"])
+            if (
+                offer is None
+                or not self._offer_matches_preference(offer, channel)
+                or offer.get("version") != version
+            ):
                 raise ArchiveError(ErrorCode.UPDATE_VERSION_INVALID)
             if parse_semver_key(version) <= parse_semver_key(self._current_version):
                 raise ArchiveError(ErrorCode.UPDATE_VERSION_INVALID)
-            _, classified_kind, _, _, _ = self._classify_offer(offer, host_updater)
+            _, offer_channel, classified_kind, _, _, _ = self._classify_offer(offer, host_updater)
 
             chosen: Literal["quick", "host_full"]
             if mode == "quick":
@@ -1422,7 +1670,9 @@ class ServerUpdateService:
                     raise ArchiveError(ErrorCode.UPDATE_HOST_HELPER_UNAVAILABLE)
 
             if chosen == "host_full":
-                return self._trigger_host_upgrade(channel)
+                # Pass the winning offer's actual source channel so preview opt-in seamlessly
+                # upgrades to newer stable full-image releases even with older host_updater.py.
+                return self._trigger_host_upgrade(offer_channel or channel)
 
             # Quick pure-code app-layer update.
             manifest_copy = json.loads(json.dumps(offer))
@@ -1503,6 +1753,8 @@ class ServerUpdateService:
             if self._checker_thread is not None and self._checker_thread.is_alive():
                 return
             self._stop_event.clear()
+            self._wake_event.clear()
+            self._explicit_wake = False
             self._checker_thread = threading.Thread(
                 target=self._background_loop,
                 name="chat-archive-server-update-checker",
@@ -1512,40 +1764,88 @@ class ServerUpdateService:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         thread = self._checker_thread
         if thread is not None:
             thread.join(timeout=2.0)
             self._checker_thread = None
 
     def _background_loop(self) -> None:
-        # Delay first check so cold starts make zero outbound network connections.
-        if self._initial_check_delay > 0 and self._stop_event.wait(self._initial_check_delay):
-            return
+        # Delay first unattended check so cold starts make zero outbound network connections.
+        if self._initial_check_delay > 0:
+            deadline = self._monotonic() + self._initial_check_delay
+            while not self._stop_event.is_set():
+                with self._lock:
+                    self._wake_event.clear()
+                    if self._stop_event.is_set():
+                        return
+                    if self._explicit_wake:
+                        self._explicit_wake = False
+                        break
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    break
+                self._wake_event.wait(min(remaining, _MAX_WAIT_SLICE_SECONDS))
+            if self._stop_event.is_set():
+                return
+
+        max_delay = AUTO_CHECK_INTERVAL_SECONDS * 1.2
         while not self._stop_event.is_set():
-            wait_seconds = 300.0
+            wait_seconds = _MAX_WAIT_SLICE_SECONDS
             with self._lock:
+                self._wake_event.clear()
+                if self._stop_event.is_set():
+                    return
+                self._explicit_wake = False
                 auto_enabled = bool(self._state.get("auto_check_enabled", True))
+                configured = bool(self._runtime.channels)
                 next_at = self._state.get("next_check_at")
                 now = self._clock()
-                due = auto_enabled and (next_at is None or now >= float(next_at))
-                if auto_enabled and next_at is not None and not due:
-                    wait_seconds = max(5.0, min(float(next_at) - now, 3600.0))
+                if auto_enabled and next_at is not None and float(next_at) - now > max_delay:
+                    # Guard against backward wall-clock jumps stalling checks for hours.
+                    self._state["next_check_at"] = int(now + max_delay)
+                    next_at = self._state["next_check_at"]
+                time_due = auto_enabled and configured and (next_at is None or now >= float(next_at))
+                can_check = self._phase == "idle" and self._check_ticket is None
+                due = time_due and can_check
+                if time_due and not can_check:
+                    # Avoid busy-spinning while a download, apply, or manual check is in flight.
+                    wait_seconds = 5.0
+                elif auto_enabled and configured and next_at is not None and not time_due:
+                    wait_seconds = max(1.0, min(float(next_at) - now, _MAX_WAIT_SLICE_SECONDS))
             if due:
                 try:
                     self.check(manual=False)
                 except Exception:
                     logging.getLogger(__name__).debug("background update check failed", exc_info=True)
-                wait_seconds = 60.0
-            if self._stop_event.wait(wait_seconds):
-                return
+                with self._lock:
+                    still_due = (
+                        bool(self._state.get("auto_check_enabled", True))
+                        and bool(self._runtime.channels)
+                        and (
+                            self._state.get("next_check_at") is None
+                            or self._clock() >= float(self._state["next_check_at"])
+                        )
+                    )
+                    re_woken = self._explicit_wake
+                if not still_due or re_woken:
+                    continue
+                self._wake_event.wait(5.0)
+                continue
+            self._wake_event.wait(wait_seconds)
 
 
 __all__ = [
+    "AUTO_CHECK_INTERVAL_SECONDS",
+    "DAILY_CHECK_INTERVAL_SECONDS",
     "DEFAULT_INITIAL_CHECK_DELAY_SECONDS",
     "DEFAULT_SNAPSHOT_HEADROOM_BYTES",
     "MAX_MANIFEST_LIFETIME_SECONDS",
     "MAX_PRE_UPGRADE_SNAPSHOTS",
+    "POSTPONE_MS",
+    "RECOVERY_COOLDOWN_SECONDS",
     "RESTART_EXIT_CODE",
+    "CheckTrigger",
     "ServerRuntimeInfo",
     "ServerUpdateService",
     "canonical_manifest_bytes",

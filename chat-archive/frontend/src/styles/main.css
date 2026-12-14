@@ -144,11 +144,15 @@ a:hover {
   color: var(--ink-strong);
   font-size: 13px;
   font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
   text-decoration: none;
 }
 
-.skip-link:focus-visible {
+.skip-link.is-revealed:focus-visible {
   translate: 0 0;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .app-frame {

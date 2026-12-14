@@ -1366,8 +1366,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 立即向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位） */
+        /** 向官方签名渠道检查服务端新版本（验证双槽 Ed25519 签名与高水位，支持双渠道择优与节流自动触发） */
         post: operations["checkRemoteUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/updates/postpone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 暂缓指定服务端版本的网页弹窗提醒（最长 24 小时，跨浏览器设备同步，PSU-2.327） */
+        post: operations["postponeRemoteUpdateReminder"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4901,6 +4918,11 @@ export interface components {
             channel: "stable" | "preview";
             auto_check_enabled: boolean;
             available_version: string | null;
+            /**
+             * @description 命中当前 available_version 的真实来源渠道（正式版或预览版，PSU-2.327）
+             * @enum {string|null}
+             */
+            offer_channel?: "stable" | "preview" | null;
             /** @enum {string|null} */
             update_kind: "quick" | "full_host" | "full_cli" | "immutable_manual" | null;
             offer_size: number | null;
@@ -4914,6 +4936,12 @@ export interface components {
             draining: boolean;
             checked_at: number | null;
             next_check_at: number | null;
+            /** @description 连续自动或手动更新检查失败次数（成功或未发布时归零，PSU-2.327） */
+            consecutive_check_failures?: number;
+            /** @description 当前 24 小时暂缓提醒的服务端版本号（PSU-2.327） */
+            postponed_version?: string | null;
+            /** @description 暂缓提醒截止的 Unix 毫秒时间戳（PSU-2.327） */
+            postponed_until?: number | null;
             last_error_code: string | null;
             manifest_state: string | null;
             pre_upgrade_snapshot_at: number | null;
@@ -8031,9 +8059,38 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UpdateCheckRequest"];
+            };
+        };
         responses: {
-            /** @description 最新检查结果与服务端更新状态 */
+            /** @description 不带请求体或 trigger=manual 时同步检查并返回最新状态；自动触发（startup/focus/visible/online）由后端复核开关与 5 分钟冷却后按需后台检查并立即返回当前状态（PSU-2.327） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUpdateStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    postponeRemoteUpdateReminder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePostponeRequest"];
+            };
+        };
+        responses: {
+            /** @description 已持久化暂缓，返回当前服务端更新状态 */
             200: {
                 headers: {
                     [name: string]: unknown;
