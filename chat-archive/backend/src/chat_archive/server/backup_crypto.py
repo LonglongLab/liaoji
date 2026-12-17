@@ -23,6 +23,15 @@ _FRAME_STRUCT = struct.Struct(">IB")
 _AAD_TAIL_STRUCT = struct.Struct(">IB")
 _KEY_BYTES = 32
 _MAX_KEY_FILE_BYTES = 4096
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
+def _open_private_write(path: Path) -> int:
+    return os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_BINARY,
+        0o600,
+    )
 
 
 class BackupCryptoError(RuntimeError):
@@ -108,7 +117,10 @@ def encrypt_file_stream(
     aesgcm = AESGCM(key)
     nonce_prefix = secrets.token_bytes(_NONCE_PREFIX_BYTES)
     try:
-        with source.open("rb") as reader, destination.open("wb") as writer:
+        with (
+            source.open("rb") as reader,
+            os.fdopen(_open_private_write(destination), "wb") as writer,
+        ):
             writer.write(BACKUP_ENC_MAGIC)
             writer.write(_HEADER_STRUCT.pack(nonce_prefix, chunk_size))
             current = reader.read(chunk_size)
@@ -125,7 +137,10 @@ def encrypt_file_stream(
                     break
                 current = nxt
                 index += 1
-        os.chmod(destination, 0o600)
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            pass
         return destination.stat().st_size
     except BaseException:
         destination.unlink(missing_ok=True)
@@ -149,7 +164,10 @@ def decrypt_file_stream(
     written = 0
     saw_final = False
     try:
-        with source.open("rb") as reader, destination.open("wb") as writer:
+        with (
+            source.open("rb") as reader,
+            os.fdopen(_open_private_write(destination), "wb") as writer,
+        ):
             magic = reader.read(len(BACKUP_ENC_MAGIC))
             if magic != BACKUP_ENC_MAGIC:
                 raise BackupCryptoError("encrypted backup header is invalid")
@@ -192,6 +210,10 @@ def decrypt_file_stream(
                 index += 1
         if not saw_final:
             raise BackupCryptoError("encrypted backup stream ended before final frame")
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            pass
         return written
     except BaseException:
         destination.unlink(missing_ok=True)

@@ -22,6 +22,10 @@ from starlette.concurrency import run_in_threadpool
 
 from chat_archive.domain.errors import ArchiveError, ErrorCode
 from chat_archive.domain.tags import MAX_TAG_LENGTH, MAX_TAGS_PER_ENTITY, normalize_tags
+from chat_archive.favorites_html_sanitize import (
+    preserve_favorite_img_src,
+    sanitize_favorite_html,
+)
 from chat_archive.favorites_markdown import (
     MarkdownFavoriteArticle,
     MarkdownFavoriteAttachment,
@@ -153,12 +157,20 @@ def _parse_article(raw: object) -> FavoriteArticleSyncInput | None:
     status = _req_str(obj, "status")
     if status not in _ALLOWED_ARTICLE_STATUSES:
         raise RemoteServerError("QUERY_INVALID", "文章快照状态无效。")
+    raw_article_html = _opt_str(obj, "content_html_sanitized", max_len=_MAX_TEXT_FIELD_LEN)
+    sanitized_article_html = (
+        sanitize_favorite_html(
+            raw_article_html, resolve_image_src=preserve_favorite_img_src
+        ).html
+        if raw_article_html is not None
+        else None
+    )
     return FavoriteArticleSyncInput(
         source_url=_req_str(obj, "source_url"),
         status=status,
         article_title=_opt_str(obj, "article_title"),
         author=_opt_str(obj, "author"),
-        content_html_sanitized=_opt_str(obj, "content_html_sanitized", max_len=_MAX_TEXT_FIELD_LEN),
+        content_html_sanitized=sanitized_article_html,
         content_text=_opt_str(obj, "content_text", max_len=_MAX_TEXT_FIELD_LEN),
         failure_reason=_opt_str(obj, "failure_reason"),
         fetched_at=_req_nonneg_int(obj, "fetched_at"),
@@ -193,6 +205,14 @@ def _parse_sync_item(raw: object) -> FavoriteSyncInput:
     if len(cast(list[object], raw_atts)) > _MAX_ATTACHMENTS_PER_ITEM:
         raise RemoteServerError("QUERY_INVALID", "单条收藏附件数量超出限制。")
     attachments = tuple(_parse_attachment(a) for a in cast(list[object], raw_atts))
+    raw_note_html = _opt_str(obj, "note_html_sanitized", max_len=_MAX_TEXT_FIELD_LEN)
+    sanitized_note_html = (
+        sanitize_favorite_html(
+            raw_note_html, resolve_image_src=preserve_favorite_img_src
+        ).html
+        if raw_note_html is not None
+        else None
+    )
     return FavoriteSyncInput(
         favorite_id=_req_str(obj, "favorite_id"),
         fav_type=_req_nonneg_int(obj, "fav_type"),
@@ -201,7 +221,7 @@ def _parse_sync_item(raw: object) -> FavoriteSyncInput:
         title=_req_str(obj, "title", allow_empty=True),
         summary=_req_str(obj, "summary", allow_empty=True, max_len=32_768),
         content_text=_req_str(obj, "content_text", allow_empty=True, max_len=_MAX_TEXT_FIELD_LEN),
-        note_html_sanitized=_opt_str(obj, "note_html_sanitized", max_len=_MAX_TEXT_FIELD_LEN),
+        note_html_sanitized=sanitized_note_html,
         payload_json=_opt_str(obj, "payload_json", max_len=_MAX_TEXT_FIELD_LEN),
         source_conversation_uid=_opt_str(obj, "source_conversation_uid"),
         source_sender_uid=_opt_str(obj, "source_sender_uid"),

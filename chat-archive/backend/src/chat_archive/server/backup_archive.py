@@ -30,6 +30,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
@@ -686,6 +687,10 @@ def unpack_backup_item(
         if decompressed != item.size or digest.hexdigest() != item.sha256:
             destination.unlink(missing_ok=True)
             raise BackupArchiveError(f"{item.name} does not match its recorded checksum")
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            pass
     finally:
         if decrypted_temp is not None:
             decrypted_temp.unlink(missing_ok=True)

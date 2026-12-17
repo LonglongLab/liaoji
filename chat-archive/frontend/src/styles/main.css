@@ -9201,52 +9201,6 @@ input[type="checkbox"].settings-switch:focus-visible {
   flex: 1;
 }
 
-/* 薄记录的能力边界收进一条细横条上的 ⓘ：说得出来，但不常驻占一整行正文
-   高度。横条同时写明「从会话开头正序加载」——这是与本地转录唯一的口径差。 */
-.remote-thin-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px 4px 16px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink-soft);
-  font-size: 12px;
-}
-
-.remote-thin-info {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-  font: inherit;
-  justify-self: end;
-  place-items: center;
-  transition: background 0.18s ease, color 0.18s ease;
-}
-
-.remote-thin-info:hover,
-.remote-thin-info[aria-expanded="true"] {
-  background: var(--surface-pop);
-  color: var(--ink);
-}
-
-.remote-thin-note {
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--rule);
-  background: var(--safe-bg);
-  color: var(--safe);
-  flex: none;
-  font-size: 12px;
-}
-
 /* 「加载更多消息」的落点。远端从会话开头正序分页、游标只会向后走，
    所以这一条不在转录的滚动区里，而是钉在转录列的下沿。 */
 .remote-more-row {
@@ -13551,51 +13505,143 @@ html.is-swipe-back-locked body {
   top: calc(100% + 8px);
   right: 0;
   display: grid;
-  width: min(260px, calc(100vw - 24px));
-  gap: 2px;
-  padding: 11px 34px 11px 12px;
+  width: min(276px, calc(100vw - 24px));
+  gap: 8px;
+  padding: 12px 14px;
   border: 1px solid var(--tooltip-border);
   border-radius: 10px;
   background: var(--tooltip-bg);
   box-shadow: var(--shadow-pop);
   color: var(--tooltip-ink);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
 }
 
 .update-entry-bubble::before {
   position: absolute;
   top: -6px;
-  right: 14px;
+  right: 12px;
   border: 6px solid transparent;
   border-top: 0;
   border-bottom-color: var(--tooltip-bg);
   content: "";
 }
 
+.update-entry-bubble-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .update-entry-bubble strong {
-  font-size: 12.5px;
-}
-
-.update-entry-bubble span {
-  color: var(--tooltip-muted);
-}
-
-.update-entry-bubble a {
-  color: var(--tooltip-link);
+  min-width: 0;
+  color: var(--tooltip-ink);
+  font-size: 13px;
   font-weight: 600;
-  text-decoration: none;
+  line-height: 1.45;
 }
 
-.update-entry-bubble button {
-  position: absolute;
-  top: 5px;
-  right: 6px;
+.update-entry-bubble-close {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  margin: -2px -4px -2px 0;
+  padding: 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--tooltip-muted);
   cursor: pointer;
-  font: inherit;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1;
+  place-items: center;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.update-entry-bubble-close:hover {
+  background: rgb(255 255 255 / 0.12);
+  color: var(--tooltip-ink);
+}
+
+.update-entry-bubble-close:focus-visible {
+  outline: 2px solid var(--tooltip-link);
+  outline-offset: 2px;
+}
+
+.update-entry-bubble-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.update-entry-bubble-hint {
+  color: var(--tooltip-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 覆盖后加载的 actionControls.css（44px 按钮壳与浅绿 hover 底），在深色气泡内保持紧凑协调。 */
+.update-entry-bubble a.app-action.update-entry-bubble-link {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 26px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px 9px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--tooltip-link);
+  font: 600 12px/1.4 var(--font-body);
+  text-align: center;
+  text-decoration: none;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.update-entry-bubble a.app-action.update-entry-bubble-link:not(:disabled, [aria-disabled="true"]):hover {
+  border-color: rgb(255 255 255 / 0.24);
+  background: rgb(255 255 255 / 0.16);
+  color: var(--tooltip-ink);
+  text-decoration: none;
+}
+
+.update-entry-bubble a.app-action.update-entry-bubble-link:not(:disabled, [aria-disabled="true"]):active {
+  background: rgb(255 255 255 / 0.22);
+  color: var(--tooltip-ink);
+}
+
+.update-entry-bubble a.app-action.update-entry-bubble-link:focus-visible {
+  outline: 2px solid var(--tooltip-link);
+  outline-offset: 2px;
+}
+
+@media (max-width: 63.99rem) {
+  .update-entry-bubble::before {
+    right: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .update-entry-bubble-close {
+    width: 32px;
+    height: 32px;
+    margin: -6px -6px -6px 0;
+  }
+
+  .update-entry-bubble a.app-action.update-entry-bubble-link {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
 }
 
 .update-reminder-scrim {

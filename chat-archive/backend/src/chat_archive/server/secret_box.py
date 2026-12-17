@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 from pathlib import Path
 from typing import cast
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from chat_archive.atomic_io import atomic_write_bytes
+from chat_archive.atomic_io import atomic_write_exclusive
 from chat_archive.canonical_json import canonical_json_bytes
 
 MASTER_KEY_BYTES = 32
@@ -39,6 +40,7 @@ class MasterKey:
         self._path = path
         self._version = version
         self._error = error
+        self._lock = threading.Lock()
 
     def _decode(self, raw: bytes) -> bytes:
         if len(raw) != len(self._version) + MASTER_KEY_BYTES or not raw.startswith(
@@ -60,7 +62,14 @@ class MasterKey:
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
-            return self._create()
+            with self._lock:
+                try:
+                    raw = self._path.read_bytes()
+                except FileNotFoundError:
+                    return self._create()
+                except OSError:
+                    raise self._error("master key file is unavailable") from None
+                return self._decode(raw)
         except OSError:
             raise self._error("master key file is unavailable") from None
         return self._decode(raw)
@@ -68,13 +77,14 @@ class MasterKey:
     def _create(self) -> bytes:
         key = secrets.token_bytes(MASTER_KEY_BYTES)
         try:
-            atomic_write_bytes(
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_exclusive(
                 self._path,
                 self._version + key,
-                mkdir=True,
-                exclusive_open=True,
                 mode=0o600,
             )
+        except FileExistsError:
+            return self.load_existing()
         except OSError:
             raise self._error("master key file is unavailable") from None
         return key

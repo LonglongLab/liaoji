@@ -3382,6 +3382,8 @@ export interface components {
              * @enum {string|null}
              */
             key_version_support_tier?: "verified" | "compatible" | "unsupported" | null;
+            /** @description 当前平台已完成实机验证的微信客户端版本号列表（按语义版本升序去重）；未单独维护白名单的平台为空数组。 */
+            key_verified_versions?: string[];
             /** @description 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。 */
             available_key_methods: ("passive" | "debugger")[];
             /**

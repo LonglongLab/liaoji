@@ -754,11 +754,15 @@ class _JsonWriter(_MessageWriter):
         _write_json(self._temp_dir / "messages.json", {"messages": self._records})
 
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_STRIPPED_PREFIXES = ("=", "+", "-", "@")
 
 
 def _guard_csv_value(value: object) -> object:
-    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+    if isinstance(value, str) and (
+        value.startswith(_CSV_FORMULA_PREFIXES)
+        or value.lstrip().startswith(_CSV_FORMULA_STRIPPED_PREFIXES)
+    ):
         return f"'{value}"
     return value
 

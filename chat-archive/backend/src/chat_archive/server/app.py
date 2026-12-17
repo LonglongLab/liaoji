@@ -395,6 +395,7 @@ def create_server_app(
                 403: ErrorCode.REMOTE_PERMISSION_DENIED,
                 409: ErrorCode.REMOTE_REAUTH_CONFLICT,
                 422: ErrorCode.QUERY_INVALID,
+                429: ErrorCode.REMOTE_SIGN_IN_THROTTLED,
             }.get(error.status_code, ErrorCode.NOT_FOUND)
             payload = transport_error_response(request.url.path, code)
             payload.status_code = error.status_code
@@ -566,6 +567,13 @@ def create_server_app(
         payload["generations"] = [asdict(item) for item in summary.generations]
         return payload
 
+    def _require_single_archive_device_scope() -> None:
+        if len(auth_store.list_archives()) > 1:
+            raise RemoteServerError(
+                "UNAUTHORIZED",
+                "多归档部署下不允许通过单归档设备令牌访问部署级配置。",
+            )
+
     def _candidate_store(
         endpoint: str,
         bucket: str,
@@ -581,11 +589,27 @@ def create_server_app(
             secret_key=secret_key,
             allowed_hosts=allowed_storage_hosts,
         )
+        destination_guard: Callable[[str], None] | None = None
         if verify_storage_destination is not None:
             verify_storage_destination(endpoint)
+            destination_guard = verify_storage_destination
         elif S3CompatibleObjectStore is _DEFAULT_S3_OBJECT_STORE:
             validate_endpoint_destination(endpoint, allowed_hosts=allowed_storage_hosts)
+
+            def _guard_destination(url: str) -> None:
+                validate_endpoint_destination(url, allowed_hosts=allowed_storage_hosts)
+
+            destination_guard = _guard_destination
         try:
+            if S3CompatibleObjectStore is _DEFAULT_S3_OBJECT_STORE:
+                return S3CompatibleObjectStore(
+                    endpoint_url=endpoint,
+                    access_key=secret_id,
+                    secret_key=secret_key,
+                    bucket=bucket,
+                    region=region,
+                    validate_destination=destination_guard,
+                )
             return S3CompatibleObjectStore(
                 endpoint_url=endpoint,
                 access_key=secret_id,
@@ -627,6 +651,7 @@ def create_server_app(
     @app.get("/api/v1/archives/{archive_id}/object-storage/config")
     def get_object_storage_config(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return _current_object_storage_summary()
 
     async def _test_object_storage(body: ObjectStorageConfigRequest) -> dict[str, object]:
@@ -649,6 +674,7 @@ def create_server_app(
     @app.post("/api/v1/archives/{archive_id}/object-storage/config/test")
     async def test_object_storage_config(archive_id: str, request: Request, body: ObjectStorageConfigRequest) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return await _test_object_storage(body)
 
     async def _save_object_storage(body: ObjectStorageConfigRequest) -> dict[str, object]:
@@ -683,6 +709,7 @@ def create_server_app(
     @app.put("/api/v1/archives/{archive_id}/object-storage/config")
     async def put_object_storage_config(archive_id: str, request: Request, body: ObjectStorageConfigRequest) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return await _save_object_storage(body)
 
     @app.post("/api/v1/archives/{archive_id}/object-storage/config/restore")
@@ -693,6 +720,7 @@ def create_server_app(
     ) -> dict[str, object]:
         """Switch back to a stored generation so its attachments read again."""
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         config_store = _require_config_store()
         try:
             credentials = await run_in_threadpool(
@@ -757,7 +785,12 @@ def create_server_app(
             ),
         )
         if browser_auth_store is None:
-            register_share_routes(app, share_store, object_store)
+            register_share_routes(
+                app,
+                share_store,
+                object_store,
+                trusted_proxies=trusted_proxies,
+            )
         # 建与管（PSU-2.181）：设备令牌这一半在这里，浏览器那一半经 BFF 走同一个 service。
         register_device_share_routes(app, auth_store, share_service)
 
@@ -874,7 +907,7 @@ def create_server_app(
             management=management,
         )
         register_browser_routes(app, gate, on_initialized=on_browser_setup_complete,
-                                on_setup_session=setup_session)
+                                on_setup_session=setup_session, management=management)
         agent_access_ready = False
         if agent_access is not None:
             from chat_archive.adapters.sqlite.metadata import SQLiteMetadataStore
@@ -943,6 +976,7 @@ def create_server_app(
                 gate,
                 webauthn_service,
                 authenticated_capabilities=_authenticated_capabilities,
+                management=management,
             )
         register_bff_routes(
             app,
@@ -1016,8 +1050,14 @@ def create_server_app(
         if share_store is not None:
             from chat_archive.server.share_routes import register_share_routes
 
-            register_share_routes(app, share_store, object_store, frontend_dist=frontend_dist,
-                                  storage_origin=_storage_origin)
+            register_share_routes(
+                app,
+                share_store,
+                object_store,
+                frontend_dist=frontend_dist,
+                storage_origin=_storage_origin,
+                trusted_proxies=trusted_proxies,
+            )
 
         # 最后一条：它有一个吃掉所有剩余路径的兜底路由（history 模式深链）。
         register_spa_routes(

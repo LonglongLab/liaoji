@@ -39,12 +39,15 @@ def _literal(value: str) -> str:
     return "\n".join("    " + line for line in lines)
 
 
-def snapshot_messages(share: Share) -> list[dict[str, object]]:
-    raw: object = json.loads(share.snapshot_json)
+def snapshot_messages_from_parsed(raw: object) -> list[dict[str, object]]:
     messages = _items(_mapping(raw).get("messages"))
     if not messages or any(not isinstance(m, dict) for m in messages):
         raise ValueError("invalid share snapshot")
     return [_mapping(m) for m in messages]
+
+
+def snapshot_messages(share: Share) -> list[dict[str, object]]:
+    return snapshot_messages_from_parsed(json.loads(share.snapshot_json))
 
 
 def media_path(token: str, attachment_id: str) -> str:

@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -217,22 +219,33 @@ def _atomic_write_json(path: Path, doc: Mapping[str, Any], *, mode: int = 0o644)
         raise HostUpdaterError("SYMLINK_REJECTED", f"refusing to write symlink: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(dict(doc), ensure_ascii=True, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        delete=False,
-    ) as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-        tmp = Path(handle.name)
+    tmp: Path | None = None
     try:
-        os.chmod(tmp, mode)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+            fchmod = getattr(os, "fchmod", None)
+            if callable(fchmod):
+                try:
+                    fchmod(handle.fileno(), mode)
+                except OSError:
+                    pass
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def parse_ipc_request(raw: bytes) -> tuple[str, str, int]:
@@ -265,14 +278,58 @@ def parse_ipc_request(raw: bytes) -> tuple[str, str, int]:
     return request_id, str(channel), requested_at
 
 
+def _read_bounded_ipc_request(req_path: Path) -> bytes | None:
+    """Safely open and read request.json without following symlinks, FIFOs, or unbounded files."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(req_path), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if req_path.is_symlink() or exc.errno == errno.ELOOP:
+            raise HostUpdaterError("SYMLINK_REJECTED", "request.json cannot be a symlink") from None
+        raise HostUpdaterError("IPC_REQUEST_INVALID", "failed to open IPC request") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise HostUpdaterError("IPC_REQUEST_INVALID", "request.json must be a regular file")
+        if st.st_size > MAX_REQUEST_BYTES:
+            raise HostUpdaterError("IPC_REQUEST_INVALID", "request exceeds size limit")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, MAX_REQUEST_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > MAX_REQUEST_BYTES:
+                raise HostUpdaterError("IPC_REQUEST_INVALID", "request exceeds size limit")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _inferred_channel_from_url(url: str) -> str | None:
+    path = urlsplit(url).path.rstrip("/")
+    if path.endswith("/stable.json"):
+        return "stable"
+    if path.endswith("/preview.json"):
+        return "preview"
+    return None
+
+
 def verify_signed_deployment_manifest(
     raw: bytes,
     *,
     expected_url: str,
     public_keys: Sequence[str],
     now: int,
+    expected_channel: str | None = None,
     previous_revision: int | None = None,
     previous_published_at: int | None = None,
+    previous_digest: str | None = None,
+    previous_version: str | None = None,
 ) -> dict[str, Any]:
     try:
         parsed: object = json.loads(raw.decode("utf-8"))
@@ -283,6 +340,13 @@ def verify_signed_deployment_manifest(
     doc = cast(dict[str, Any], parsed)
     if doc.get("schema") != DEPLOYMENT_SCHEMA or doc.get("platform") != "linux/amd64":
         raise HostUpdaterError("MANIFEST_INVALID", "manifest schema or platform mismatch")
+    resolved_channel = expected_channel or _inferred_channel_from_url(expected_url)
+    raw_channel = doc.get("channel")
+    if raw_channel is not None:
+        if not isinstance(raw_channel, str) or raw_channel not in OFFICIAL_DEPLOYMENT_CHANNELS:
+            raise HostUpdaterError("MANIFEST_INVALID", "manifest channel invalid")
+        if resolved_channel is not None and raw_channel != resolved_channel:
+            raise HostUpdaterError("MANIFEST_INVALID", "manifest channel mismatch")
     version = doc.get("version")
     if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
         raise HostUpdaterError("MANIFEST_INVALID", "manifest version invalid")
@@ -304,6 +368,10 @@ def verify_signed_deployment_manifest(
     dst = urlsplit(str(bundle_dict.get("url", "")))
     if (
         dst.scheme != "https"
+        or dst.username is not None
+        or dst.password is not None
+        or dst.query
+        or dst.fragment
         or (src.hostname, src.port) != (dst.hostname, dst.port)
         or type(bundle_dict.get("size")) is not int
         or not 1 <= int(bundle_dict["size"]) <= 2 * 1024 * 1024
@@ -352,6 +420,20 @@ def verify_signed_deployment_manifest(
         raise HostUpdaterError("MANIFEST_STALE", "manifest has expired")
     if previous_revision is not None and revision < previous_revision:
         raise HostUpdaterError("MANIFEST_REPLAY", "manifest revision rolled back")
+    manifest_digest = hashlib.sha256(canonical).hexdigest()
+    if (
+        previous_revision is not None
+        and revision == previous_revision
+        and previous_digest is not None
+        and manifest_digest != previous_digest
+    ):
+        raise HostUpdaterError("MANIFEST_REPLAY", "manifest revision digest collision")
+    if (
+        previous_version is not None
+        and _SEMVER_RE.fullmatch(previous_version) is not None
+        and _parse_semver_key(version) < _parse_semver_key(previous_version)
+    ):
+        raise HostUpdaterError("MANIFEST_REPLAY", "manifest version rolled back")
 
     return doc
 
@@ -417,7 +499,33 @@ class HostUpdater:
         }
         _atomic_write_json(self.ipc_dir / "status.json", doc, mode=0o644)
 
-    def _rollback_env(self) -> None:
+    _ROLLBACK_FILES = (
+        "compose.yaml",
+        "Caddyfile",
+        "host_updater.py",
+        "deployment-release.json",
+    )
+
+    def _snapshot_upgrade_files(self) -> dict[str, bytes]:
+        snapshot: dict[str, bytes] = {}
+        for name in self._ROLLBACK_FILES:
+            path = self.install_dir / name
+            if path.is_file() and not path.is_symlink():
+                try:
+                    snapshot[name] = path.read_bytes()
+                except OSError:
+                    pass
+        return snapshot
+
+    def _rollback_env(self, file_snapshot: Mapping[str, bytes] | None = None) -> None:
+        if file_snapshot:
+            for name, payload in file_snapshot.items():
+                path = self.install_dir / name
+                if not path.is_symlink():
+                    try:
+                        path.write_bytes(payload)
+                    except OSError:
+                        pass
         env_file = self.install_dir / ".env"
         backup_file = self.install_dir / ".env.previous"
         if backup_file.is_file() and not backup_file.is_symlink() and not env_file.is_symlink():
@@ -480,9 +588,9 @@ class HostUpdater:
                 req_path = self.ipc_dir / "request.json"
                 if req_path.is_symlink():
                     raise HostUpdaterError("SYMLINK_REJECTED", "request.json cannot be a symlink")
-                if not req_path.is_file():
+                raw_request = _read_bounded_ipc_request(req_path)
+                if raw_request is None:
                     return 0
-                raw_request = req_path.read_bytes()
                 # Always remove consumed request file immediately to avoid re-trigger loops.
                 req_path.unlink(missing_ok=True)
                 request_id, channel, _requested_at = parse_ipc_request(raw_request)
@@ -512,6 +620,8 @@ class HostUpdater:
                 prev = cast(dict[str, Any], ledger.get(ch, {}))
                 prev_rev = prev.get("revision") if type(prev.get("revision")) is int else None
                 prev_pub = prev.get("published_at") if type(prev.get("published_at")) is int else None
+                prev_digest = prev.get("digest") if isinstance(prev.get("digest"), str) else None
+                prev_ver = prev.get("version") if isinstance(prev.get("version"), str) else None
                 try:
                     raw_manifest = self._fetch(candidate_url, MAX_MANIFEST_BYTES)
                     candidate_manifest = verify_signed_deployment_manifest(
@@ -519,8 +629,11 @@ class HostUpdater:
                         expected_url=candidate_url,
                         public_keys=self.public_keys,
                         now=now,
+                        expected_channel=ch,
                         previous_revision=prev_rev,
                         previous_published_at=prev_pub,
+                        previous_digest=prev_digest,
+                        previous_version=prev_ver,
                     )
                     verified_candidates.append((ch, candidate_url, candidate_manifest))
                 except urllib.error.HTTPError as exc:
@@ -553,7 +666,7 @@ class HostUpdater:
                     raise max(fetch_errors, key=lambda err: error_severity.get(err.code, 0))
                 raise HostUpdaterError("CHANNEL_UNPUBLISHED", "official deployment manifest not published")
 
-            winning_channel, manifest_url, manifest = max(
+            _winning_channel, manifest_url, manifest = max(
                 verified_candidates,
                 key=lambda item: (_parse_semver_key(str(item[2]["version"])), item[0] == "stable"),
             )
@@ -599,6 +712,7 @@ class HostUpdater:
                 if (self.install_dir / ".env").is_file()
                 else None
             )
+            file_snapshot = self._snapshot_upgrade_files()
             self._write_status("restarting", target_version=target_version, request_id=request_id)
             result = self._run(cmd, self.install_dir)
             if result.returncode != 0:
@@ -608,7 +722,16 @@ class HostUpdater:
                     else None
                 )
                 if env_before is not None and env_after != env_before:
-                    self._rollback_env()
+                    self._rollback_env(file_snapshot)
+                elif file_snapshot:
+                    for name, payload in file_snapshot.items():
+                        path = self.install_dir / name
+                        if not path.is_symlink():
+                            try:
+                                if not path.is_file() or path.read_bytes() != payload:
+                                    path.write_bytes(payload)
+                            except OSError:
+                                pass
                 self._write_status(
                     "failed",
                     target_version=target_version,
@@ -618,10 +741,18 @@ class HostUpdater:
                 return 2
 
             for verified_ch, _verified_url, verified_manifest in verified_candidates:
+                canonical_bytes = json.dumps(
+                    {k: v for k, v in verified_manifest.items() if k != "signature"},
+                    ensure_ascii=True,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("ascii")
                 ledger[verified_ch] = {
                     "revision": int(verified_manifest["manifest_revision"]),
                     "published_at": int(verified_manifest["published_at"]),
                     "version": str(verified_manifest["version"]),
+                    "digest": hashlib.sha256(canonical_bytes).hexdigest(),
                 }
             state["last_succeeded_version"] = target_version
             self._save_state(state)

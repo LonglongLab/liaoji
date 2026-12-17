@@ -209,6 +209,7 @@ _MAX_ROSTER_TEXT = 512
 # 语速快的录音越线，整片被 QUERY_INVALID 挡回，水位线停在它前面，而界面上
 # 只是永远没有那一行字。给它一个与实测量级无关的宽上限。
 _MAX_TRANSCRIPT_TEXT = 4096
+_MAX_TRANSCRIPTS_PER_SLICE = 500
 
 
 def _transcripts_input(body: object) -> TranscriptsInput:
@@ -223,8 +224,14 @@ def _transcripts_input(body: object) -> TranscriptsInput:
     raw = cast(dict[str, object], body).get("transcripts")
     if not isinstance(raw, list) or not raw:
         raise RemoteServerError("QUERY_INVALID", "transcripts 必须是非空数组。")
+    raw_items = cast(list[object], raw)
+    if len(raw_items) > _MAX_TRANSCRIPTS_PER_SLICE:
+        raise RemoteServerError(
+            "QUERY_INVALID",
+            f"单片转写条数不能超过 {_MAX_TRANSCRIPTS_PER_SLICE}。",
+        )
     items: list[TranscriptInput] = []
-    for entry in cast(list[object], raw):
+    for entry in raw_items:
         if not isinstance(entry, dict):
             raise RemoteServerError("QUERY_INVALID", "转写条目必须是对象。")
         fields = cast(dict[str, object], entry)

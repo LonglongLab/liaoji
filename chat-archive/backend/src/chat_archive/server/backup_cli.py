@@ -13,7 +13,7 @@ import argparse
 import json
 import os
 import secrets
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -156,13 +156,18 @@ def config_store_for(
     )
 
 
-def build_backup_store(credentials: BackupCredentials) -> BackupStore:
+def build_backup_store(
+    credentials: BackupCredentials,
+    *,
+    validate_destination: Callable[[str], None] | None = None,
+) -> BackupStore:
     return S3BackupStore(
         endpoint_url=credentials.endpoint,
         access_key=credentials.secret_id,
         secret_key=credentials.secret_key,
         bucket=credentials.bucket,
         region=credentials.region,
+        validate_destination=validate_destination,
     )
 
 

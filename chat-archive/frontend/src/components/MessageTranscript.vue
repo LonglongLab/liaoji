@@ -224,6 +224,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   "jump-latest": [];
+  /** 近尾本地平滑滚回最新（无需重新拉页）时通知上层退出 `layer=context` 与搜索回程。 */
+  "reach-latest-locally": [];
   "refresh-source": [];
   "load-more": [];
   "load-newer": [];
@@ -475,6 +477,19 @@ const onMoreWrapEsc = (event: KeyboardEvent): void => {
 const toggleMore = (event: Event): void => { if (moreOpen.value) closeMore(); else openMore(event); };
 watch(() => props.conversation?.id, () => { morePanel.value?.hide(); });
 const showScrollToBottom = ref(false);
+const showWindowScrollToBottom = ref(false);
+const syncWindowScrollToBottom = (): void => {
+  const scrollElement = windowScrollRef.value;
+  showWindowScrollToBottom.value =
+    scrollElement !== null &&
+    shouldShowScrollToBottom(
+      distanceFromBottom(
+        scrollElement.scrollTop,
+        scrollElement.clientHeight,
+        scrollElement.scrollHeight,
+      ),
+    );
+};
 
 const showMedia = (attachmentId: string): boolean => {
   const index = mediaItems.value.findIndex(
@@ -747,7 +762,7 @@ const requestOlderMessages = (): void => {
 };
 
 const requestOlderWindow = (): void => {
-  if (suppressTopLoad || props.windowFetchingNewer) return;
+  if (suppressTopLoad || props.latestLoading || props.windowFetchingNewer) return;
   const scrollElement = windowScrollRef.value;
   if (
     scrollElement === null ||
@@ -772,7 +787,7 @@ const requestOlderWindow = (): void => {
  * 漏了一段。
  */
 const requestNewerWindow = (): void => {
-  if (suppressTopLoad || props.windowFetchingMore) return;
+  if (suppressTopLoad || props.latestLoading || props.windowFetchingMore) return;
   const scrollElement = windowScrollRef.value;
   if (
     scrollElement === null ||
@@ -824,6 +839,7 @@ const onScroll = (): void => {
 };
 
 const onWindowScroll = (): void => {
+  syncWindowScrollToBottom();
   if (suppressTopLoad) {
     suppressedWindowScrollSeen = true;
     return;
@@ -847,13 +863,22 @@ watch(
   () => props.windowItems,
   async (items, previousItems) => {
     const anchor = windowPrependAnchor;
-    if (anchor === null) return;
+    if (anchor === null) {
+      if (items !== null) {
+        await nextTick();
+        syncWindowScrollToBottom();
+      }
+      return;
+    }
     windowPrependAnchor = null;
     if (items !== null && previousItems != null && items[0]?.id === previousItems[0]?.id) {
+      await nextTick();
+      syncWindowScrollToBottom();
       return;
     }
     await nextTick();
     restoreTranscriptAnchor(anchor, scrollRestoreGeneration, true);
+    syncWindowScrollToBottom();
   },
 );
 
@@ -882,7 +907,10 @@ watch(
   async (items, previousItems) => {
     cancelFollowing();
     const generation = ++scrollRestoreGeneration;
-    if (items === null) pendingWindowTarget = null;
+    if (items === null) {
+      pendingWindowTarget = null;
+      showWindowScrollToBottom.value = false;
+    }
     if (items !== null && previousItems === null) {
       // Mounting a context starts at scrollTop=0 until its target is positioned;
       // that is not an intention to load an older page.
@@ -935,6 +963,7 @@ watch(
     fullTranscriptAnchor = null;
     moreOpen.value = false;
     showScrollToBottom.value = false;
+    showWindowScrollToBottom.value = false;
   },
 );
 
@@ -971,6 +1000,14 @@ const scrollToIndex = (index: number, align: "center" | "end" = "center"): void 
   if (pinEnd && scrollRef.value !== null && scrollRef.value.clientHeight > 0) {
     scrollRef.value.scrollTop = Math.max(0, scrollRef.value.scrollHeight - scrollRef.value.clientHeight);
     showScrollToBottom.value = false;
+  } else if (!pinEnd && props.windowItems === null && scrollRef.value !== null) {
+    showScrollToBottom.value = shouldShowScrollToBottom(
+      distanceFromBottom(
+        scrollRef.value.scrollTop,
+        scrollRef.value.clientHeight,
+        scrollRef.value.scrollHeight,
+      ),
+    );
   }
   suppressedMainScrollSeen = false;
   releaseMainScrollLoadGate();
@@ -1000,11 +1037,13 @@ const scrollToMessage = async (messageId: string): Promise<void> => {
     (element) => element.dataset.messageId === messageId,
   );
   row?.scrollIntoView({ block: "center", inline: "nearest" });
+  syncWindowScrollToBottom();
   suppressedWindowScrollSeen = false;
   if (row !== undefined && pendingWindowTarget === messageId) pendingWindowTarget = null;
   globalThis.requestAnimationFrame(() => {
     if (generation !== scrollRestoreGeneration) return;
     suppressTopLoad = false;
+    syncWindowScrollToBottom();
     if (suppressedWindowScrollSeen) {
       suppressedWindowScrollSeen = false;
       requestOlderWindow();
@@ -1136,15 +1175,46 @@ const pickedMessages = computed(() => {
   return retainedLatestSelection.value.length === 0 ? picked
     : picked.sort((a, b) => a.created_at - b.created_at || position(a.id) - position(b.id));
 });
+const scrollToBottomVisible = computed((): boolean => {
+  if (props.conversation === null || sheetOpen.value || shareSheetOpen.value || aiSheetOpen.value) {
+    return false;
+  }
+  if (props.windowItems !== null) {
+    return (
+      props.windowItems.length > 0 &&
+      (props.windowHasNewer ||
+        showWindowScrollToBottom.value ||
+        props.latestLoading ||
+        props.latestError !== null)
+    );
+  }
+  return (
+    props.rows.length > 0 &&
+    (showScrollToBottom.value ||
+      props.hasNewer ||
+      props.latestLoading ||
+      props.latestError !== null)
+  );
+});
+
 const requestLatest = (): void => {
   if (props.latestLoading) return;
   const scroll = scrollRef.value;
-  if (!props.hasNewer && props.latestError === null && scroll !== null && canScrollToLatestLocally(
-    distanceFromBottom(scroll.scrollTop, scroll.clientHeight, scroll.scrollHeight), scroll.clientHeight,
-  )) {
+  if (
+    props.windowItems === null &&
+    !props.hasNewer &&
+    props.latestError === null &&
+    scroll !== null &&
+    canScrollToLatestLocally(
+      distanceFromBottom(scroll.scrollTop, scroll.clientHeight, scroll.scrollHeight),
+      scroll.clientHeight,
+    )
+  ) {
     scrollToLatest("nearby");
+    emit("reach-latest-locally");
     return;
   }
+  fullTranscriptAnchor = null;
   retainedLatestSelection.value = pickedMessages.value;
   cancelFollowing();
   emit("jump-latest");
@@ -2642,29 +2712,29 @@ defineExpose({ scrollToIndex, scrollToMessage, scrollToLatest, captureReadingPos
           </div>
         </div>
       </div>
-      <!-- 与提示同一个取法：零高度的一层钉在滚动区底边，多选底栏出来时按钮浮在底栏上方，
-           不会压在「复制」上。 -->
-      <div
-        v-if="windowItems === null && (showScrollToBottom || hasNewer || latestLoading || latestError !== null) && !sheetOpen && !shareSheetOpen && !aiSheetOpen"
-        class="scroll-to-bottom-layer"
-      >
-        <button
-          class="scroll-to-bottom"
-          type="button"
-          aria-label="跳至最新消息"
-          :title="latestError ?? '跳至最新消息'"
-          :disabled="latestLoading"
-          :aria-busy="latestLoading"
-          @click="requestLatest"
-        >
-          {{ latestLoading ? '正在加载最新…' : latestError !== null ? '加载失败，重试 ↓' : '跳至最新 ↓' }}
-        </button>
-        <span
-          class="latest-jump-status"
-          role="status"
-        >{{ latestLoading ? '正在加载最新记录' : latestError }}</span>
-      </div>
     </template>
+    <!-- 与提示同一个取法：零高度的一层钉在滚动区底边，完整转录与定位窗口共用，
+         多选底栏出来时按钮浮在底栏上方，不会压在「复制」上（PSU-2.330）。 -->
+    <div
+      v-if="scrollToBottomVisible"
+      class="scroll-to-bottom-layer"
+    >
+      <button
+        class="scroll-to-bottom"
+        type="button"
+        aria-label="跳至最新消息"
+        :title="latestError ?? '跳至最新消息'"
+        :disabled="latestLoading"
+        :aria-busy="latestLoading"
+        @click="requestLatest"
+      >
+        {{ latestLoading ? '正在加载最新…' : latestError !== null ? '加载失败，重试 ↓' : '跳至最新 ↓' }}
+      </button>
+      <span
+        class="latest-jump-status"
+        role="status"
+      >{{ latestLoading ? '正在加载最新记录' : latestError }}</span>
+    </div>
     <TranscriptTaskSheet
       v-if="selection.active && (sheetOpen || shareSheetOpen || aiSheetOpen)"
       :label="

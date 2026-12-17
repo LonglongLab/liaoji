@@ -127,13 +127,18 @@ def _run_response(run: BackupRun) -> dict[str, object]:
     return asdict(run)
 
 
-def default_backup_store(credentials: BackupCredentials) -> BackupStore:
+def default_backup_store(
+    credentials: BackupCredentials,
+    *,
+    validate_destination: Callable[[str], None] | None = None,
+) -> BackupStore:
     return S3BackupStore(
         endpoint_url=credentials.endpoint,
         access_key=credentials.secret_id,
         secret_key=credentials.secret_key,
         bucket=credentials.bucket,
         region=credentials.region,
+        validate_destination=validate_destination,
     )
 
 
@@ -157,9 +162,27 @@ def register_backup_routes(
     allowed_storage_hosts: Sequence[StorageHostAllowEntry] = (),
     verify_storage_destination: Callable[[str], None] | None = None,
 ) -> BackupActions:
-    build_store = default_backup_store if store_factory is None else store_factory
-    poke = request_backup
     allowed_hosts = tuple(allowed_storage_hosts)
+
+    def _destination_guard(url: str) -> None:
+        if verify_storage_destination is not None:
+            verify_storage_destination(url)
+        else:
+            validate_endpoint_destination(url, allowed_hosts=allowed_hosts)
+
+    def _build_guarded_store(credentials: BackupCredentials) -> BackupStore:
+        if store_factory is not None:
+            return store_factory(credentials)
+        return default_backup_store(credentials, validate_destination=_destination_guard)
+
+    def _require_single_archive_device_scope() -> None:
+        if len(auth_store.list_archives()) > 1:
+            raise RemoteServerError(
+                "UNAUTHORIZED",
+                "多归档部署下不允许通过单归档设备令牌访问部署级备份。",
+            )
+
+    poke = request_backup
 
     def _validate(body: BackupConfigRequest) -> None:
         # 规则与 CLI、与存储层是**同一份**（`backup_config` 的两个模块级函数），
@@ -188,7 +211,7 @@ def register_backup_routes(
                 validate_endpoint_destination(candidate.endpoint, allowed_hosts=allowed_hosts)
         except ObjectStorageConfigurationError as error:
             raise BackupConfigurationError(str(error)) from None
-        store = build_store(candidate)
+        store = _build_guarded_store(candidate)
         result = verify_backup_store(store, candidate.prefix)
         return {
             "verified": result.verified,
@@ -227,6 +250,7 @@ def register_backup_routes(
     @app.get("/api/v1/archives/{archive_id}/backup/config")
     def get_backup_config(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return _config_response(config_store.summary())
 
     async def _test_config(body: BackupConfigRequest) -> dict[str, object]:
@@ -271,16 +295,19 @@ def register_backup_routes(
     @app.post("/api/v1/archives/{archive_id}/backup/config/test")
     async def test_backup_config(archive_id: str, request: Request, body: BackupConfigRequest) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return await _test_config(body)
 
     @app.put("/api/v1/archives/{archive_id}/backup/config")
     async def put_backup_config(archive_id: str, request: Request, body: BackupConfigRequest) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return await _put_config(body)
 
     @app.get("/api/v1/archives/{archive_id}/backup/runs")
     def list_backup_runs(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return _status_payload()
 
     def _run() -> dict[str, object]:
@@ -303,17 +330,19 @@ def register_backup_routes(
     @app.post("/api/v1/archives/{archive_id}/backup/runs", status_code=202)
     def request_backup_run(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         return _run()
 
     @app.get("/api/v1/archives/{archive_id}/backup/runs/latest/download")
     async def download_latest_backup(archive_id: str, request: Request) -> dict[str, object]:
         authenticate_request(request, archive_id, auth_store)
+        _require_single_archive_device_scope()
         credentials = _load_credentials()
         if credentials is None:
             raise RemoteServerError("BACKUP_NOT_CONFIGURED", "还没有配置备份目标。")
 
         def _build() -> dict[str, object]:
-            store = build_store(credentials)
+            store = _build_guarded_store(credentials)
             newest = latest_backup(store, credentials.prefix)
             if newest is None:
                 raise BackupArchiveError("no complete backup is available yet")

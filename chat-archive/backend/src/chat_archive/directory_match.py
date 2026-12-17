@@ -47,9 +47,6 @@ _READINGS_CACHE: dict[str, tuple[tuple[str, ...], ...]] = {}
 
 def clear_directory_match_caches() -> None:
     """Reset internal matching caches (intended for tests & benchmarks)."""
-    global _last_query_key, _last_compiled_query
-    _last_query_key = None
-    _last_compiled_query = None
     _NORM_CACHE.clear()
     _PINYIN_META_CACHE.clear()
     _READINGS_CACHE.clear()
@@ -159,10 +156,6 @@ class _CompiledQuery:
     subsequence_enabled: bool
 
 
-_last_query_key: str | None = None
-_last_compiled_query: _CompiledQuery | None = None
-
-
 @lru_cache(maxsize=256)
 def _compile_query_lru(query: str) -> _CompiledQuery:
     raw_norm = normalize_search_text(query).strip()
@@ -178,13 +171,7 @@ def _compile_query_lru(query: str) -> _CompiledQuery:
 
 
 def _compile_query(query: str) -> _CompiledQuery:
-    global _last_query_key, _last_compiled_query
-    if query == _last_query_key and _last_compiled_query is not None:
-        return _last_compiled_query
-    compiled = _compile_query_lru(query)
-    _last_query_key = query
-    _last_compiled_query = compiled
-    return compiled
+    return _compile_query_lru(query)
 
 
 def _is_subsequence(text: str, needle: str) -> bool:
@@ -209,6 +196,8 @@ def _match_pinyin_norm(norm: str, compiled: _CompiledQuery) -> tuple[int, int] |
     def dfs(ci: int, qi: int) -> int:
         if qi == q_len:
             return ci
+        while ci < n_len and norm[ci].isspace():
+            ci += 1
         if ci >= n_len:
             return -1
         key = (ci, qi)
@@ -217,10 +206,6 @@ def _match_pinyin_norm(norm: str, compiled: _CompiledQuery) -> tuple[int, int] |
             return cached
 
         ch = norm[ci]
-        if ch.isspace():
-            result = dfs(ci + 1, qi)
-            memo[key] = result
-            return result
 
         # 1. Exact literal character match (supports Hanzi+pinyin and English+pinyin hybrids).
         if ch == compact[qi]:

@@ -4553,6 +4553,10 @@ components:
           type: [string, "null"]
           enum: [verified, compatible, unsupported, null]
           description: 本地取钥适配对当前微信版本的支持分级：verified（已实机验证）、compatible（主线浮动兼容，可尝试获取）、unsupported（暂不支持或预检未通过）；未知或不适用时为 null。
+        key_verified_versions:
+          type: array
+          description: 当前平台已完成实机验证的微信客户端版本号列表（按语义版本升序去重）；未单独维护白名单的平台为空数组。
+          items: { type: string }
         available_key_methods:
           type: array
           description: 本次探测判定可用的取密钥方式；空数组表示当前无法获取密钥。

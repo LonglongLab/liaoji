@@ -18,8 +18,10 @@ PSU-2.67 把这个模块从 `server/` 提到这里，因为本地端打包之后
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse
@@ -79,12 +81,34 @@ SPA_CONTENT_SECURITY_POLICY = "; ".join(
 )
 
 
+_CSP_NETLOC_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?$")
+
+
+def _safe_csp_origin(storage_origin: str | None) -> str | None:
+    if not storage_origin:
+        return None
+    parsed = urlsplit(storage_origin)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or _CSP_NETLOC_RE.fullmatch(parsed.netloc) is None
+    ):
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 def content_security_policy(storage_origin: str | None) -> str:
     """The SPA CSP, with the object storage origin folded in when there is one."""
-    if not storage_origin:
+    safe_origin = _safe_csp_origin(storage_origin)
+    if safe_origin is None:
         return SPA_CONTENT_SECURITY_POLICY
     return "; ".join(
-        f"{name} {value} {storage_origin}" if name in _STORAGE_DIRECTIVES
+        f"{name} {value} {safe_origin}" if name in _STORAGE_DIRECTIVES
         else f"{name} {value}"
         for name, value in _BASE_DIRECTIVES
     )
@@ -99,6 +123,7 @@ def _apply(response: Response, cache_control: str, policy: str) -> Response:
     response.headers["Content-Security-Policy"] = policy
     response.headers["Cache-Control"] = cache_control
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
 

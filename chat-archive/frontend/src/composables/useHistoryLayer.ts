@@ -46,19 +46,24 @@ export const queryStrings = (query: Record<string, unknown>): Record<string, str
 };
 
 /**
- * 历史里还有没有「上一条」。
- *
- * 别人发来的链接直接打开的那种没有——那时候「返回」不能真的后退，否则一下就把人
- * 弹出这个站点；正确动作是 `replace` 掉这一格，原地退一层。
+ * 读取浏览器历史栈上一条路径；不存在（如深链直接打开）时返回 `null`。
  */
-export const canNavigateBack = (): boolean => {
+export const previousHistoryPath = (): string | null => {
   const state: unknown = globalThis.history.state;
   const previous =
     state !== null && typeof state === "object" && "back" in state
       ? (state as { back?: unknown }).back
       : null;
-  return typeof previous === "string" && previous !== "";
+  return typeof previous === "string" && previous !== "" ? previous : null;
 };
+
+/**
+ * 历史里还有没有「上一条」。
+ *
+ * 别人发来的链接直接打开的那种没有——那时候「返回」不能真的后退，否则一下就把人
+ * 弹出这个站点；正确动作是 `replace` 掉这一格，原地退一层。
+ */
+export const canNavigateBack = (): boolean => previousHistoryPath() !== null;
 
 export interface HistoryLayer {
   /**

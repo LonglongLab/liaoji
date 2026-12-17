@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 
@@ -63,11 +63,14 @@ def extract_client_source(
         else _ip_in_networks(peer, trusted_proxies)
     )
     if trust_xff:
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
-            if hops:
-                return hops[-1]
+        hops = [
+            hop.strip()
+            for header in request.headers.getlist("X-Forwarded-For")
+            for hop in header.split(",")
+            if hop.strip()
+        ]
+        if hops:
+            return hops[-1]
     return peer or "unknown"
 
 
@@ -89,7 +92,7 @@ class SlidingWindowLimiter:
         self._now = now if now is not None else time.monotonic
         self._max_keys = max_keys
         self._lock = threading.Lock()
-        self._events: dict[str, deque[float]] = {}
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
 
     def _prune_locked(self, key: str, current: float) -> deque[float] | None:
         bucket = self._events.get(key)
@@ -103,33 +106,50 @@ class SlidingWindowLimiter:
             return None
         return bucket
 
-    def _evict_if_full_locked(self, current: float) -> None:
+    def _retry_after_for_bucket(self, bucket: deque[float], current: float) -> int:
+        remaining = (bucket[0] + self._window) - current
+        return max(1, int(remaining) + (1 if remaining > int(remaining) else 0))
+
+    def _evict_if_full_locked(self, current: float) -> bool:
         if len(self._events) < self._max_keys:
-            return
+            return True
         cutoff = current - self._window
-        stale_keys = [
-            key
-            for key, bucket in self._events.items()
-            if not bucket or bucket[-1] <= cutoff
-        ]
-        for key in stale_keys:
-            del self._events[key]
-        while len(self._events) >= self._max_keys:
-            oldest_key = min(
-                self._events,
-                key=lambda k: self._events[k][-1] if self._events[k] else 0.0,
-            )
-            del self._events[oldest_key]
+        for key in list(self._events):
+            bucket = self._events[key]
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                del self._events[key]
+        if len(self._events) < self._max_keys:
+            return True
+        # Evict oldest non-throttled keys in LRU order; never evict actively
+        # rate-limited buckets so random-key floods cannot reset throttled IPs.
+        for key in list(self._events):
+            if len(self._events[key]) < self._limit:
+                del self._events[key]
+                if len(self._events) < self._max_keys:
+                    return True
+        return False
+
+    def _saturated_retry_after_locked(self, current: float) -> int:
+        non_empty = [bucket[0] for bucket in self._events.values() if bucket]
+        if not non_empty:
+            return 1
+        remaining = (min(non_empty) + self._window) - current
+        return max(1, int(remaining) + (1 if remaining > int(remaining) else 0))
 
     def retry_after(self, key: str) -> int | None:
         """Return seconds until next allowed attempt, or None when currently below limit."""
         current = float(self._now())
         with self._lock:
             bucket = self._prune_locked(key, current)
-            if bucket is None or len(bucket) < self._limit:
+            if bucket is None:
+                if len(self._events) >= self._max_keys and not self._evict_if_full_locked(current):
+                    return self._saturated_retry_after_locked(current)
                 return None
-            remaining = (bucket[0] + self._window) - current
-            return max(1, int(remaining) + (1 if remaining > int(remaining) else 0))
+            if len(bucket) < self._limit:
+                return None
+            return self._retry_after_for_bucket(bucket, current)
 
     def record(self, key: str) -> None:
         """Record one event in the sliding window for key."""
@@ -137,9 +157,12 @@ class SlidingWindowLimiter:
         with self._lock:
             bucket = self._prune_locked(key, current)
             if bucket is None:
-                self._evict_if_full_locked(current)
+                if not self._evict_if_full_locked(current):
+                    return
                 bucket = deque[float]()
                 self._events[key] = bucket
+            else:
+                self._events.move_to_end(key)
             bucket.append(current)
 
     def hit(self, key: str) -> int | None:
@@ -148,12 +171,15 @@ class SlidingWindowLimiter:
         with self._lock:
             bucket = self._prune_locked(key, current)
             if bucket is not None and len(bucket) >= self._limit:
-                remaining = (bucket[0] + self._window) - current
-                return max(1, int(remaining) + (1 if remaining > int(remaining) else 0))
+                self._events.move_to_end(key)
+                return self._retry_after_for_bucket(bucket, current)
             if bucket is None:
-                self._evict_if_full_locked(current)
+                if not self._evict_if_full_locked(current):
+                    return self._saturated_retry_after_locked(current)
                 bucket = deque[float]()
                 self._events[key] = bucket
+            else:
+                self._events.move_to_end(key)
             bucket.append(current)
             return None
 

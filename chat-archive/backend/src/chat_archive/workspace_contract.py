@@ -18,18 +18,20 @@ class _StrictModel(BaseModel):
 
 
 class ConversationDateRangeRequest(_StrictModel):
-    conversation_id: str = Field(min_length=1)
+    conversation_id: str = Field(min_length=1, max_length=512)
     date_from: int | None = None
     date_to: int | None = None
 
 
 class ExportScopeRequest(_StrictModel):
     account_id: str = Field(min_length=1, max_length=128)
-    conversation_ids: tuple[str, ...] = ()
+    conversation_ids: tuple[str, ...] = Field(default=(), max_length=500)
     date_from: int | None = None
     date_to: int | None = None
-    conversation_date_ranges: tuple[ConversationDateRangeRequest, ...] = ()
-    message_types: tuple[str, ...] = ()
+    conversation_date_ranges: tuple[ConversationDateRangeRequest, ...] = Field(
+        default=(), max_length=500
+    )
+    message_types: tuple[str, ...] = Field(default=(), max_length=64)
     attachment_kinds: tuple[Literal["image", "emoji", "audio", "video", "file"], ...] = (
         "image",
         "emoji",

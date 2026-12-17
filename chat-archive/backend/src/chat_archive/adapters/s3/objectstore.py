@@ -25,15 +25,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from chat_archive.http_utils import RejectRedirectHandler
 from chat_archive.ports.objectstore import (
     CompletedPart,
     ObjectAttributes,
@@ -55,6 +56,7 @@ from chat_archive.ports.objectstore import (
     require_md5,
     require_sha256,
 )
+from chat_archive.tls_context import client_context
 
 # Longest a write capability may live. Deliberately the same order as the read
 # side: a presigned PUT is a bearer token for one key, and the only thing
@@ -168,6 +170,14 @@ def _signed_headers(url: str, candidates: Mapping[str, str]) -> dict[str, str]:
     return headers
 
 
+def _presigned_upload_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=client_context()),
+        RejectRedirectHandler(),
+    )
+
+
 class S3CompatibleObjectStore:
     def __init__(
         self,
@@ -179,6 +189,7 @@ class S3CompatibleObjectStore:
         region: str = "us-east-1",
         allow_insecure_transport: bool = False,
         presign_expiry_seconds: int = 900,
+        validate_destination: Callable[[str], None] | None = None,
     ) -> None:
         if not endpoint_url.startswith("https://") and not allow_insecure_transport:
             raise ObjectStoreValidationError(
@@ -188,6 +199,8 @@ class S3CompatibleObjectStore:
             raise ObjectStoreValidationError("bucket must be non-empty")
         self._bucket = bucket
         self._presign_expiry_seconds = presign_expiry_seconds
+        self._allow_insecure_transport = allow_insecure_transport
+        self._validate_destination = validate_destination
         # `probe_capabilities` writes and deletes real probe objects, so it is
         # far too expensive to ask once per signature. Signing a batch of five
         # hundred thumbnails asks the same question five hundred times, and the
@@ -204,6 +217,27 @@ class S3CompatibleObjectStore:
             region_name=region,
             config=client_config(endpoint_url),
         )
+        if validate_destination is not None:
+            self._register_destination_guard(validate_destination)
+
+    def _register_destination_guard(self, validate_destination: Callable[[str], None]) -> None:
+        allow_insecure = self._allow_insecure_transport
+
+        def _guard_before_send(request: Any, **_kwargs: Any) -> None:
+            url = str(getattr(request, "url", ""))
+            parsed = urllib.parse.urlsplit(url)
+            if not parsed.scheme or not parsed.netloc:
+                raise ObjectStoreValidationError("storage request destination is invalid")
+            if parsed.scheme != "https" and not allow_insecure:
+                raise ObjectStoreValidationError("storage request must use TLS")
+            try:
+                validate_destination(f"{parsed.scheme}://{parsed.netloc}")
+            except ObjectStoreValidationError:
+                raise
+            except Exception:
+                raise ObjectStoreValidationError("storage request destination is disallowed") from None
+
+        self._client.meta.events.register("before-send.s3.*", _guard_before_send)
 
     def _object_exists(self, object_key: str) -> bool:
         try:
@@ -297,6 +331,8 @@ class S3CompatibleObjectStore:
                     Bucket=self._bucket,
                     Key=object_key,
                     Body=data,
+                    ContentType="application/octet-stream",
+                    ContentDisposition="attachment",
                     Metadata={"archive-sha256": sha256},
                     IfNoneMatch="*",
                 )
@@ -363,6 +399,8 @@ class S3CompatibleObjectStore:
                         Key=object_key,
                         Body=stream,
                         ContentLength=size,
+                        ContentType="application/octet-stream",
+                        ContentDisposition="attachment",
                         Metadata={"archive-sha256": sha256},
                         IfNoneMatch="*",
                     )
@@ -429,10 +467,16 @@ class S3CompatibleObjectStore:
         if self._object_exists(target_key):
             raise ObjectImmutabilityError("object key already holds content")
         try:
+            copied_metadata = dict(head.get("Metadata", {}))
+            copied_metadata.setdefault("archive-sha256", sha256)
             self._client.copy_object(
                 Bucket=self._bucket,
                 Key=target_key,
                 CopySource={"Bucket": self._bucket, "Key": source_key},
+                MetadataDirective="REPLACE",
+                Metadata=copied_metadata,
+                ContentType="application/octet-stream",
+                ContentDisposition="attachment",
             )
             copied = self._client.head_object(Bucket=self._bucket, Key=target_key)
         except ClientError as exc:
@@ -466,6 +510,8 @@ class S3CompatibleObjectStore:
             created = self._client.create_multipart_upload(
                 Bucket=self._bucket,
                 Key=object_key,
+                ContentType="application/octet-stream",
+                ContentDisposition="attachment",
                 Metadata={"archive-sha256": sha256},
             )
         except ClientError as exc:
@@ -540,14 +586,27 @@ class S3CompatibleObjectStore:
             },
             ExpiresIn=self._presign_expiry_seconds,
         )
+        if self._validate_destination is not None:
+            parsed = urllib.parse.urlsplit(url)
+            if not parsed.scheme or not parsed.netloc:
+                raise ObjectStoreValidationError("presigned upload destination is invalid")
+            if parsed.scheme != "https" and not self._allow_insecure_transport:
+                raise ObjectStoreValidationError("presigned upload destination must use TLS")
+            try:
+                self._validate_destination(f"{parsed.scheme}://{parsed.netloc}")
+            except ObjectStoreValidationError:
+                raise
+            except Exception:
+                raise ObjectStoreValidationError("presigned upload destination is disallowed") from None
         request = urllib.request.Request(
             url,
             data=data,
             method="PUT",
             headers={"Content-Type": "application/octet-stream"},
         )
+        opener = _presigned_upload_opener()
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with opener.open(request, timeout=120) as response:
                 entity_tag = str(response.headers.get("ETag", "")).strip('"')
         except urllib.error.HTTPError as exc:
             raise ObjectStoreError(
@@ -689,7 +748,12 @@ class S3CompatibleObjectStore:
             raise ObjectStoreValidationError("presigned GET expiry must be short-lived")
         url = self._client.generate_presigned_url(
             "get_object",
-            Params={"Bucket": self._bucket, "Key": object_key},
+            Params={
+                "Bucket": self._bucket,
+                "Key": object_key,
+                "ResponseContentType": "application/octet-stream",
+                "ResponseContentDisposition": "attachment",
+            },
             ExpiresIn=expires_in_seconds,
         )
         return PresignedRequest(

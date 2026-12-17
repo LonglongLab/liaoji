@@ -296,6 +296,15 @@ def validate_release(
         release = cast(dict[str, Any], value)
         if release["schema"] != "chat-archive.server-deployment.v1":
             raise ValueError()
+        raw_channel = release.get("channel")
+        if raw_channel is not None:
+            if not isinstance(raw_channel, str) or raw_channel not in {"stable", "preview"}:
+                raise ValueError()
+            channel_path = urllib.parse.urlsplit(channel).path.rstrip("/")
+            if channel_path.endswith("/stable.json") and raw_channel != "stable":
+                raise ValueError()
+            if channel_path.endswith("/preview.json") and raw_channel != "preview":
+                raise ValueError()
         if release["platform"] != "linux/amd64" or not re.fullmatch(
             r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", str(release["version"])
         ):
@@ -1139,14 +1148,30 @@ class Installer:
             "timer_enabled": timer_enabled,
             "updated_at": int(time.time()),
         }
-        caps_path.write_text(
-            json.dumps(caps_doc, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        payload = (json.dumps(caps_doc, ensure_ascii=True, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        # Atomic O_CREAT|O_EXCL|O_NOFOLLOW write + fchmod to eliminate root symlink TOCTOU
+        # inside container-owned updater-ipc directory (PSU-2.331 R-03).
+        tmp_path = ipc_dir / f".host-capabilities.{os.getpid()}.{time.time_ns()}.tmp"
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(str(tmp_path), open_flags, 0o644)
         try:
-            caps_path.chmod(0o644)
-        except OSError:
-            pass
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+                fchmod = getattr(os, "fchmod", None)
+                if callable(fchmod):
+                    try:
+                        fchmod(handle.fileno(), 0o644)
+                    except OSError:
+                        pass
+            os.replace(tmp_path, caps_path)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def _render_unit(self, filename: str) -> str:
         source = self.root / filename

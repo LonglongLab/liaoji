@@ -15,7 +15,17 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from chat_archive.ports.objectstore import ObjectStore, ObjectStoreError, ObjectStoreValidationError
 from chat_archive.server.blob_routes import PRESIGNED_GET_TTL_SECONDS
-from chat_archive.server.share_routes import public_share_response, share_gone_response
+from chat_archive.server.rate_limit import (
+    DualSlidingWindowLimiter,
+    IPNetwork,
+    extract_client_source,
+    normalize_source_bucket,
+)
+from chat_archive.server.share_routes import (
+    public_share_response,
+    share_gone_response,
+    share_throttled_response,
+)
 from chat_archive.server.share_text import (
     FALLBACK_STYLE,
     html_body,
@@ -73,7 +83,21 @@ def register_share_agent_routes(
     *,
     frontend_dist: Path | None = None,
     storage_origin: Callable[[], str | None] = lambda: None,
+    trusted_proxies: tuple[IPNetwork, ...] | None = None,
+    public_limiter: DualSlidingWindowLimiter | None = None,
 ) -> None:
+    limiter = (
+        public_limiter
+        if public_limiter is not None
+        else DualSlidingWindowLimiter(source_limit=60, global_limit=300, window_seconds=60)
+    )
+
+    def _guard_rate(request: Request) -> Response | None:
+        source = normalize_source_bucket(extract_client_source(request, trusted_proxies))
+        retry_after = limiter.hit(source)
+        if retry_after is not None:
+            return share_throttled_response(retry_after)
+        return None
     def _shell() -> str:
         if frontend_dist is None:
             return ""
@@ -96,6 +120,9 @@ def register_share_agent_routes(
         return public_share_response(HTMLResponse(document, status_code=404, headers=_csp()))
 
     def _document(token: str, request: Request, *, markdown: bool) -> Response:
+        throttled = _guard_rate(request)
+        if throttled is not None:
+            return throttled
         share = store.open_public(token, count_view=False)
         if share is None:
             return _gone(markdown=markdown)
@@ -149,7 +176,10 @@ def register_share_agent_routes(
         return response
 
     @app.get("/s/{token}/media/{attachment_id}", include_in_schema=False)
-    def share_media(token: str, attachment_id: str) -> Response:
+    def share_media(token: str, attachment_id: str, request: Request) -> Response:
+        throttled = _guard_rate(request)
+        if throttled is not None:
+            return throttled
         share = store.open_public(token, count_view=False)
         if share is None:
             return share_gone_response()

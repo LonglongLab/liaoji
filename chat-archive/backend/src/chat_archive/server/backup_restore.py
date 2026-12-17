@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import re
 from collections.abc import Sequence
 from contextlib import closing
@@ -90,8 +91,16 @@ def _require_empty_target(target: Path) -> None:
             raise BackupArchiveError("restore target must be a directory")
         if any(target.iterdir()):
             raise BackupArchiveError("restore target must be empty")
+        try:
+            os.chmod(target, 0o700)
+        except OSError:
+            pass
         return
-    target.mkdir(parents=True)
+    target.mkdir(parents=True, mode=0o700)
+    try:
+        os.chmod(target, 0o700)
+    except OSError:
+        pass
 
 
 def _verify_manifest_schema_versions(manifest: BackupManifest) -> None:
@@ -172,6 +181,52 @@ def _scrub_restored_agent_access(target: Path) -> None:
             raise
 
 
+def _scrub_restored_browser_auth(target: Path) -> None:
+    """Scrub live browser sessions, grants, challenges, and pending TOTP/bootstrap state on restore.
+
+    Preserves ``browser_identity``, ``browser_recovery_codes``, ``browser_passkeys``,
+    ``browser_devices``, ``security_audit``, ``archives``, and ``devices`` so disaster
+    recovery never resurrects previously revoked browser sessions or unlock grants.
+    """
+    database_path = safe_workdir_path(target, "auth.sqlite")
+    if not database_path.is_file():
+        return
+    with closing(
+        open_sqlite(
+            database_path,
+            wal=False,
+            foreign_keys=True,
+            guard_name="backup-restore",
+        )
+    ) as connection:
+        existing_tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for table, delete_sql in (
+                ("browser_reauth_grants", "DELETE FROM browser_reauth_grants"),
+                ("browser_webauthn_challenges", "DELETE FROM browser_webauthn_challenges"),
+                ("browser_reauth_sessions", "DELETE FROM browser_reauth_sessions"),
+                ("browser_reauth_notices", "DELETE FROM browser_reauth_notices"),
+                ("browser_session_devices", "DELETE FROM browser_session_devices"),
+                ("browser_session_clients", "DELETE FROM browser_session_clients"),
+                ("browser_sessions", "DELETE FROM browser_sessions"),
+                ("browser_totp_enrollment", "DELETE FROM browser_totp_enrollment"),
+                ("browser_bootstrap_tokens", "DELETE FROM browser_bootstrap_tokens"),
+            ):
+                if table in existing_tables:
+                    connection.execute(delete_sql)
+            connection.commit()
+        except BaseException:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+
 def _finalize_restore(
     *,
     target: Path,
@@ -185,6 +240,8 @@ def _finalize_restore(
     except BackupSnapshotError as error:
         raise BackupArchiveError(str(error)) from None
     _verify_restored_schema_versions(target, names)
+    if "auth.sqlite" in names:
+        _scrub_restored_browser_auth(target)
     if "agent-access.sqlite" in names:
         _scrub_restored_agent_access(target)
     stats = read_stats(target)
@@ -299,6 +356,10 @@ def _gunzip_bounded(source: Path, destination: Path, name: str) -> tuple[int, st
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
+    try:
+        os.chmod(destination, 0o600)
+    except OSError:
+        pass
     return decompressed, digest.hexdigest()
 
 

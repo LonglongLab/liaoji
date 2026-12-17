@@ -16,8 +16,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from chat_archive.server.browser_management import BrowserManagement
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -150,7 +153,7 @@ def origin_is_self(request: Request, *, require_https: bool = False) -> bool:
         not parsed.netloc
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.path not in ("", "/")
+        or parsed.path != ""
         or bool(parsed.query)
         or bool(parsed.fragment)
     ):
@@ -349,6 +352,7 @@ def register_browser_routes(
     now: Any = None,
     on_initialized: Callable[[], None] | None = None,
     on_setup_session: Callable[[str], None] | None = None,
+    management: BrowserManagement | None = None,
 ) -> None:
     """登录、首次向导、TOTP 绑定与解绑。
 
@@ -448,6 +452,8 @@ def register_browser_routes(
         context = gate.session(request)
         if context is not None:
             store.logout(context.session_id)
+            if management is not None:
+                management.revoke(context.session_id)
         # 会话本就无效时也照样清 Cookie 并回 200：登出是个幂等的意愿，
         # 让它失败只会把一个已经过期的会话卡在浏览器里。设备 Cookie 不清：
         # 它标识的是这台浏览器，不是这次登录。
@@ -505,6 +511,8 @@ def register_browser_routes(
             return _throttled_response(error)
         except BrowserAuthRejected:
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
+        if management is not None:
+            management.clear()
         return JSONResponse(content={"totp_enabled": True, "recovery_codes": list(codes)})
 
     @app.post("/api/v1/auth/totp/disable")
@@ -527,6 +535,8 @@ def register_browser_routes(
             return _throttled_response(error)
         except BrowserAuthRejected:
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
+        if management is not None:
+            management.revoke_others(context.session_id)
         if not lock_enabled and gate.reauth is not None:
             await run_in_threadpool(gate.reauth.mark_password_fresh, context.session_id)
         return JSONResponse(content={"totp_enabled": False})

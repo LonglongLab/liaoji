@@ -58,6 +58,9 @@ from chat_archive.semantic.openai_provider import (
     is_blocked_metadata_or_reserved_ip as _is_blocked_metadata_or_reserved_ip,
 )
 from chat_archive.semantic.openai_provider import (
+    is_lan_hostname as _is_lan_hostname,
+)
+from chat_archive.semantic.openai_provider import (
     is_non_canonical_ipv4_host as _is_non_canonical_ipv4_host,
 )
 from chat_archive.semantic.openai_provider import (
@@ -226,8 +229,11 @@ def _validate_download_url(
     url: str,
     *,
     allow_insecure_test_urls: bool = False,
-    reject_private_hosts: bool = False,
+    reject_private_hosts: bool | None = None,
 ) -> str:
+    effective_reject_private = (
+        (not allow_insecure_test_urls) if reject_private_hosts is None else reject_private_hosts
+    )
     cleaned = _check_url_characters(url, context="model download URL")
     parsed = urllib.parse.urlsplit(cleaned)
     scheme = parsed.scheme.lower()
@@ -254,13 +260,13 @@ def _validate_download_url(
     if ip_obj is not None:
         if _is_blocked_metadata_or_reserved_ip(ip_obj):
             raise SemanticModelDownloadError("model download IP is blocked")
-        if reject_private_hosts and _is_private_or_loopback_ip(ip_obj):
+        if effective_reject_private and _is_private_or_loopback_ip(ip_obj):
             raise SemanticModelDownloadError("model download redirect to private IP is blocked")
     else:
         if _is_non_canonical_ipv4_host(hostname):
             raise SemanticModelDownloadError("model download non-canonical IP is blocked")
-        if reject_private_hosts and lowered in _LOOPBACK_HOSTS:
-            raise SemanticModelDownloadError("model download redirect to loopback host is blocked")
+        if effective_reject_private and (lowered in _LOOPBACK_HOSTS or _is_lan_hostname(lowered)):
+            raise SemanticModelDownloadError("model download to private or loopback host is blocked")
     return cleaned
 
 
@@ -454,12 +460,18 @@ class ModelArtifactManager:
         validated_url = _validate_download_url(
             url,
             allow_insecure_test_urls=self.spec.allow_insecure_test_urls,
+            reject_private_hosts=not self.spec.allow_insecure_test_urls,
         )
         self.model_dir.mkdir(parents=True, exist_ok=True)
         part_path = self.model_dir / f".{target_path.name}.{secrets.token_hex(6)}.part"
         opener = self._build_opener()
         # Scheme validated above (`https://` or explicit test-only `http://`).
-        req = urllib.request.Request(validated_url, method="GET")  # noqa: S310
+        request_type = (
+            urllib.request.Request
+            if self.spec.allow_insecure_test_urls
+            else _PublicRedirectRequest
+        )
+        req = request_type(validated_url, method="GET")  # noqa: S310
 
         downloaded = 0
         total_bytes: int | None = None

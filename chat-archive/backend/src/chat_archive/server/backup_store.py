@@ -21,10 +21,11 @@ import base64
 import hashlib
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import urlsplit
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -125,6 +126,7 @@ class S3BackupStore:
         bucket: str,
         region: str = "us-east-1",
         allow_insecure_transport: bool = False,
+        validate_destination: Callable[[str], None] | None = None,
     ) -> None:
         if not endpoint_url.startswith("https://") and not allow_insecure_transport:
             raise BackupStoreError(
@@ -141,12 +143,33 @@ class S3BackupStore:
             region_name=region,
             config=client_config(endpoint_url),
         )
+        if validate_destination is not None:
+            def _guard_before_send(request: Any, **_kwargs: Any) -> None:
+                url = str(getattr(request, "url", ""))
+                parsed = urlsplit(url)
+                if not parsed.scheme or not parsed.netloc:
+                    raise BackupStoreError("backup request destination is invalid")
+                if parsed.scheme != "https" and not allow_insecure_transport:
+                    raise BackupStoreError("backup request must use TLS")
+                try:
+                    validate_destination(f"{parsed.scheme}://{parsed.netloc}")
+                except BackupStoreError:
+                    raise
+                except Exception:
+                    raise BackupStoreError("backup request destination is disallowed") from None
+
+            self._client.meta.events.register("before-send.s3.*", _guard_before_send)
 
     def put_file(self, key: str, path: Path, *, content_md5: str) -> str:
         try:
             with path.open("rb") as stream:
                 response = self._client.put_object(
-                    Bucket=self._bucket, Key=key, Body=stream, ContentMD5=content_md5
+                    Bucket=self._bucket,
+                    Key=key,
+                    Body=stream,
+                    ContentMD5=content_md5,
+                    ContentType="application/octet-stream",
+                    ContentDisposition="attachment",
                 )
         except ClientError as exc:
             raise _wrap(exc, "put_object") from None
@@ -157,7 +180,12 @@ class S3BackupStore:
     def put_bytes(self, key: str, payload: bytes, *, content_md5: str) -> str:
         try:
             response = self._client.put_object(
-                Bucket=self._bucket, Key=key, Body=payload, ContentMD5=content_md5
+                Bucket=self._bucket,
+                Key=key,
+                Body=payload,
+                ContentMD5=content_md5,
+                ContentType="application/octet-stream",
+                ContentDisposition="attachment",
             )
         except ClientError as exc:
             raise _wrap(exc, "put_object") from None
@@ -259,7 +287,12 @@ class S3BackupStore:
         """
         if not 60 <= expires_in <= 3600:
             raise BackupStoreError("presign expiry is out of range")
-        params: dict[str, str] = {"Bucket": self._bucket, "Key": key}
+        params: dict[str, str] = {
+            "Bucket": self._bucket,
+            "Key": key,
+            "ResponseContentType": "application/octet-stream",
+            "ResponseContentDisposition": "attachment",
+        }
         if filename is not None:
             if not _SAFE_FILENAME.fullmatch(filename):
                 raise BackupStoreError("presign filename is invalid")

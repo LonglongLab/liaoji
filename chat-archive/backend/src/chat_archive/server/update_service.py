@@ -54,6 +54,7 @@ from chat_archive.server_updates import (
     MAX_SERVER_MANIFEST_BYTES,
     SERVER_BOOT_PROTOCOL,
     SERVER_PLATFORM,
+    SERVER_UPDATE_SCHEMA,
     ServerManifestError,
     VerifiedChannelLedgerEntry,
     canonical_manifest_bytes,
@@ -78,6 +79,7 @@ MAX_PRE_UPGRADE_SNAPSHOTS = 3
 DEFAULT_SNAPSHOT_HEADROOM_BYTES = 128 * 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 _MAX_IPC_JSON_BYTES = 32 * 1024
+_MAX_LAYER_JSON_BYTES = 2 * 1024 * 1024
 
 _LAYER_SCHEMA = "chat-archive.server-layer.v1"
 _RUNTIME_SCHEMA = "chat-archive.server-runtime.v1"
@@ -504,7 +506,9 @@ def verify_installed_server_layer_dir(
     public_keys: Sequence[bytes],
     expected_channel_origins: Sequence[tuple[str, str, int]],
 ) -> dict[str, Any]:
-    """Re-verify an extracted layer directory (Ed25519 auth + full file SHA-256 + no extras)."""
+    """Re-verify an extracted layer directory (Ed25519 auth + ZIP-bound layer.json + file SHA-256)."""
+    if _VERSION_RE.fullmatch(expected_version) is None:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
     if not layer_dir.is_dir() or layer_dir.is_symlink():
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
     auth_path = layer_dir / ".layer-authorization.json"
@@ -514,14 +518,18 @@ def verify_installed_server_layer_dir(
         if not required.is_file() or required.is_symlink():
             raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
     try:
-        raw_auth: object = json.loads(auth_path.read_text(encoding="utf-8"))
-        raw_layer: object = json.loads(layer_json_path.read_text(encoding="utf-8"))
+        with auth_path.open("rb") as auth_handle:
+            auth_bytes = auth_handle.read(_MAX_LAYER_JSON_BYTES + 1)
+        if len(auth_bytes) > _MAX_LAYER_JSON_BYTES:
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+        raw_auth: object = json.loads(auth_bytes.decode("utf-8"))
+    except ArchiveError:
+        raise
     except (OSError, UnicodeError, json.JSONDecodeError):
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID) from None
-    if not isinstance(raw_auth, dict) or not isinstance(raw_layer, dict):
+    if not isinstance(raw_auth, dict):
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
     auth_doc = cast(dict[str, Any], raw_auth)
-    layer_doc = cast(dict[str, Any], raw_layer)
 
     try:
         verify_manifest_signature(auth_doc, public_keys)
@@ -540,16 +548,49 @@ def verify_installed_server_layer_dir(
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
 
     with archive_path.open("rb") as handle:
+        archive_size = os.fstat(handle.fileno()).st_size
+        if auth_doc.get("version") != expected_version or archive_size != layer_meta.get("size"):
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
         archive_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+        if archive_sha != layer_meta.get("sha256"):
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+        # Bind on-disk layer.json byte-for-byte to layer.json inside the verified signed archive.
+        handle.seek(0)
+        try:
+            with zipfile.ZipFile(handle, "r") as archive:
+                entry = archive.getinfo("layer.json")
+                if entry.file_size > _MAX_LAYER_JSON_BYTES:
+                    raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+                with archive.open(entry) as source:
+                    expected_layer_bytes = source.read(_MAX_LAYER_JSON_BYTES + 1)
+        except ArchiveError:
+            raise
+        except (KeyError, zipfile.BadZipFile, OSError, RuntimeError):
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID) from None
+    if len(expected_layer_bytes) > _MAX_LAYER_JSON_BYTES:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+    try:
+        with layer_json_path.open("rb") as current:
+            actual_layer_bytes = current.read(_MAX_LAYER_JSON_BYTES + 1)
+    except OSError:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID) from None
+    if actual_layer_bytes != expected_layer_bytes:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+    try:
+        raw_layer: object = json.loads(expected_layer_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID) from None
+    if not isinstance(raw_layer, dict):
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+    layer_doc = cast(dict[str, Any], raw_layer)
+
     if (
-        auth_doc.get("version") != expected_version
-        or archive_sha != layer_meta.get("sha256")
-        or archive_path.stat().st_size != layer_meta.get("size")
-        or layer_doc.get("schema") != _LAYER_SCHEMA
+        layer_doc.get("schema") != _LAYER_SCHEMA
         or layer_doc.get("version") != expected_version
         or layer_doc.get("platform") != SERVER_PLATFORM
         or layer_doc.get("runtime_id") != expected_runtime_id
-        or int(layer_doc.get("min_boot_protocol", 999)) > local_boot_protocol
+        or type(layer_doc.get("min_boot_protocol")) is not int
+        or int(layer_doc["min_boot_protocol"]) > local_boot_protocol
         or layer_doc.get("schema_max_versions") != layer_meta.get("schema_max_versions")
     ):
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
@@ -558,8 +599,20 @@ def verify_installed_server_layer_dir(
     if not isinstance(declared_raw, dict):
         raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
     declared = cast(dict[str, str], declared_raw)
+    if len(declared) > MAX_SERVER_LAYER_FILES:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+    meta_file_count = layer_meta.get("file_count")
+    if type(meta_file_count) is int and len(declared) != meta_file_count:
+        raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+    meta_unpacked = layer_meta.get("unpacked_size")
+    max_unpacked = (
+        min(meta_unpacked, MAX_SERVER_LAYER_UNPACKED_BYTES)
+        if type(meta_unpacked) is int and meta_unpacked > 0
+        else MAX_SERVER_LAYER_UNPACKED_BYTES
+    )
 
     observed: dict[str, str] = {}
+    total_unpacked = len(expected_layer_bytes)
     reserved = {".layer-authorization.json", ".layer-archive.zip", "layer.json"}
     for entry in sorted(layer_dir.rglob("*")):
         if entry.is_symlink():
@@ -570,7 +623,17 @@ def verify_installed_server_layer_dir(
         if rel in reserved:
             continue
         _validate_layer_relative_path(rel)
-        data = entry.read_bytes()
+        st = entry.stat()
+        if not stat.S_ISREG(st.st_mode):
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+        remaining = max_unpacked - total_unpacked
+        if st.st_size > remaining:
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
+        with entry.open("rb") as entry_handle:
+            data = entry_handle.read(remaining + 1)
+        total_unpacked += len(data)
+        if total_unpacked > max_unpacked:
+            raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
         if _has_forbidden_binary_magic(data):
             raise ArchiveError(ErrorCode.UPDATE_PACKAGE_INVALID)
         observed[rel] = hashlib.sha256(data).hexdigest()
@@ -905,7 +968,7 @@ class ServerUpdateService:
                     if self._runtime.builtin_version != self._current_version
                     else None
                 )
-            if (self._layers_dir / prev / "layer.json").is_file():
+            if _VERSION_RE.fullmatch(prev) is not None and (self._layers_dir / prev / "layer.json").is_file():
                 return prev
         if self._current_version != self._runtime.builtin_version:
             return self._runtime.builtin_version
@@ -914,6 +977,8 @@ class ServerUpdateService:
     def _schema_limits_for_rollback_target(self, target_version: str) -> dict[str, int] | None:
         if target_version == self._runtime.builtin_version:
             return dict(self._runtime.builtin_schema_max_versions)
+        if _VERSION_RE.fullmatch(target_version) is None:
+            return None
         layer_json = self._layers_dir / target_version / "layer.json"
         if layer_json.is_file() and not layer_json.is_symlink():
             try:
@@ -1502,7 +1567,42 @@ class ServerUpdateService:
             mode=0o600,
         )
 
+    def _verify_offer_authenticity(self, offer: Mapping[str, Any]) -> bool:
+        """Re-verify Ed25519 signature, schema, version format, and layer download origin before use."""
+        version = offer.get("version")
+        offer_ch = offer.get("channel")
+        if (
+            offer.get("schema_version") != SERVER_UPDATE_SCHEMA
+            or not isinstance(version, str)
+            or _VERSION_RE.fullmatch(version) is None
+            or not isinstance(offer_ch, str)
+            or offer_ch not in self._runtime.channels
+        ):
+            return False
+        try:
+            verify_manifest_signature(offer, self._runtime.public_keys)
+            expected_origin = require_https_origin(self._runtime.channels[offer_ch])
+            raw_layer = offer.get("layer")
+            if not isinstance(raw_layer, dict):
+                return False
+            layer_origin = require_https_origin(str(cast(dict[str, Any], raw_layer).get("url", "")))
+            if layer_origin != expected_origin:
+                return False
+        except (ServerManifestError, ValueError, TypeError):
+            return False
+        return True
+
     def _run_quick_apply(self, manifest: dict[str, Any]) -> None:
+        if not self._verify_offer_authenticity(manifest):
+            with self._lock:
+                self._phase = "idle"
+                self._draining = False
+                self._progress = None
+                self._state["last_error_code"] = ErrorCode.UPDATE_SIGNATURE_INVALID.value
+                self._save_state()
+            if not self._async_apply:
+                raise ArchiveError(ErrorCode.UPDATE_SIGNATURE_INVALID)
+            return
         target_version = str(manifest["version"])
         layer_meta = cast(dict[str, Any], manifest["layer"])
         download_url = str(layer_meta["url"])
@@ -1620,11 +1720,14 @@ class ServerUpdateService:
             raw_offer = self._state.get("last_offer")
             offer = cast(dict[str, Any], raw_offer) if isinstance(raw_offer, dict) else None
             now = int(self._clock())
+            expires_at = offer.get("expires_at") if offer is not None else None
             needs_refresh = (
                 offer is None
                 or not self._offer_matches_preference(offer, channel)
                 or offer.get("version") != version
-                or int(offer.get("expires_at", 0)) <= now
+                or type(expires_at) is not int
+                or expires_at <= now
+                or not self._verify_offer_authenticity(offer)
             )
 
         if needs_refresh:
@@ -1644,6 +1747,8 @@ class ServerUpdateService:
                 or offer.get("version") != version
             ):
                 raise ArchiveError(ErrorCode.UPDATE_VERSION_INVALID)
+            if not self._verify_offer_authenticity(offer):
+                raise ArchiveError(ErrorCode.UPDATE_SIGNATURE_INVALID)
             if parse_semver_key(version) <= parse_semver_key(self._current_version):
                 raise ArchiveError(ErrorCode.UPDATE_VERSION_INVALID)
             _, offer_channel, classified_kind, _, _, _ = self._classify_offer(offer, host_updater)

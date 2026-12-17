@@ -36,11 +36,16 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _CLOUD_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
 _AWS_IPV6_METADATA = ipaddress.ip_network("fd00:ec2::254/128")
 _LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
+_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")  # Includes Alibaba Cloud IMDS 100.100.100.200/32
+_NAT64_V6 = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_V6 = ipaddress.IPv6Network("64:ff9b:1::/48")
 _LAN_V4 = tuple(
     ipaddress.IPv4Network(net)
-    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 _LAN_V6 = ipaddress.IPv6Network("fc00::/7")
+
+SemanticHostAllowEntry = str | ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 class EmbeddingProvider(Protocol):
@@ -85,14 +90,22 @@ def check_url_characters(raw_url: str, *, context: str) -> str:
 def is_blocked_metadata_or_reserved_ip(
     ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        if is_blocked_metadata_or_reserved_ip(ip_obj.ipv4_mapped):
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None and is_blocked_metadata_or_reserved_ip(
+            ip_obj.ipv4_mapped
+        ):
             return True
-    if ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_link_local:
+        if ip_obj.sixtofour is not None or ip_obj.teredo is not None:
+            return True
+        if ip_obj in _AWS_IPV6_METADATA or ip_obj in _NAT64_V6 or ip_obj in _NAT64_LOCAL_V6:
+            return True
+    if ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_link_local or ip_obj.is_reserved:
         return True
-    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _LINK_LOCAL_V4:
+    if isinstance(ip_obj, ipaddress.IPv4Address) and (
+        ip_obj in _LINK_LOCAL_V4 or ip_obj in _CGNAT_V4
+    ):
         return True
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _AWS_IPV6_METADATA:
+    if not is_private_or_loopback_ip(ip_obj) and not ip_obj.is_global:
         return True
     return False
 
@@ -131,19 +144,51 @@ def is_non_canonical_ipv4_host(host: str) -> bool:
 
 def is_lan_hostname(host: str) -> bool:
     lowered = host.lower().rstrip(".")
-    if lowered in _LOOPBACK_HOSTS:
+    if lowered in _LOOPBACK_HOSTS or lowered.endswith(".localhost"):
         return True
     if lowered.endswith(".local") or lowered.endswith(".internal") or lowered.endswith(".lan"):
         return lowered not in _CLOUD_METADATA_HOSTS
     return "." not in lowered
 
 
-def validate_openai_endpoint_url(base_url: str, *, allow_private_http: bool = True) -> str:
+def _is_private_target_allowed(
+    hostname: str,
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+    allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None,
+) -> bool:
+    if allowed_private_hosts is None:
+        return True
+    lowered = hostname.lower().rstrip(".")
+    for entry in allowed_private_hosts:
+        if isinstance(entry, str) and entry == lowered:
+            return True
+    if ip_obj is not None:
+        target: ipaddress.IPv4Address | ipaddress.IPv6Address = ip_obj
+        if isinstance(target, ipaddress.IPv6Address) and target.ipv4_mapped is not None:
+            target = target.ipv4_mapped
+        for entry in allowed_private_hosts:
+            if (
+                isinstance(entry, (ipaddress.IPv4Network, ipaddress.IPv6Network))
+                and target.version == entry.version
+                and target in entry
+            ):
+                return True
+    return False
+
+
+def validate_openai_endpoint_url(
+    base_url: str,
+    *,
+    allow_private_http: bool = True,
+    allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
+) -> str:
     """Validate an OpenAI-compatible embedding base URL.
 
     Allows HTTPS for non-metadata hosts, and HTTP only for loopback or private LAN hosts
-    (when `allow_private_http=True`). Rejects credentials, query, fragment, control chars,
-    cloud metadata IPs, non-canonical IPv4 literals, and plaintext HTTP to public hosts.
+    (when `allow_private_http=True`). When `allowed_private_hosts` is provided (not None),
+    loopback/private/LAN hosts must match that allowlist. Rejects credentials, query,
+    fragment, control chars, cloud metadata/CGNAT/NAT64 IPs, non-canonical IPv4 literals,
+    and plaintext HTTP to public hosts.
     """
     cleaned = check_url_characters(base_url, context="embedding endpoint URL")
     parsed = urllib.parse.urlsplit(cleaned)
@@ -170,6 +215,10 @@ def validate_openai_endpoint_url(base_url: str, *, allow_private_http: bool = Tr
     if ip_obj is not None:
         if is_blocked_metadata_or_reserved_ip(ip_obj):
             raise SemanticConfigInvalidError("embedding endpoint IP is blocked")
+        if is_private_or_loopback_ip(ip_obj) and not _is_private_target_allowed(
+            lowered_host, ip_obj, allowed_private_hosts
+        ):
+            raise SemanticConfigInvalidError("embedding endpoint private host is not allowlisted")
         if scheme == "http":
             if ip_obj.is_loopback:
                 pass
@@ -182,6 +231,10 @@ def validate_openai_endpoint_url(base_url: str, *, allow_private_http: bool = Tr
     else:
         if is_non_canonical_ipv4_host(hostname):
             raise SemanticConfigInvalidError("embedding endpoint non-canonical IP is blocked")
+        if is_lan_hostname(lowered_host) and not _is_private_target_allowed(
+            lowered_host, None, allowed_private_hosts
+        ):
+            raise SemanticConfigInvalidError("embedding endpoint private host is not allowlisted")
         if scheme == "http":
             if lowered_host in _LOOPBACK_HOSTS:
                 pass
@@ -203,6 +256,7 @@ def dial_endpoint(
     plaintext: bool,
     public_only: bool,
     source_address: tuple[str, int] | None = None,
+    allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
 ) -> socket.socket:
     answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
     for _, _, _, _, sockaddr in answers:
@@ -213,6 +267,10 @@ def dial_endpoint(
             is_blocked_metadata_or_reserved_ip(address)
             or (public_only and not address.is_global)
             or (plaintext and not is_private_or_loopback_ip(address))
+            or (
+                is_private_or_loopback_ip(address)
+                and not _is_private_target_allowed(host, address, allowed_private_hosts)
+            )
         ):
             raise SemanticConfigInvalidError("resolved endpoint destination is not permitted")
     last_error = OSError("endpoint has no suitable address")
@@ -233,6 +291,28 @@ def dial_endpoint(
 class EndpointHTTPConnection(http.client.HTTPConnection):
     source_address: tuple[str, int] | None
 
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        timeout: float | None = None,
+        source_address: tuple[str, int] | None = None,
+        blocksize: int = 8192,
+        *,
+        allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
+    ) -> None:
+        self._allowed_private_hosts = allowed_private_hosts
+        if timeout is None:
+            super().__init__(host, port=port, source_address=source_address, blocksize=blocksize)
+        else:
+            super().__init__(
+                host,
+                port=port,
+                timeout=timeout,
+                source_address=source_address,
+                blocksize=blocksize,
+            )
+
     def connect(self) -> None:
         self.sock = dial_endpoint(
             self.host,
@@ -241,6 +321,7 @@ class EndpointHTTPConnection(http.client.HTTPConnection):
             plaintext=True,
             public_only=False,
             source_address=self.source_address,
+            allowed_private_hosts=self._allowed_private_hosts,
         )
 
 
@@ -256,9 +337,11 @@ class EndpointHTTPSConnection(http.client.HTTPSConnection):
         source_address: tuple[str, int] | None = None,
         blocksize: int = 8192,
         public_only: bool,
+        allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
     ) -> None:
         self._tls: ssl.SSLContext = client_context()
         self._public_only = public_only
+        self._allowed_private_hosts = allowed_private_hosts
         super().__init__(
             host,
             port=port,
@@ -276,6 +359,7 @@ class EndpointHTTPSConnection(http.client.HTTPSConnection):
             plaintext=False,
             public_only=self._public_only,
             source_address=self.source_address,
+            allowed_private_hosts=self._allowed_private_hosts,
         )
         try:
             self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
@@ -326,6 +410,7 @@ class OpenAICompatibleApiProvider:
     max_batch_size: int = 16
     max_concurrency: int = 2
     allow_private_http: bool = True
+    allowed_private_hosts: tuple[SemanticHostAllowEntry, ...] | None = None
     opener: urllib.request.OpenerDirector | None = field(default=None, repr=False)
     _semaphore: threading.BoundedSemaphore = field(init=False, repr=False)
     _lock: threading.Lock = field(init=False, repr=False)
@@ -342,6 +427,7 @@ class OpenAICompatibleApiProvider:
         self.base_url = validate_openai_endpoint_url(
             self.base_url,
             allow_private_http=self.allow_private_http,
+            allowed_private_hosts=self.allowed_private_hosts,
         )
         if not self.model.strip():
             raise SemanticConfigInvalidError("embedding model name must not be empty")
@@ -402,11 +488,13 @@ class OpenAICompatibleApiProvider:
                 self._parsed_port,
                 timeout=self.timeout_seconds,
                 public_only=False,
+                allowed_private_hosts=self.allowed_private_hosts,
             )
         return EndpointHTTPConnection(
             self._parsed_host,
             self._parsed_port,
             timeout=self.timeout_seconds,
+            allowed_private_hosts=self.allowed_private_hosts,
         )
 
     def _acquire_conn(self) -> tuple[http.client.HTTPConnection, bool]:
@@ -686,6 +774,7 @@ __all__ = [
     "EndpointHTTPSConnection",
     "OpenAICompatibleApiProvider",
     "PublicRedirectRequest",
+    "SemanticHostAllowEntry",
     "check_url_characters",
     "dial_endpoint",
     "endpoint_opener",

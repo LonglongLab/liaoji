@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import type { SearchHit } from "@/api/archiveApi";
 import {
   canNavigateBack as historyCanNavigateBack,
+  previousHistoryPath,
   queryString,
   useHistoryLayer,
   type HistoryLayer,
@@ -168,6 +169,8 @@ export interface WorkspaceRoute {
   openReplyContext: (messageId: string) => void;
   openMergedForward: (messageId: string) => void;
   closeConversationLayer: () => void;
+  /** 退出定位上下文（`layer=context`）并清理回程，原地落回当前会话正常视图。 */
+  leaveContextLayer: () => Promise<void>;
   backToConversationList: () => void;
   returnToSearch: () => void;
   replaceSearchRoute: () => void;
@@ -176,21 +179,28 @@ export interface WorkspaceRoute {
   searchReturn: Ref<WorkspaceSearchReturn | null>;
 }
 
+const resolveLayer = (
+  conversation: string | null,
+  rawLayer: unknown,
+): WorkspaceRouteLayer => {
+  if (conversation === null) return "list";
+  const candidate = queryString(rawLayer);
+  return candidate === "search" ||
+    candidate === "info" ||
+    candidate === "context" ||
+    candidate === "record"
+    ? candidate
+    : "conversation";
+};
+
 export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRoute => {
   const route = useRoute();
   const router = useRouter();
 
   const selectedId = computed(() => queryString(route.query.conversation));
-  const routeLayer = computed<WorkspaceRouteLayer>(() => {
-    if (selectedId.value === null) return "list";
-    const candidate = queryString(route.query.layer);
-    return candidate === "search" ||
-      candidate === "info" ||
-      candidate === "context" ||
-      candidate === "record"
-      ? candidate
-      : "conversation";
-  });
+  const routeLayer = computed<WorkspaceRouteLayer>(() =>
+    resolveLayer(selectedId.value, route.query.layer),
+  );
   const routeMessageId = computed(() => queryString(route.query.message));
 
   watch(
@@ -202,7 +212,19 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
   );
 
   const searchReturn = ref<WorkspaceSearchReturn | null>(null);
+  const clearSearchReturn = (): void => {
+    searchReturn.value = null;
+    if (options.externalReturn?.current() !== null) {
+      options.externalReturn?.clear();
+    }
+  };
+
+  /**
+   * 标题下「已定位到搜索结果 · 返回搜索」只在真正处于当前会话的定位上下文
+   * （`layer=context`）时出现（PSU-2.330）。
+   */
   const searchReturnAvailable = computed(() => {
+    if (routeLayer.value !== "context") return false;
     const conversation = selectedId.value;
     if (conversation === null) return false;
     if (searchReturn.value !== null) {
@@ -210,6 +232,36 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     }
     return options.externalReturn?.current()?.conversationId === conversation;
   });
+
+  // 仍在工作区路由下时，一旦切到其他会话或离开定位上下文回到列表/正常会话/查找层，
+  // 立即清理残留回程；离开工作区去独立搜索页（`route.name !== options.routeName`）
+  // 时不碰 `externalReturn`，保障跨页「返回搜索」完整还原筛选条件（PSU-2.330）。
+  watch(
+    [() => route.name, selectedId, routeLayer],
+    ([name, conversation, layer]) => {
+      if (name !== options.routeName) return;
+      if (
+        conversation === null ||
+        layer === "list" ||
+        layer === "conversation" ||
+        layer === "search"
+      ) {
+        clearSearchReturn();
+        return;
+      }
+      if (searchReturn.value !== null && searchReturn.value.conversationId !== conversation) {
+        searchReturn.value = null;
+      }
+      const external = options.externalReturn;
+      if (external !== undefined) {
+        const current = external.current();
+        if (current !== null && current.conversationId !== conversation) {
+          external.clear();
+        }
+      }
+    },
+    { immediate: true },
+  );
 
   const anchorHighlightQuery = computed<string | null>(() => {
     if (routeLayer.value !== "context") return null;
@@ -264,16 +316,9 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
 
   const selectConversation = (conversationId: string): void => {
     options.sidebarFilter.write("");
-    // 换到**别的**会话才作废回程：重选同一条不该杀掉它（裁定 D2，本机口径）。
-    // 回程活到「用掉」或「换了会话」为止——中途退回会话层不该悄悄把它收走，
-    // 否则从侧栏点进来的读者再也回不到那次检索（裁定 D8）。
-    if (searchReturn.value?.conversationId !== conversationId) {
-      searchReturn.value = null;
-    }
-    const external = options.externalReturn;
-    if (external !== undefined && external.current()?.conversationId !== conversationId) {
-      external.clear();
-    }
+    // 无论是切到别的会话，还是重选当前会话回到正常最新视图，都已离开搜索定位上下文，
+    // 立即清理回程避免标题下继续挂着「已定位到搜索结果 · 返回搜索」（PSU-2.330）。
+    clearSearchReturn();
     goTo(conversationQuery(conversationId));
   };
 
@@ -291,16 +336,19 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     const query = options.sidebarFilter.read();
     options.sidebarFilter.write("");
     const keyword = query === "" ? {} : { q: query };
+    options.externalReturn?.clear();
+    if (group.count > 1) {
+      // 多条命中仅打开查找弹窗，尚未定位到具体消息，不提前挂载「已定位到搜索结果」回程。
+      searchReturn.value = null;
+      goTo(conversationQuery(group.conversationId, { layer: "search", ...keyword }));
+      return;
+    }
     // 回程记的是**侧栏**那一支：从哪来回哪去（裁定 D4）。没有检索词就没有可还原
     // 的东西，那时不记——记一条还不回去的回程比不记更糟。
     searchReturn.value =
       query === ""
         ? null
         : { kind: "sidebar", conversationId: group.conversationId, query };
-    if (group.count > 1) {
-      goTo(conversationQuery(group.conversationId, { layer: "search", ...keyword }));
-      return;
-    }
     goTo(
       conversationQuery(group.conversationId, {
         layer: "context",
@@ -315,7 +363,7 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     if (conversation === null) return;
     if (layer === "search") {
       // 自己打开查找那一层，就没有「回搜索」这回事了：读者已经站在那张列表上。
-      searchReturn.value = null;
+      clearSearchReturn();
       goTo(searchLayerQuery("search"));
       return;
     }
@@ -326,6 +374,7 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
   const openSearchHit = (messageId: string): void => {
     const conversation = selectedId.value;
     if (conversation === null) return;
+    options.externalReturn?.clear();
     searchReturn.value = { kind: "panel", conversationId: conversation };
     options.beforeLeaveTranscript();
     goTo(searchLayerQuery("context", messageId));
@@ -334,6 +383,7 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
   const openReplyContext = (messageId: string): void => {
     const conversation = selectedId.value;
     if (conversation === null) return;
+    clearSearchReturn();
     options.beforeLeaveTranscript();
     goTo(conversationQuery(conversation, { layer: "context", message: messageId }));
   };
@@ -351,9 +401,57 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     goTo(conversationQuery(conversation, { layer: "record", message: messageId }));
   };
 
+  const canBackToConversation = (
+    conversationId: string,
+    allowLayers: readonly WorkspaceRouteLayer[],
+  ): boolean => {
+    const previous = previousHistoryPath();
+    if (previous === null) return false;
+    const resolved = router.resolve(previous);
+    if (resolved.name !== options.routeName) return false;
+    const prevConversation = queryString(resolved.query.conversation);
+    if (prevConversation !== conversationId) return false;
+    for (const [key, expected] of Object.entries(options.conversationExtras())) {
+      if (queryString(resolved.query[key]) !== expected) return false;
+    }
+    return allowLayers.includes(resolveLayer(prevConversation, resolved.query.layer));
+  };
+
   const closeConversationLayer = (): void => {
     const conversation = selectedId.value;
-    backOrReplace(conversation === null ? {} : conversationQuery(conversation));
+    if (conversation === null) {
+      backOrReplace({});
+      return;
+    }
+    const layer = routeLayer.value;
+    // 关闭搜索弹窗（`layer=search`）或退出定位上下文（`layer=context`）必须留在当前会话：
+    // 只有上一条历史恰好是同一会话的正常阅读层才 `router.back()`，否则原地 `replace` 到当前会话，
+    // 避免从侧栏搜索找到某人后点「取消」被弹回上一个会话或空列表（PSU-2.330）。
+    const allowLayers: readonly WorkspaceRouteLayer[] =
+      layer === "info" || layer === "record"
+        ? ["conversation", "context"]
+        : ["conversation"];
+    if (layer === "search" || layer === "context") {
+      clearSearchReturn();
+    }
+    if (canBackToConversation(conversation, allowLayers)) {
+      router.back();
+      return;
+    }
+    void router.replace({
+      name: options.routeName,
+      query: conversationQuery(conversation),
+    });
+  };
+
+  const leaveContextLayer = async (): Promise<void> => {
+    clearSearchReturn();
+    const conversation = selectedId.value;
+    if (conversation === null || routeLayer.value !== "context") return;
+    await router.replace({
+      name: options.routeName,
+      query: conversationQuery(conversation),
+    });
   };
 
   const backToConversationList = (): void => {
@@ -409,11 +507,6 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     },
   });
 
-  const clearSearchReturn = (): void => {
-    searchReturn.value = null;
-    options.externalReturn?.clear();
-  };
-
   return {
     selectedId,
     routeLayer,
@@ -436,6 +529,7 @@ export const useWorkspaceRoute = (options: WorkspaceRouteOptions): WorkspaceRout
     openReplyContext,
     openMergedForward,
     closeConversationLayer,
+    leaveContextLayer,
     backToConversationList,
     returnToSearch,
     replaceSearchRoute,

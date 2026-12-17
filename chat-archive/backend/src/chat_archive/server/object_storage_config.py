@@ -51,6 +51,7 @@ from chat_archive.ports.objectstore import (
     StreamingObjectWriter,
     UploadPlan,
 )
+from chat_archive.semantic.openai_provider import is_non_canonical_ipv4_host
 from chat_archive.server.secret_box import MasterKey, open_secret_pair, seal_secret_pair
 
 PROVIDER = "tencent_cos"
@@ -82,6 +83,7 @@ _FORBIDDEN_CSP_CHARS = frozenset(";,\"'")
 _BLOCKED_IP_NETWORKS: tuple[IPv4Network | IPv6Network, ...] = (
     ip_network("100.64.0.0/10"),
     ip_network("169.254.0.0/16"),
+    ip_network("64:ff9b::/96"),
     ip_network("fd00:ec2::254/128"),
 )
 StorageHostAllowEntry = str | IPv4Network | IPv6Network
@@ -257,7 +259,11 @@ def validate_endpoint_url(
     ):
         raise ObjectStorageConfigurationError("object storage endpoint is invalid")
     if not _host_allowlisted(hostname, allowed_hosts):
-        if hostname == "localhost" or hostname.endswith((".localhost", ".local")):
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ObjectStorageConfigurationError(
+                "object storage endpoint host is disallowed"
+            )
+        if is_non_canonical_ipv4_host(parsed.hostname or ""):
             raise ObjectStorageConfigurationError(
                 "object storage endpoint host is disallowed"
             )

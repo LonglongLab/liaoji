@@ -329,7 +329,7 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.KEY_METHOD_UNAVAILABLE: "该获取方式当前不可用，请确认微信正在运行后重新检测",
     ErrorCode.KEY_ACQUISITION_FAILED: "取钥未完成，请确认微信已恢复运行并检查系统权限后重试",
     ErrorCode.KEY_COMPATIBILITY_FAILED: (
-        "兼容模式取钥未成功，可能是当前微信版本尚未适配。请确认微信已恢复运行，或等待聊册更新。"
+        "当前微信版本取钥未成功，可能尚未完成适配。请确认微信已恢复运行。"
     ),
     ErrorCode.KEY_PROTECTION_UNAVAILABLE: "系统凭据保护暂不可用，请先解锁或允许访问系统钥匙串后重试",
     ErrorCode.KEY_DISPLAY_UNAVAILABLE: "本机桌面身份验证暂不可用，密钥仍已隐藏。",

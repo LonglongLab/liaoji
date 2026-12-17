@@ -26,12 +26,14 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -48,6 +50,10 @@ _RUNTIME_SCHEMA = "chat-archive.server-runtime.v1"
 _LAYER_SCHEMA = "chat-archive.server-layer.v1"
 _SERVER_PLATFORM = "linux-amd64-server"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
+_MAX_LAYER_JSON_BYTES = 2 * 1024 * 1024
+_MAX_LAYER_UNPACKED_BYTES = 256 * 1024 * 1024
+_MAX_LAYER_FILES = 10_000
 _FORBIDDEN_SUFFIXES = (
     ".so",
     ".dll",
@@ -384,6 +390,8 @@ def verify_candidate_layer(
     data_dir: Path,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
     """Re-verify every cryptographic, binary, extra-file, and SQLite schema invariant on a layer."""
+    if _VERSION_RE.fullmatch(expected_version) is None:
+        return False, "layer_version_invalid", None
     if not layer_dir.is_dir() or layer_dir.is_symlink():
         return False, "layer_missing", None
     auth_path = layer_dir / ".layer-authorization.json"
@@ -393,14 +401,16 @@ def verify_candidate_layer(
         if not required.is_file() or required.is_symlink():
             return False, "layer_metadata_missing", None
     try:
-        auth_raw: object = json.loads(auth_path.read_text(encoding="utf-8"))
-        layer_raw: object = json.loads(layer_json_path.read_text(encoding="utf-8"))
+        with auth_path.open("rb") as auth_handle:
+            auth_bytes = auth_handle.read(_MAX_LAYER_JSON_BYTES + 1)
+        if len(auth_bytes) > _MAX_LAYER_JSON_BYTES:
+            return False, "layer_json_invalid", None
+        auth_raw: object = json.loads(auth_bytes.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return False, "layer_json_unreadable", None
-    if not isinstance(auth_raw, dict) or not isinstance(layer_raw, dict):
+    if not isinstance(auth_raw, dict):
         return False, "layer_json_invalid", None
     auth_doc = cast(dict[str, Any], auth_raw)
-    layer_doc = cast(dict[str, Any], layer_raw)
 
     trust = cast(dict[str, Any], runtime_meta["trust"])
     try:
@@ -426,13 +436,39 @@ def verify_candidate_layer(
         return False, "origin_invalid", None
 
     with archive_path.open("rb") as handle:
+        archive_size = os.fstat(handle.fileno()).st_size
+        if auth_doc.get("version") != expected_version or archive_size != layer_meta.get("size"):
+            return False, "archive_digest_mismatch", None
         archive_sha = hashlib.file_digest(handle, "sha256").hexdigest()
-    if (
-        auth_doc.get("version") != expected_version
-        or archive_sha != layer_meta.get("sha256")
-        or archive_path.stat().st_size != layer_meta.get("size")
-    ):
-        return False, "archive_digest_mismatch", None
+        if archive_sha != layer_meta.get("sha256"):
+            return False, "archive_digest_mismatch", None
+        # Bind on-disk layer.json strictly to layer.json inside the verified signed ZIP.
+        handle.seek(0)
+        try:
+            with zipfile.ZipFile(handle, "r") as archive:
+                entry = archive.getinfo("layer.json")
+                if entry.file_size > _MAX_LAYER_JSON_BYTES:
+                    return False, "layer_json_invalid", None
+                with archive.open(entry) as source:
+                    expected_layer_bytes = source.read(_MAX_LAYER_JSON_BYTES + 1)
+        except (KeyError, zipfile.BadZipFile, OSError, RuntimeError):
+            return False, "layer_json_invalid", None
+    if len(expected_layer_bytes) > _MAX_LAYER_JSON_BYTES:
+        return False, "layer_json_invalid", None
+    try:
+        with layer_json_path.open("rb") as current:
+            actual_layer_bytes = current.read(_MAX_LAYER_JSON_BYTES + 1)
+    except OSError:
+        return False, "layer_json_unreadable", None
+    if actual_layer_bytes != expected_layer_bytes:
+        return False, "layer_manifest_tampered", None
+    try:
+        layer_raw: object = json.loads(expected_layer_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return False, "layer_json_invalid", None
+    if not isinstance(layer_raw, dict):
+        return False, "layer_json_invalid", None
+    layer_doc = cast(dict[str, Any], layer_raw)
 
     expected_runtime_id = str(runtime_meta["runtime_id"])
     local_boot_protocol = int(runtime_meta["boot_protocol"])
@@ -451,8 +487,20 @@ def verify_candidate_layer(
     if not isinstance(declared_raw, dict):
         return False, "layer_files_invalid", None
     declared = cast(dict[str, str], declared_raw)
+    if len(declared) > _MAX_LAYER_FILES:
+        return False, "layer_files_invalid", None
+    meta_file_count = layer_meta.get("file_count")
+    if type(meta_file_count) is int and len(declared) != meta_file_count:
+        return False, "layer_files_invalid", None
+    meta_unpacked = layer_meta.get("unpacked_size")
+    max_unpacked = (
+        min(meta_unpacked, _MAX_LAYER_UNPACKED_BYTES)
+        if type(meta_unpacked) is int and meta_unpacked > 0
+        else _MAX_LAYER_UNPACKED_BYTES
+    )
 
     observed: dict[str, str] = {}
+    total_unpacked = len(expected_layer_bytes)
     reserved = {".layer-authorization.json", ".layer-archive.zip", "layer.json"}
     try:
         for entry in sorted(layer_dir.rglob("*")):
@@ -464,7 +512,17 @@ def verify_candidate_layer(
             if rel in reserved:
                 continue
             _validate_rel_path(rel)
-            data = entry.read_bytes()
+            st = entry.stat()
+            if not stat.S_ISREG(st.st_mode):
+                return False, "layer_files_tampered", None
+            remaining = max_unpacked - total_unpacked
+            if st.st_size > remaining:
+                return False, "layer_files_tampered", None
+            with entry.open("rb") as entry_handle:
+                data = entry_handle.read(remaining + 1)
+            total_unpacked += len(data)
+            if total_unpacked > max_unpacked:
+                return False, "layer_files_tampered", None
             if any(data.startswith(magic) for magic in _BINARY_MAGICS):
                 return False, "native_binary_forbidden", None
             observed[rel] = hashlib.sha256(data).hexdigest()
@@ -647,6 +705,7 @@ class ServerBootSupervisor:
                 isinstance(val, str)
                 and val
                 and val != "builtin"
+                and _VERSION_RE.fullmatch(val) is not None
                 and val not in failed
                 and val not in candidates
             ):
@@ -678,14 +737,12 @@ class ServerBootSupervisor:
     def build_child_env(self, version: str | None, layer_dir: Path | None) -> dict[str, str]:
         env = dict(self._environ)
         env["CHAT_ARCHIVE_SERVER_BASE_ROOT"] = str(self._base_root)
-        # Keep compiled bytecode outside verified layer directories so Python never
-        # pollutes immutable layer trees with __pycache__/*.pyc across restarts.
-        pycache_dir = self._updates_dir / "pycache"
-        try:
-            pycache_dir.mkdir(parents=True, exist_ok=True)
-            env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)
-        except OSError:
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Never load or store bytecode on the persistent writable data volume:
+        # CPython executes matching timestamp-based .pyc files even when
+        # PYTHONDONTWRITEBYTECODE=1, which would bypass Ed25519 verification
+        # and read-only container guarantees (PSU-2.331 R-02).
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.pop("PYTHONPYCACHEPREFIX", None)
         if self.is_immutable_locked():
             env["CHAT_ARCHIVE_SERVER_BOOT_MODE"] = "immutable_locked"
         elif self._runtime_meta is not None:

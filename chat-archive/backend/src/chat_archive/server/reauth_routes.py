@@ -45,6 +45,7 @@ from chat_archive.ports.browser_reauth import (
     PasskeySummary,
     ReauthSessionState,
 )
+from chat_archive.server.browser_management import BrowserManagement
 from chat_archive.server.browser_routes import BrowserGate, request_source
 from chat_archive.server.error_contract import archive_error_response
 from chat_archive.server.webauthn_service import WebAuthnService
@@ -123,6 +124,7 @@ def register_reauth_routes(
     *,
     now: Any = None,
     authenticated_capabilities: Callable[[BrowserSessionContext], dict[str, object]] | None = None,
+    management: BrowserManagement | None = None,
 ) -> None:
     if gate.reauth is None:
         raise ValueError("reauth routes need a BrowserReauthStore on the gate")
@@ -302,6 +304,8 @@ def register_reauth_routes(
         gate.guard_origin(request)
         context = gate.require_identity(request)
         reauth.lock(context.session_id)
+        if management is not None:
+            management.revoke(context.session_id)
         response = JSONResponse(content=_state(context.session_id, None))
         gate.clear_grant(response)
         return response
@@ -344,10 +348,12 @@ def register_reauth_routes(
         _require_available()
         device = await run_in_threadpool(gate.bind_device, request, context.session_id)
         try:
+            await run_in_threadpool(reauth.guard_backoff, context.session_id)
             await _confirm_password(request, body.password)
         except BrowserAuthThrottled as error:
             return _throttled(error)
         except BrowserAuthRejected:
+            await run_in_threadpool(reauth.record_failure, context.session_id)
             raise ArchiveError(ErrorCode.REMOTE_SIGN_IN_REJECTED) from None
         await run_in_threadpool(reauth.mark_password_fresh, context.session_id)
         record = await run_in_threadpool(

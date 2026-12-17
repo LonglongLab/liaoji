@@ -6,6 +6,7 @@ import {
   type Job,
   type KeyAcquisitionStage,
   type KeyAcquisitionStatus,
+  type SourceProbe,
 } from "@/api/archiveApi";
 import type { AccountIdentity } from "@/lib/defaultAccount";
 
@@ -112,6 +113,24 @@ export const fetchDiagnosticsSummaryBestEffort = async (
   if (typeof api.getDiagnosticsSummary !== "function") return null;
   try {
     return await api.getDiagnosticsSummary();
+  } catch {
+    return null;
+  }
+};
+
+const isSourceProbe = (value: unknown): value is SourceProbe =>
+  typeof value === "object" &&
+  value !== null &&
+  "available_key_methods" in value &&
+  Array.isArray(value.available_key_methods);
+
+export const probeSourcesBestEffort = async (
+  api: ArchiveApi,
+): Promise<SourceProbe | null> => {
+  if (typeof api.probeSources !== "function") return null;
+  try {
+    const probe: unknown = await api.probeSources();
+    return isSourceProbe(probe) ? probe : null;
   } catch {
     return null;
   }

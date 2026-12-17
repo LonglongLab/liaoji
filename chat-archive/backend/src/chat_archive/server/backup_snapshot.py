@@ -43,6 +43,7 @@ generation。备着它，恢复后原样填回同一个桶就还是原来那一�
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -306,12 +307,20 @@ def create_snapshot(
     names = present_databases(data_dir)
     staging_dir.parent.mkdir(parents=True, exist_ok=True)
     preflight_disk(data_dir, staging_dir.parent, disk_usage=disk_usage)
-    staging_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True, mode=0o700)
+    try:
+        os.chmod(staging_dir, 0o700)
+    except OSError:
+        pass
     files: list[SnapshotFile] = []
     try:
         for name in names:
             destination = staging_dir / name
             _copy_database(data_dir / name, destination)
+            try:
+                os.chmod(destination, 0o600)
+            except OSError:
+                pass
             size, digest = _digest(destination)
             files.append(SnapshotFile(name=name, path=destination, size=size, sha256=digest))
         verify_snapshot(staging_dir, names)

@@ -16,6 +16,7 @@ from typing import Literal, cast
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.domain.reply_preview import ReplyPreviewRecord
 from chat_archive.ports.metadata import RecordTranscript, StoredRecord
+from chat_archive.semantic.openai_provider import SemanticHostAllowEntry
 from chat_archive.server.semantic.canary import (
     probe_provider,
     require_compatible,
@@ -270,6 +271,7 @@ class SemanticService:
         idle_check_interval_seconds: float = 30.0,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], int] | None = None,
+        allowed_semantic_hosts: Sequence[SemanticHostAllowEntry] | None = None,
     ) -> None:
         self._data_dir = data_dir
         self._metadata_db_path = metadata_db_path
@@ -284,6 +286,9 @@ class SemanticService:
         self._idle_check_interval_seconds = idle_check_interval_seconds
         self._monotonic = monotonic
         self._now = (lambda: int(time.time())) if now is None else now
+        self._allowed_semantic_hosts: tuple[SemanticHostAllowEntry, ...] | None = (
+            None if allowed_semantic_hosts is None else tuple(allowed_semantic_hosts)
+        )
 
         self._state_lock = threading.RLock()
         self._backfill_lock = threading.RLock()
@@ -521,6 +526,7 @@ class SemanticService:
                 max_batch_size=_API_EMBED_BATCH_SIZE,
                 max_concurrency=config.api_max_concurrency,
                 allow_private_http=True,
+                allowed_private_hosts=self._allowed_semantic_hosts,
             )
         raise SemanticDisabledError("semantic retrieval is disabled")
 
@@ -675,6 +681,7 @@ class SemanticService:
             model_mirror_url=model_mirror_url,
             min_score_threshold=min_score_threshold,
             require_active_provider_when_enabled=False,
+            allowed_private_hosts=self._allowed_semantic_hosts,
         )
         if validated.provider == "disabled":
             raise SemanticConfigInvalidError("cannot test a disabled semantic provider")
@@ -770,6 +777,7 @@ class SemanticService:
             model_mirror_url=model_mirror_url,
             min_score_threshold=min_score_threshold,
             require_active_provider_when_enabled=True,
+            allowed_private_hosts=self._allowed_semantic_hosts,
         )
 
         with self._exclusive_generation():
@@ -858,6 +866,7 @@ class SemanticService:
                 model_mirror_url=validated.model_mirror_url,
                 min_score_threshold=validated.min_score_threshold,
                 paused=False if reset_needed or not validated.enabled else None,
+                allowed_private_hosts=self._allowed_semantic_hosts,
             )
 
             if reset_needed and store is not None:

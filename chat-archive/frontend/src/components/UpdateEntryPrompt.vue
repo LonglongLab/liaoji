@@ -309,21 +309,28 @@ const goToSettings = (): void => {
       class="update-entry-bubble"
       role="status"
     >
-      <button
-        type="button"
-        aria-label="关闭更新提示"
-        @click="closeBubble"
-      >
-        ×
-      </button>
-      <strong>新版本 {{ version }} 随时可以装</strong>
-      <span>前往「设置 → 应用更新」。</span>
-      <AppAction
-        :to="`${to}#updates`"
-        @click="goToSettings"
-      >
-        去更新 ›
-      </AppAction>
+      <div class="update-entry-bubble-head">
+        <strong>新版本 {{ version }} 随时可以装</strong>
+        <button
+          type="button"
+          class="update-entry-bubble-close"
+          aria-label="关闭更新提示"
+          @click="closeBubble"
+        >
+          ×
+        </button>
+      </div>
+      <div class="update-entry-bubble-foot">
+        <span class="update-entry-bubble-hint">前往「设置 → 应用更新」</span>
+        <AppAction
+          class="update-entry-bubble-link"
+          variant="inline"
+          :to="`${to}#updates`"
+          @click="goToSettings"
+        >
+          去更新 ›
+        </AppAction>
+      </div>
     </aside>
   </div>
 

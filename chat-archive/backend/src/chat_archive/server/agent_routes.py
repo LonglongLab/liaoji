@@ -105,6 +105,24 @@ def register_remote_routes(
         window_seconds=authorize_window_seconds,
         now=clock,
     )
+    register_limiter = DualSlidingWindowLimiter(
+        source_limit=20,
+        global_limit=80,
+        window_seconds=60,
+        now=clock,
+    )
+    token_limiter = DualSlidingWindowLimiter(
+        source_limit=30,
+        global_limit=120,
+        window_seconds=60,
+        now=clock,
+    )
+    claim_limiter = DualSlidingWindowLimiter(
+        source_limit=10,
+        global_limit=40,
+        window_seconds=60,
+        now=clock,
+    )
 
     def active_issuer(request: Request) -> str | None:
         issuer, enabled = store.remote_settings()
@@ -155,6 +173,14 @@ def register_remote_routes(
     async def register(request: Request) -> Response:
         if origin_for(request) is None:
             return Response(status_code=403, headers=_PRIVATE)
+        source = normalize_source_bucket(extract_client_source(request, trusted_proxies))
+        retry_after = register_limiter.hit(source)
+        if retry_after is not None:
+            return JSONResponse(
+                {"error": "temporarily_unavailable"},
+                status_code=429,
+                headers={**_PRIVATE, "Retry-After": str(retry_after)},
+            )
         try:
             body = Registration.model_validate_json(await read_bounded_body(request, 8192))
             if body.token_endpoint_auth_method != "none":
@@ -206,6 +232,14 @@ def register_remote_routes(
     async def token(request: Request) -> Response:
         if origin_for(request) is None:
             return Response(status_code=403, headers=_PRIVATE)
+        source = normalize_source_bucket(extract_client_source(request, trusted_proxies))
+        retry_after = token_limiter.hit(source)
+        if retry_after is not None:
+            return JSONResponse(
+                {"error": "temporarily_unavailable"},
+                status_code=429,
+                headers={**_PRIVATE, "Retry-After": str(retry_after)},
+            )
         if request.headers.get("content-type", "").partition(";")[0] != "application/x-www-form-urlencoded":
             return _oauth_error(OAuthFailure("invalid_request"))
         try:
@@ -372,8 +406,16 @@ def register_remote_routes(
         return {"code": links.offer(grant, body.account_id)}
 
     @app.post("/api/v1/agent-access/sync/claim")
-    def claim(body: BindRequest, response: Response) -> Document:
+    def claim(body: BindRequest, request: Request, response: Response) -> Document:
         response.headers.update(_PRIVATE)
+        source = normalize_source_bucket(extract_client_source(request, trusted_proxies))
+        retry_after = claim_limiter.hit(source)
+        if retry_after is not None:
+            raise HTTPException(
+                429,
+                "Too many link claim attempts",
+                headers={**_PRIVATE, "Retry-After": str(retry_after)},
+            )
         receipt = links.claim(body.code, body.account_id)
         if receipt is None:
             raise HTTPException(401, "Link has expired", headers=_PRIVATE)

@@ -532,6 +532,10 @@ class SqliteBrowserReauthStore:
         with closing(self._connect()) as connection:
             return bytes(self._require_device(connection, session_id)["user_handle"])
 
+    def lock_version(self, session_id: str) -> int:
+        with closing(self._connect()) as connection:
+            return self._lock_version(connection, session_id)
+
     @staticmethod
     def _lock_version(connection: sqlite3.Connection, session_id: str) -> int:
         row = connection.execute(
@@ -778,6 +782,13 @@ class SqliteBrowserReauthStore:
         """取出并**作废**挑战；无论之后验签成败，同一挑战都不能再用第二次。"""
         if not challenge_id or len(challenge_id) > 128:
             raise BrowserReauthRejected()
+        with closing(self._connect()) as connection:
+            present = connection.execute(
+                "SELECT 1 FROM browser_webauthn_challenges WHERE id = ? AND session_id = ?",
+                (challenge_id, session_id),
+            ).fetchone()
+        if present is None:
+            raise BrowserReauthRejected()
         with self._writer_lock, closing(self._write()) as connection:
             try:
                 row = connection.execute(
@@ -818,6 +829,14 @@ class SqliteBrowserReauthStore:
         if not challenge_id or len(challenge_id) > 128:
             with closing(self._connect()) as connection:
                 self._guard_backoff_on(connection, session_id)
+            raise BrowserReauthRejected()
+        with closing(self._connect()) as connection:
+            self._guard_backoff_on(connection, session_id)
+            present = connection.execute(
+                "SELECT 1 FROM browser_webauthn_challenges WHERE id = ? AND session_id = ?",
+                (challenge_id, session_id),
+            ).fetchone()
+        if present is None:
             raise BrowserReauthRejected()
         with self._writer_lock, closing(self._write()) as connection:
             committed = False

@@ -34,6 +34,12 @@ from chat_archive.server.auth import authenticate_request
 from chat_archive.server.blob_routes import PRESIGNED_GET_TTL_SECONDS
 from chat_archive.server.error_contract import archive_error_response
 from chat_archive.server.http import RemoteServerError
+from chat_archive.server.rate_limit import (
+    DualSlidingWindowLimiter,
+    IPNetwork,
+    extract_client_source,
+    normalize_source_bucket,
+)
 from chat_archive.server.share_service import ShareService, share_payload
 from chat_archive.server.shares import SHARE_OBJECT_SCOPE, Share, SqliteShareStore
 from chat_archive.share_draft import MAX_OBJECT_BYTES, ShareDraftError
@@ -63,6 +69,12 @@ public_share_response = _with_headers
 
 def share_gone_response() -> Response:
     return _with_headers(archive_error_response(ArchiveError(ErrorCode.SHARE_GONE)))
+
+
+def share_throttled_response(retry_after: int) -> Response:
+    response = _with_headers(archive_error_response(ArchiveError(ErrorCode.REMOTE_SIGN_IN_THROTTLED)))
+    response.headers["Retry-After"] = str(max(1, retry_after))
+    return response
 
 
 def _attachments(share: Share, objects: ObjectStore) -> list[dict[str, object]]:
@@ -176,9 +188,25 @@ def register_share_routes(
     *,
     frontend_dist: Path | None = None,
     storage_origin: Callable[[], str | None] = lambda: None,
+    trusted_proxies: tuple[IPNetwork, ...] | None = None,
+    public_source_limit: int = 60,
+    public_global_limit: int = 300,
+    public_window_seconds: int = 60,
+    clock: Callable[[], float] | None = None,
 ) -> None:
+    public_limiter = DualSlidingWindowLimiter(
+        source_limit=public_source_limit,
+        global_limit=public_global_limit,
+        window_seconds=public_window_seconds,
+        now=clock,
+    )
+
     @app.get(PUBLIC_SHARE_PATH)
     def read_public_share(token: str, request: Request) -> Response:
+        source = normalize_source_bucket(extract_client_source(request, trusted_proxies))
+        retry_after = public_limiter.hit(source)
+        if retry_after is not None:
+            return share_throttled_response(retry_after)
         # The HTML bootstrap already counted the page. This flag only affects statistics;
         # it never skips the live/expiry check, and an expired bootstrap cannot restore access.
         share = store.open_public(token, count_view=False)
@@ -186,9 +214,9 @@ def register_share_routes(
             return share_gone_response()
         try:
             snapshot: object = json.loads(share.snapshot_json)
-            from chat_archive.server.share_text import snapshot_messages
+            from chat_archive.server.share_text import snapshot_messages_from_parsed
 
-            snapshot_messages(share)
+            snapshot_messages_from_parsed(snapshot)
         except ValueError:
             # 快照读不出来，这份分享就给不出任何能看的东西——对读者来说与失效无异。
             return share_gone_response()
@@ -206,8 +234,15 @@ def register_share_routes(
 
     from chat_archive.server.share_agent_routes import register_share_agent_routes
 
-    register_share_agent_routes(app, store, objects, frontend_dist=frontend_dist,
-                                storage_origin=storage_origin)
+    register_share_agent_routes(
+        app,
+        store,
+        objects,
+        frontend_dist=frontend_dist,
+        storage_origin=storage_origin,
+        trusted_proxies=trusted_proxies,
+        public_limiter=public_limiter,
+    )
 
 
 __all__ = [
@@ -217,4 +252,5 @@ __all__ = [
     "register_share_routes",
     "public_share_response",
     "share_gone_response",
+    "share_throttled_response",
 ]

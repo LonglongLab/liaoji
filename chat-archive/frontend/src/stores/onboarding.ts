@@ -9,8 +9,8 @@ import { holdsAWorker } from "@/lib/jobStatus";
 import {
   delay, fetchDiagnosticsSummaryBestEffort, type FlowError, flowErrorFrom,
   followRetryDelayMs, importReadyToBrowse, monitoringStops, newestImport,
-  nothingLeftToWatch, type OnboardingStep, startKeyAcquisitionPolling,
-  terminalStatuses, toIdentity,
+  nothingLeftToWatch, type OnboardingStep, probeSourcesBestEffort,
+  startKeyAcquisitionPolling, terminalStatuses, toIdentity,
 } from "./onboardingHelpers";
 
 export type { FlowError, OnboardingStep };
@@ -336,9 +336,13 @@ export const useOnboardingStore = defineStore("onboarding", {
         this.flowError = flowErrorFrom(error);
         this.riskConfirmationOpen = false;
         this.step = "key";
-        const summary = await fetchDiagnosticsSummaryBestEffort(api);
-        if (summary !== null && this.selectedSourceId === selectedAccountId) {
-          this.lastDiagnosticSummary = summary;
+        const [summary, refreshedProbe] = await Promise.all([
+          fetchDiagnosticsSummaryBestEffort(api),
+          probeSourcesBestEffort(api),
+        ]);
+        if (this.selectedSourceId === selectedAccountId) {
+          if (summary !== null) this.lastDiagnosticSummary = summary;
+          if (refreshedProbe !== null) this.probe = refreshedProbe;
         }
         return;
       } finally {

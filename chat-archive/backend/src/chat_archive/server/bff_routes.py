@@ -506,6 +506,8 @@ def register_bff_routes(
         # 从前这里抛 SOURCE_NOT_FOUND，那个码的公开文案是「未找到微信数据源」——
         # 在一台远程服务器的会话列表上，那句话没有任何意义。
         gate.store.revoke_session(session_id)
+        if management is not None:
+            management.revoke(session_id)
         return {"session_id": session_id, "status": "revoked"}
 
     @app.post("/api/v1/remote/sessions/revoke-all")
@@ -513,7 +515,10 @@ def register_bff_routes(
         gate.guard_origin(request)
         gate.require(request)
         # 包括当前这一条。「退出所有设备」把自己留下就不叫所有。
-        return {"revoked_sessions": gate.store.revoke_all_sessions()}
+        revoked = gate.store.revoke_all_sessions()
+        if management is not None:
+            management.clear()
+        return {"revoked_sessions": revoked}
 
     @app.get("/api/v1/remote/devices")
     def list_devices(request: Request) -> dict[str, object]:

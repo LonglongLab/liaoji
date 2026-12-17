@@ -74,6 +74,7 @@ DEFAULT_TOTP_ENROLLMENT_TTL_SECONDS = 15 * 60
 _MAX_BACKOFF_SECONDS = 30
 # 一天没再失败过的来源没有保留价值，顺手清掉，免得这张表随扫描无限长大。
 _ATTEMPT_RETENTION_SECONDS = 24 * 60 * 60
+_MAX_LOGIN_ATTEMPT_ROWS = 10_000
 _MAX_SECOND_FACTOR_LENGTH = 64
 _MAX_BOOTSTRAP_TOKEN_LENGTH = 256
 
@@ -144,7 +145,7 @@ class SqliteBrowserAuthStore:
         self._global_failures = SlidingWindowLimiter(
             limit=global_failure_limit,
             window_seconds=global_failure_window_seconds,
-            now=lambda: float(self._now()),
+            now=time.monotonic if now is None else (lambda: float(self._now())),
         )
         self._data_dir.mkdir(parents=True, exist_ok=True)
         database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -311,8 +312,15 @@ class SqliteBrowserAuthStore:
         except ConcurrencyLimitExceeded:
             raise BrowserAuthThrottled(2) from None
 
-    def _guard_backoff(self, connection: sqlite3.Connection, source_hash: str) -> None:
-        self._guard_global_backoff()
+    def _guard_backoff(
+        self,
+        connection: sqlite3.Connection,
+        source_hash: str,
+        *,
+        check_global: bool = True,
+    ) -> None:
+        if check_global:
+            self._guard_global_backoff()
         row = connection.execute(
             "SELECT failure_count, last_failure_at FROM browser_login_attempts WHERE source_hash = ?",
             (source_hash,),
@@ -327,9 +335,16 @@ class SqliteBrowserAuthStore:
             # 里连正确口令也一并挡住；退避按来源分桶，所以挡住的只是这个来源。
             raise BrowserAuthThrottled(remaining)
 
-    def _record_failure(self, connection: sqlite3.Connection, source_hash: str) -> None:
+    def _record_failure(
+        self,
+        connection: sqlite3.Connection,
+        source_hash: str,
+        *,
+        record_global: bool = True,
+    ) -> None:
         now = self._now()
-        self._global_failures.record("__global__")
+        if record_global:
+            self._global_failures.record("__global__")
         connection.execute(
             "DELETE FROM browser_login_attempts WHERE last_failure_at < ?",
             (now - _ATTEMPT_RETENTION_SECONDS,),
@@ -341,6 +356,19 @@ class SqliteBrowserAuthStore:
                  SET failure_count = failure_count + 1, last_failure_at = excluded.last_failure_at""",
             (source_hash, now),
         )
+        total_rows = int(
+            connection.execute("SELECT COUNT(*) AS n FROM browser_login_attempts").fetchone()["n"]
+        )
+        if total_rows > _MAX_LOGIN_ATTEMPT_ROWS:
+            connection.execute(
+                """DELETE FROM browser_login_attempts
+                   WHERE source_hash IN (
+                       SELECT source_hash FROM browser_login_attempts
+                       ORDER BY last_failure_at DESC
+                       LIMIT -1 OFFSET ?
+                   )""",
+                (_MAX_LOGIN_ATTEMPT_ROWS,),
+            )
         # 只记时间与来源摘要，绝不记录尝试内容。
         self._audit(connection, "browser_login_failed", source_hash[:16])
 
@@ -404,11 +432,15 @@ class SqliteBrowserAuthStore:
             raise BrowserAuthRejected()
 
     def _load_auth_snapshot(
-        self, source_hash: str
+        self,
+        source_hash: str,
+        *,
+        check_global: bool = True,
     ) -> tuple[sqlite3.Row | None, list[sqlite3.Row]]:
-        self._guard_global_backoff()
+        if check_global:
+            self._guard_global_backoff()
         with closing(self._connect()) as connection:
-            self._guard_backoff(connection, source_hash)
+            self._guard_backoff(connection, source_hash, check_global=check_global)
             identity = self._identity(connection)
             if identity is None or not bool(identity["totp_enabled"]):
                 return identity, []
@@ -494,12 +526,18 @@ class SqliteBrowserAuthStore:
         self._audit(connection, "browser_recovery_code_used", None)
         return True
 
-    def _record_failure_tx(self, source_hash: str) -> None:
+    def _record_failure_tx(
+        self,
+        source_hash: str,
+        *,
+        check_global: bool = True,
+        record_global: bool = True,
+    ) -> None:
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
-                self._record_failure(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=check_global)
+                self._record_failure(connection, source_hash, record_global=record_global)
                 connection.commit()
             except BrowserAuthThrottled:
                 connection.rollback()
@@ -730,11 +768,11 @@ class SqliteBrowserAuthStore:
             connection.commit()
 
     def confirm_password(self, password: str, *, source: str) -> None:
-        """重新确认原账户口令（登记通行密钥前用）；与登录同一套按来源退避。"""
+        """重新确认原账户口令（登记通行密钥前用）；已登录会话免受未登录全局退避阻断。"""
         source_hash = self._source_hash(source)
-        identity, _ = self._load_auth_snapshot(source_hash)
+        identity, _ = self._load_auth_snapshot(source_hash, check_global=False)
         if identity is None:
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         password_ok = cast(
             bool,
@@ -747,12 +785,12 @@ class SqliteBrowserAuthStore:
             ),
         )
         if not password_ok:
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=False)
                 self._clear_failures(connection, source_hash)
                 connection.commit()
             except BrowserAuthThrottled:
@@ -765,19 +803,19 @@ class SqliteBrowserAuthStore:
     def confirm_full_mfa(self, password: str, second_factor: str, *, source: str) -> None:
         """在线恢复再认证前的完整 MFA：口令＋TOTP（或一次性恢复码）。"""
         source_hash = self._source_hash(source)
-        identity, recovery_rows = self._load_auth_snapshot(source_hash)
+        identity, recovery_rows = self._load_auth_snapshot(source_hash, check_global=False)
         if identity is None or not bool(identity["totp_enabled"]):
             raise BrowserAuthRejected()
         password_ok, match = self._verify_password_and_factor(
             identity, recovery_rows, password, second_factor
         )
         if not (password_ok and match is not None):
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=False)
                 fresh = self._identity(connection)
                 if (
                     fresh is None
@@ -930,7 +968,7 @@ class SqliteBrowserAuthStore:
     ) -> TotpEnrollment:
         """绑定两步验证要口令；慢哈希移出写锁外执行。"""
         source_hash = self._source_hash(source)
-        identity, _ = self._load_auth_snapshot(source_hash)
+        identity, _ = self._load_auth_snapshot(source_hash, check_global=False)
         if identity is None or bool(identity["totp_enabled"]):
             raise BrowserAuthRejected()
         password_ok = cast(
@@ -944,14 +982,14 @@ class SqliteBrowserAuthStore:
             ),
         )
         if not password_ok:
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         secret = totp.generate_secret()
         nonce, ciphertext = self._encrypt_totp(secret)
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=False)
                 fresh = self._identity(connection)
                 if fresh is None or bool(fresh["totp_enabled"]):
                     connection.rollback()
@@ -995,10 +1033,9 @@ class SqliteBrowserAuthStore:
         self, session_id: str, code: str, *, source: str = "local"
     ) -> tuple[str, ...]:
         source_hash = self._source_hash(source)
-        self._guard_global_backoff()
         # 阶段一：只读验码，不持写锁。
         with closing(self._connect()) as connection:
-            self._guard_backoff(connection, source_hash)
+            self._guard_backoff(connection, source_hash, check_global=False)
             identity = self._identity(connection)
             pending = connection.execute(
                 "SELECT * FROM browser_totp_enrollment WHERE id = 1"
@@ -1016,14 +1053,14 @@ class SqliteBrowserAuthStore:
             self._expire_totp_enrollment_if_stale(session_id, pending_created_at)
             raise BrowserAuthRejected()
         if len(code) > _MAX_SECOND_FACTOR_LENGTH:
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         secret = self._decrypt_blob(
             pending["key_version"], pending["nonce"], pending["ciphertext"]
         )
         step = totp.matching_step(secret, code, now)
         if step is None:
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         # 阶段二：锁外有界派生 10 份恢复码（避免持写锁超过 7 秒）。
         recovery_codes = totp.generate_recovery_codes()
@@ -1038,11 +1075,11 @@ class SqliteBrowserAuthStore:
             ),
         )
         pending_nonce = bytes(pending["nonce"])
-        # 阶段三：短写事务复核并落库。
+        # 阶段三：短写事务复核并落库，同时吊销其余未过 TOTP 的旧会话。
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=False)
                 fresh_identity = self._identity(connection)
                 fresh_pending = connection.execute(
                     "SELECT * FROM browser_totp_enrollment WHERE id = 1"
@@ -1081,6 +1118,11 @@ class SqliteBrowserAuthStore:
                     "INSERT INTO browser_recovery_codes (digest, consumed_at) VALUES (?, NULL)",
                     recovery_digests,
                 )
+                revoked = connection.execute(
+                    "DELETE FROM browser_sessions WHERE id <> ?", (session_id,)
+                )
+                if revoked.rowcount > 0:
+                    self._audit(connection, "browser_sessions_revoked_others", session_id)
                 self._audit(connection, "browser_totp_enabled", None)
                 connection.commit()
                 return recovery_codes
@@ -1094,21 +1136,20 @@ class SqliteBrowserAuthStore:
     def disable_totp(
         self, session_id: str, password: str, second_factor: str, *, source: str
     ) -> None:
-        del session_id
         source_hash = self._source_hash(source)
-        identity, recovery_rows = self._load_auth_snapshot(source_hash)
+        identity, recovery_rows = self._load_auth_snapshot(source_hash, check_global=False)
         if identity is None or not bool(identity["totp_enabled"]):
             raise BrowserAuthRejected()
         password_ok, match = self._verify_password_and_factor(
             identity, recovery_rows, password, second_factor
         )
         if not (password_ok and match is not None):
-            self._record_failure_tx(source_hash)
+            self._record_failure_tx(source_hash, check_global=False, record_global=False)
             raise BrowserAuthRejected()
         with self._writer_lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                self._guard_backoff(connection, source_hash)
+                self._guard_backoff(connection, source_hash, check_global=False)
                 fresh = self._identity(connection)
                 if (
                     fresh is None
@@ -1119,6 +1160,11 @@ class SqliteBrowserAuthStore:
                     raise BrowserAuthRejected()
                 self._clear_failures(connection, source_hash)
                 self._clear_totp(connection)
+                revoked = connection.execute(
+                    "DELETE FROM browser_sessions WHERE id <> ?", (session_id,)
+                )
+                if revoked.rowcount > 0:
+                    self._audit(connection, "browser_sessions_revoked_others", session_id)
                 connection.commit()
             except (BrowserAuthRejected, BrowserAuthThrottled):
                 raise

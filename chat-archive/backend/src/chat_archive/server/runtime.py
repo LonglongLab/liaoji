@@ -37,6 +37,7 @@ from chat_archive.server.object_storage_config import (
     SqliteObjectStorageConfigStore,
     StorageHostAllowEntry,
     parse_allowed_storage_hosts,
+    validate_endpoint_destination,
 )
 from chat_archive.server.rate_limit import IPNetwork, parse_trusted_proxies
 from chat_archive.server.reconciliation import last_reconciled_at_reader
@@ -202,12 +203,18 @@ def build_object_storage(
         credentials = None
     if credentials is None:
         return config_store, ConfigurableObjectStore()
+    allowed = tuple(allowed_storage_hosts)
+
+    def _guard_destination(url: str) -> None:
+        validate_endpoint_destination(url, allowed_hosts=allowed)
+
     initial = S3CompatibleObjectStore(
         endpoint_url=credentials.endpoint,
         access_key=credentials.secret_id,
         secret_key=credentials.secret_key,
         bucket=credentials.bucket,
         region=credentials.region,
+        validate_destination=_guard_destination,
     )
     return config_store, ConfigurableObjectStore(
         initial,
@@ -267,6 +274,7 @@ class RuntimeConfig:
     mcp_clients: dict[str, str] = field(default_factory=dict[str, str])
     trusted_proxies: tuple[IPNetwork, ...] | None = None
     allowed_storage_hosts: tuple[StorageHostAllowEntry, ...] = ()
+    allowed_semantic_hosts: tuple[StorageHostAllowEntry, ...] | None = None
     backup_encryption_key: bytes | None = field(default=None, repr=False)
     server_base_root: Path | None = None
     app_layer_updates_policy: str = "on"
@@ -297,6 +305,18 @@ class RuntimeConfig:
             raise RuntimeConfigurationError(
                 "CHAT_ARCHIVE_ALLOWED_STORAGE_HOSTS is invalid"
             ) from None
+        raw_semantic_hosts = source.get("CHAT_ARCHIVE_ALLOWED_SEMANTIC_HOSTS")
+        allowed_semantic_hosts: tuple[StorageHostAllowEntry, ...] | None = None
+        if raw_semantic_hosts is not None and raw_semantic_hosts.strip():
+            if raw_semantic_hosts.strip().lower() == "none":
+                allowed_semantic_hosts = ()
+            else:
+                try:
+                    allowed_semantic_hosts = parse_allowed_storage_hosts(raw_semantic_hosts)
+                except ObjectStorageConfigurationError:
+                    raise RuntimeConfigurationError(
+                        "CHAT_ARCHIVE_ALLOWED_SEMANTIC_HOSTS is invalid"
+                    ) from None
         backup_key_path = _optional_absolute_path(
             source, "CHAT_ARCHIVE_BACKUP_ENCRYPTION_KEY_FILE"
         )
@@ -342,6 +362,7 @@ class RuntimeConfig:
                 mcp_clients=mcp_clients,
                 trusted_proxies=trusted_proxies,
                 allowed_storage_hosts=allowed_storage_hosts,
+                allowed_semantic_hosts=allowed_semantic_hosts,
                 backup_encryption_key=backup_encryption_key,
                 server_base_root=server_base_root,
                 app_layer_updates_policy=app_layer_updates_policy,
@@ -363,6 +384,7 @@ class RuntimeConfig:
             mcp_clients=mcp_clients,
             trusted_proxies=trusted_proxies,
             allowed_storage_hosts=allowed_storage_hosts,
+            allowed_semantic_hosts=allowed_semantic_hosts,
             backup_encryption_key=backup_encryption_key,
             server_base_root=server_base_root,
             app_layer_updates_policy=app_layer_updates_policy,
@@ -600,7 +622,12 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
         backups = BackupWorker(
             data_dir=settings.data_dir,
             config_store=backup_config_store,
-            store_factory=build_backup_store,
+            store_factory=lambda credentials: build_backup_store(
+                credentials,
+                validate_destination=lambda url: validate_endpoint_destination(
+                    url, allowed_hosts=settings.allowed_storage_hosts
+                ),
+            ),
             encryption_key=settings.backup_encryption_key,
         )
         cleanup_share_upload_staging(settings.data_dir / SHARE_UPLOAD_STAGING_DIRNAME)
@@ -617,6 +644,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             metadata_db_path=settings.data_dir / "metadata.sqlite",
             config_store=semantic_config_store,
             archives=lambda: [item.id for item in auth_store.list_archives()],
+            allowed_semantic_hosts=settings.allowed_semantic_hosts,
         )
         metadata_store.on_semantic_dirty = semantic_service.notify_dirty
         metadata_store.on_semantic_merge_pending = semantic_service.notify_merge_pending

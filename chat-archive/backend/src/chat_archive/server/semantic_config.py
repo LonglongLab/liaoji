@@ -6,7 +6,7 @@ import math
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ from chat_archive.adapters.sqlite.schema_version import (
     ensure_sqlite_schema_version,
     verify_sqlite_schema_versions,
 )
+from chat_archive.semantic.openai_provider import SemanticHostAllowEntry
 from chat_archive.server.secret_box import MasterKey, open_secret_pair, seal_secret_pair
 from chat_archive.server.semantic.models import (
     DEFAULT_MIN_SCORE_THRESHOLD,
@@ -133,8 +134,12 @@ def _has_control_chars(value: str) -> bool:
 
 
 def validate_model_mirror_url(raw_url: str) -> str:
-    """Validate an optional ONNX model mirror URL (strict HTTPS-only, no SSRF/control chars)."""
-    normalized = validate_openai_endpoint_url(raw_url, allow_private_http=False)
+    """Validate an optional ONNX model mirror URL (strict HTTPS-only, public hosts only)."""
+    normalized = validate_openai_endpoint_url(
+        raw_url,
+        allow_private_http=False,
+        allowed_private_hosts=(),
+    )
     parsed = urlsplit(normalized)
     try:
         _ = parsed.port
@@ -157,6 +162,7 @@ def validate_semantic_config(
     model_mirror_url: str | None = None,
     min_score_threshold: float = DEFAULT_MIN_SCORE_THRESHOLD,
     require_active_provider_when_enabled: bool = True,
+    allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
 ) -> ValidatedSemanticConfig:
     """Validate semantic configuration inputs without logging secrets."""
     if type(enabled) is not bool:
@@ -195,7 +201,11 @@ def validate_semantic_config(
 
     clean_base_url: str | None = None
     if api_base_url is not None and api_base_url.strip():
-        clean_base_url = validate_openai_endpoint_url(api_base_url, allow_private_http=True)
+        clean_base_url = validate_openai_endpoint_url(
+            api_base_url,
+            allow_private_http=True,
+            allowed_private_hosts=allowed_private_hosts,
+        )
         try:
             _ = urlsplit(clean_base_url).port
         except ValueError:
@@ -479,6 +489,7 @@ class SqliteSemanticConfigStore:
         model_mirror_url: str | None = None,
         min_score_threshold: float = DEFAULT_MIN_SCORE_THRESHOLD,
         paused: bool | None = None,
+        allowed_private_hosts: Sequence[SemanticHostAllowEntry] | None = None,
     ) -> SemanticConfigSummary:
         validated = validate_semantic_config(
             enabled=enabled,
@@ -491,6 +502,7 @@ class SqliteSemanticConfigStore:
             model_mirror_url=model_mirror_url,
             min_score_threshold=min_score_threshold,
             require_active_provider_when_enabled=True,
+            allowed_private_hosts=allowed_private_hosts,
         )
 
         with self._lock, closing(self._connect()) as connection:

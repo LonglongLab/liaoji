@@ -1,6 +1,11 @@
 import type { Router } from "vue-router";
 
-import type { ArchiveApi, DiagnosticScalar, FaultDiagnostic } from "@/api/archiveApi";
+import type {
+  ArchiveApi,
+  DiagnosticsSummary,
+  DiagnosticScalar,
+  FaultDiagnostic,
+} from "@/api/archiveApi";
 import {
   getLastApiError,
   sanitizeApiEndpoint,
@@ -11,14 +16,28 @@ import { openPlatformFeedback } from "@/lib/platformFeedback";
 
 export interface OpenDiagnosticFeedbackOptions {
   /**
-   * 为 `true`（报错条点击「排查并反馈」）时，始终预选 `"bug"` 并尽力附带最新脱敏诊断摘要；
+   * 为 `true`（报错条点击「排查并反馈」或引导页「一键上报此问题」）时，始终预选 `"bug"` 并尽力附带最新脱敏诊断摘要；
    * 为 `false`（顶栏通用「反馈」入口）时，仅在存在最近故障或体检失败项时附带诊断并预选 `"bug"`，
    * 否则保持普通产品建议模式。
    */
   readonly forceBug?: boolean;
   /** 当前报错卡片已知的后端错误代号（可选，用于后端未记录最近故障时的前端兜底）。 */
   readonly errorCode?: string | null;
+  /** 调用方已持有的诊断摘要快照（可选，用于取钥失败等已提前拉取摘要的场景）。 */
+  readonly cachedSummary?: DiagnosticsSummary | null;
+  /** 为 `true` 时忽略 `cachedSummary` 优先拉取最新摘要（接口异常时仍可回落到 `cachedSummary`）。 */
+  readonly preferFresh?: boolean;
 }
+
+const isBareHealthSummary = (diagnostic: FaultDiagnostic | undefined): boolean =>
+  diagnostic === undefined ||
+  (diagnostic.tags["fault.domain"] === "doctor" &&
+    diagnostic.tags["fault.reason_code"] === "HEALTH_SUMMARY");
+
+const hasConcreteDiagnosticProblem = (summary: DiagnosticsSummary): boolean =>
+  summary.last_fault !== null ||
+  (summary.checks.some((check) => check.status === "fail") &&
+    !isBareHealthSummary(summary.diagnostic));
 
 const extractUiRoute = (router: Router | null): string | null => {
   if (router === null) return null;
@@ -111,6 +130,54 @@ const buildClientFallbackDiagnostic = (
   };
 };
 
+const loadDiagnosticSummary = async (
+  api: ArchiveApi,
+  cachedSummary: DiagnosticsSummary | null,
+  preferFresh: boolean,
+): Promise<DiagnosticsSummary | null> => {
+  if (!preferFresh && cachedSummary !== null && hasConcreteDiagnosticProblem(cachedSummary)) {
+    return cachedSummary;
+  }
+  if (typeof api.getDiagnosticsSummary !== "function") {
+    return cachedSummary;
+  }
+  try {
+    return await api.getDiagnosticsSummary();
+  } catch {
+    // 诊断汇总获取失败不阻断反馈入口，按需回落到调用方已持有的快照。
+    return cachedSummary;
+  }
+};
+
+const resolveDiagnosticPayload = (params: {
+  readonly summary: DiagnosticsSummary | null;
+  readonly forceBug: boolean;
+  readonly hasProblem: boolean;
+  readonly firstFailedCheckCode: string | null;
+  readonly explicitErrorCode: string | null;
+  readonly uiRoute: string | null;
+}): FaultDiagnostic | undefined => {
+  const { summary, forceBug, hasProblem, firstFailedCheckCode, explicitErrorCode, uiRoute } = params;
+  const baseDiagnostic = summary !== null && (forceBug || hasProblem) ? summary.diagnostic : undefined;
+  const hasBackendLastFault = summary !== null && summary.last_fault !== null;
+
+  if (!hasBackendLastFault && isBareHealthSummary(baseDiagnostic)) {
+    if (forceBug) {
+      const recentApi = getLastApiError();
+      if (explicitErrorCode !== null || recentApi !== null) {
+        return buildClientFallbackDiagnostic(baseDiagnostic, explicitErrorCode, recentApi, uiRoute);
+      }
+      if (firstFailedCheckCode !== null) {
+        return buildClientFallbackDiagnostic(baseDiagnostic, firstFailedCheckCode, null, uiRoute);
+      }
+    } else if (hasProblem && firstFailedCheckCode !== null) {
+      return buildClientFallbackDiagnostic(baseDiagnostic, firstFailedCheckCode, null, uiRoute);
+    }
+  }
+
+  return baseDiagnostic === undefined ? undefined : attachUiRoute(baseDiagnostic, uiRoute);
+};
+
 /**
  * 统一本机故障诊断反馈入口（PSU-2.316；PSU-2.323 补齐前端报错留痕兜底与路由上下文）。
  *
@@ -123,38 +190,25 @@ export const openDiagnosticFeedback = async (
   options?: OpenDiagnosticFeedbackOptions,
 ): Promise<void> => {
   const forceBug = options?.forceBug === true;
+  const preferFresh = options?.preferFresh === true;
+  const cachedSummary = options?.cachedSummary ?? null;
   const explicitErrorCode =
     typeof options?.errorCode === "string" && options.errorCode.trim() !== ""
       ? options.errorCode.trim()
       : null;
   const uiRoute = extractUiRoute(router);
 
-  let diagnostic: FaultDiagnostic | undefined;
-  let hasProblem = false;
-  if (typeof api.getDiagnosticsSummary === "function") {
-    try {
-      const summary = await api.getDiagnosticsSummary();
-      hasProblem =
-        summary.last_fault !== null ||
-        summary.checks.some((check) => check.status === "fail");
-      if (forceBug || hasProblem) {
-        diagnostic = summary.diagnostic;
-      }
-    } catch {
-      // 诊断汇总获取失败不阻断反馈入口。
-    }
-  }
-
-  if (forceBug && !hasProblem) {
-    const recentApi = getLastApiError();
-    if (explicitErrorCode !== null || recentApi !== null) {
-      diagnostic = buildClientFallbackDiagnostic(diagnostic, explicitErrorCode, recentApi, uiRoute);
-    } else if (diagnostic !== undefined) {
-      diagnostic = attachUiRoute(diagnostic, uiRoute);
-    }
-  } else if (diagnostic !== undefined) {
-    diagnostic = attachUiRoute(diagnostic, uiRoute);
-  }
+  const summary = await loadDiagnosticSummary(api, cachedSummary, preferFresh);
+  const firstFailedCheckCode = summary?.checks.find((check) => check.status === "fail")?.code ?? null;
+  const hasProblem = summary !== null && (summary.last_fault !== null || firstFailedCheckCode !== null);
+  const diagnostic = resolveDiagnosticPayload({
+    summary,
+    forceBug,
+    hasProblem,
+    firstFailedCheckCode,
+    explicitErrorCode,
+    uiRoute,
+  });
 
   if (forceBug || hasProblem) {
     await openPlatformFeedback(

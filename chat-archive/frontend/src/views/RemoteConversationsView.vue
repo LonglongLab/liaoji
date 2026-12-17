@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
-import { Info, ShieldCheck } from "@lucide/vue";
+import { ShieldCheck } from "@lucide/vue";
 import { useQueryClient } from "@tanstack/vue-query";
-import { computed, defineAsyncComponent, provide, ref, watch, type Ref } from "vue";
+import { computed, defineAsyncComponent, nextTick, provide, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useArchiveApi } from "@/api/injection";
@@ -57,7 +57,6 @@ import {
   remoteThumbnailLoader,
   remoteAttachmentWithThumbnailFallback,
   remoteShareLoaders,
-  unattributedRemoteCount,
 } from "@/lib/remoteReadModel";
 import {
   flattenMessagePages,
@@ -185,9 +184,11 @@ const {
   openReplyContext,
   openMergedForward,
   closeConversationLayer,
+  leaveContextLayer,
   backToConversationList,
   returnToSearch,
   replaceSearchRoute,
+  clearSearchReturn,
   mediaLayer,
   fileLayer,
   zoomLayer,
@@ -799,14 +800,6 @@ const transcriptErrorText = computed(() =>
 );
 const messagePaging = useMessagePaging(messagesQuery);
 
-// 这条转录还缺什么，是它的能力边界，必须说得出来；但它是一句读一次就够的话，
-// 常驻一整行会在手机上把本就不多的正文高度吃掉。收进标题旁的 ⓘ。
-const boundaryNoteOpen = ref(false);
-
-// 这一页里有多少条还停在 v1 形状。大于 0 时那句说明才有意义——全都带着发送者
-// 的时候再挂一句「可能缺字段」，等于教用户忽略提示。
-const pendingCount = computed(() => unattributedRemoteCount(rawMessages.value));
-
 // 发送者名的口径与本地**同一条**：群聊才逐条署名，单聊靠气泡站边区分。
 // PSU-2.34 当初无条件传 true，是为了 `is_group: null`（这个远端没被告知）的
 // 会话——但那个逃生口被套在了「已知不是群聊」上，于是单聊里每条消息头顶都
@@ -893,8 +886,21 @@ const latestJump = useJumpToLatest({
       }),
     };
   },
-  onLoaded: () => { transcriptRef.value?.scrollToLatest?.(); },
+  onLoaded: async signal => {
+    activeSemanticRange.value = null;
+    semanticOrigin.value = null;
+    anchor.exitWindow();
+    await leaveContextLayer();
+    await nextTick();
+    if (!signal.aborted) transcriptRef.value?.scrollToLatest?.();
+  },
 });
+const onReachLatestLocally = (): void => {
+  if (routeLayer.value !== "context") return;
+  activeSemanticRange.value = null;
+  semanticOrigin.value = null;
+  void leaveContextLayer();
+};
 
 const highlightedLoaded = computed(
   () =>
@@ -925,6 +931,7 @@ watch(
   () => remoteUi.selectedAccountId,
   (chosen) => {
     if (chosen === null || routeAccountId.value === chosen) return;
+    clearSearchReturn();
     // 地址栏本来就没钉住任何东西时，作用域已经跟着 store 走了，不用惊动路由。
     if (routeAccountId.value === null && selectedId.value === null) return;
     void router.replace({ name: "remote-conversations", query: { account: chosen } });
@@ -1100,55 +1107,6 @@ const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
       </ConversationList>
       <div class="remote-transcript-column">
         <div
-          v-if="selectedId !== null"
-          class="remote-thin-bar"
-        >
-          <small>远程档案 · 只读</small>
-          <button
-            class="remote-thin-info"
-            type="button"
-            aria-label="远程记录还缺哪些字段"
-            aria-controls="remote-thin-note"
-            :aria-expanded="boundaryNoteOpen"
-            @click="boundaryNoteOpen = !boundaryNoteOpen"
-          >
-            <Info
-              :size="18"
-              :stroke-width="2"
-              aria-hidden="true"
-            />
-          </button>
-        </div>
-        <p
-          v-if="selectedId !== null"
-          v-show="boundaryNoteOpen"
-          id="remote-thin-note"
-          class="remote-thin-note"
-          role="note"
-        >
-          搜索能匹配正文，但匹配不到附件文件名（文件名不在上传的字节里）。
-          <template v-if="attachmentsAvailable">
-            附件与头像只在已上传到远程后才能打开；打不开的、以及只显示首字母的，
-            是还没传上去，不是没有。
-          </template>
-          <template v-else>
-            本端尚未配置对象存储，图片、文件与头像只标注类型或显示首字母。
-            那是<strong>未配置</strong>，不是这一端做不到。
-          </template>
-          <template v-if="pendingCount > 0">
-            本页有 {{ pendingCount.toLocaleString("zh-CN") }} 条记录还没有发送者信息。
-            那是尚未重新上传的旧记录，不是没有发送者。
-          </template>
-          <template
-            v-if="accountScope.selectedAccountId.value !== null
-              && accountScope.unattributedCount.value > 0"
-          >
-            另有 {{ accountScope.unattributedCount.value.toLocaleString("zh-CN") }}
-            条记录来自账号维度启用前的同步，无法证明归属。
-            它们不出现在任何账号的视图里，不是丢了。
-          </template>
-        </p>
-        <div
           v-if="anchorUnsupported && highlightedRecordKey !== null && !highlightedLoaded"
           class="transcript-banner remote-anchor-banner"
           role="status"
@@ -1238,6 +1196,7 @@ const openQuickUnlockSetup = async (event: MouseEvent): Promise<void> => {
           @load-newer="messagePaging.newer"
           @retry-page="messagePaging.retry"
           @jump-latest="latestJump.jump"
+          @reach-latest-locally="onReachLatestLocally"
           @load-more-window="loadOlderWindow"
           @load-more-window-newer="loadNewerWindow"
           @exit-window="exitContextWindow"

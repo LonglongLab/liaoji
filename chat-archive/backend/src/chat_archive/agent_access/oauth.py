@@ -181,6 +181,11 @@ class OAuthStore(PolicyStore):
                 db.execute("DELETE FROM oauth_codes")
                 db.execute("DELETE FROM oauth_used_refresh")
                 db.execute("DELETE FROM oauth_connections")
+                has_links = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='policy_links'"
+                ).fetchone()
+                if has_links is not None:
+                    db.execute("DELETE FROM policy_links")
 
     @staticmethod
     def _require_enabled(db: sqlite3.Connection) -> None:
@@ -198,6 +203,14 @@ class OAuthStore(PolicyStore):
     def register(self, redirect_uri: str) -> str:
         if redirect_uri not in self.clients.values():
             raise OAuthFailure("invalid_redirect_uri")
+        with self.transaction() as db:
+            self._require_enabled(db)
+            existing = db.execute(
+                "SELECT id FROM oauth_registered_clients WHERE redirect_uri=? ORDER BY id LIMIT 1",
+                (redirect_uri,),
+            ).fetchone()
+            if existing is not None:
+                return str(existing[0])
         with self.transaction(write=True) as db:
             self._require_enabled(db)
             # This registration surface supports one fixed public-client profile per
@@ -284,7 +297,51 @@ class OAuthStore(PolicyStore):
             raise OAuthFailure("invalid_client")
         if form.get("resource", self.resource) != self.resource:
             raise OAuthFailure("invalid_target")
+        grant_type = form.get("grant_type")
         now = int(self.now())
+        # Read-only preflight so forged/unknown codes and refresh tokens never
+        # contend on the SQLite single-writer lock.
+        if grant_type == "authorization_code":
+            if form.get("resource") != self.resource:
+                raise OAuthFailure("invalid_target")
+            verifier = form.get("code_verifier", "")
+            if _PKCE.fullmatch(verifier) is None:
+                raise OAuthFailure("invalid_grant")
+            code_digest = token_digest(form.get("code", ""))
+            with self.transaction() as db:
+                self._require_enabled(db)
+                preflight = db.execute("""
+                    SELECT c.challenge, c.redirect_uri FROM oauth_codes c
+                    JOIN grants g ON g.id=c.grant_id
+                    WHERE c.digest=? AND c.client_id=? AND c.redirect_uri=? AND c.resource=?
+                      AND c.expires_at>? AND g.scope IS NOT NULL
+                    """, (code_digest, client, form.get("redirect_uri"), self.resource, now)).fetchone()
+            if preflight is None or self.redirect_for(client) != preflight["redirect_uri"]:
+                raise OAuthFailure("invalid_grant")
+            candidate = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            if not hmac.compare_digest(candidate.decode().rstrip("="), str(preflight["challenge"])):
+                raise OAuthFailure("invalid_grant")
+        elif grant_type == "refresh_token":
+            presented = token_digest(form.get("refresh_token", ""))
+            with self.transaction() as db:
+                self._require_enabled(db)
+                live = db.execute("""
+                    SELECT 1 FROM oauth_connections c
+                    JOIN grants g ON g.id=c.grant_id
+                    WHERE c.client_id=? AND c.refresh_digest=? AND c.refresh_expires>?
+                      AND c.resource=? AND g.scope IS NOT NULL
+                    """, (client, presented, now, self.resource)).fetchone()
+                if live is None:
+                    reused = db.execute("""
+                        SELECT 1 FROM oauth_used_refresh u
+                        JOIN oauth_connections c ON c.id=u.connection_id
+                        WHERE u.digest=? AND u.expires_at>? AND c.client_id=? AND c.resource=?
+                        """, (presented, now, client, self.resource)).fetchone()
+                    if reused is None:
+                        raise OAuthFailure("invalid_grant")
+        else:
+            raise OAuthFailure("unsupported_grant_type")
+
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         tokens = (token_digest(access), now + ACCESS_SECONDS,
                   token_digest(refresh), now + REFRESH_SECONDS)
@@ -293,7 +350,7 @@ class OAuthStore(PolicyStore):
             self._require_enabled(db)
             db.execute("DELETE FROM oauth_connections WHERE refresh_expires<=?", (now,))
             db.execute("DELETE FROM oauth_used_refresh WHERE expires_at<=?", (now,))
-            if form.get("grant_type") == "authorization_code":
+            if grant_type == "authorization_code":
                 if form.get("resource") != self.resource:
                     raise OAuthFailure("invalid_target")
                 code = token_digest(form.get("code", ""))
@@ -314,7 +371,7 @@ class OAuthStore(PolicyStore):
                 db.execute("INSERT INTO oauth_connections VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
                     secrets.token_urlsafe(18), row["grant_id"], client, self.resource, *tokens,
                 ))
-            elif form.get("grant_type") == "refresh_token":
+            elif grant_type == "refresh_token":
                 presented = token_digest(form.get("refresh_token", ""))
                 row = db.execute("""
                     SELECT c.id,c.refresh_expires FROM oauth_connections c

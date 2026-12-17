@@ -32,14 +32,14 @@ from chat_archive.http_utils import RejectRedirectHandler
 class LinkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str
+    account_id: str = Field(min_length=1, max_length=512)
 
 
 class BindRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str
-    code: str
+    account_id: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=1, max_length=128)
 
 
 class LocalBindRequest(BindRequest):
@@ -151,16 +151,41 @@ class RemotePolicy:
             )
         return code
 
+    @staticmethod
+    def _remote_access_enabled(db: sqlite3.Connection) -> bool:
+        present = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_service'"
+        ).fetchone()
+        if present is None:
+            return True
+        row = db.execute("SELECT enabled FROM oauth_service WHERE id=1").fetchone()
+        return row is not None and bool(row[0])
+
     def claim(self, code: str, source_account_id: str) -> LinkReceipt | None:
-        token = secrets.token_urlsafe(32)
         now = int(self.store.now())
+        code_hash = token_digest(code)
+        # Read-only preflight so forged link codes never take the SQLite write lock.
+        with self.store.transaction() as db:
+            if not self._remote_access_enabled(db):
+                return None
+            candidate = db.execute(
+                """SELECT 1 FROM policy_links
+                   WHERE code_digest=? AND expires_at>? AND source_account_id=?
+                     AND EXISTS (SELECT 1 FROM grants g WHERE g.id=grant_id AND g.scope IS NOT NULL)""",
+                (code_hash, now, source_account_id),
+            ).fetchone()
+        if candidate is None:
+            return None
+        token = secrets.token_urlsafe(32)
         with self.store.transaction(write=True) as db:
+            if not self._remote_access_enabled(db):
+                return None
             row = db.execute("""
                 UPDATE policy_links SET code_digest=NULL,token_digest=?,token_expires_at=?
                 WHERE code_digest=? AND expires_at>? AND source_account_id=?
                  AND EXISTS (SELECT 1 FROM grants g WHERE g.id=grant_id AND g.scope IS NOT NULL)
                 RETURNING grant_id
-                """, (token_digest(token), now + self.token_ttl_seconds, token_digest(code), now, source_account_id)
+                """, (token_digest(token), now + self.token_ttl_seconds, code_hash, now, source_account_id)
             ).fetchone()
             if row is None:
                 return None
@@ -175,6 +200,8 @@ class RemotePolicy:
     def read(self, token: str) -> tuple[Grant, str] | None:
         now = int(self.store.now())
         with self.store.transaction() as db:
+            if not self._remote_access_enabled(db):
+                return None
             row = db.execute("""
                 SELECT g.*,l.source_account_id FROM policy_links l JOIN grants g ON g.id=l.grant_id
                 WHERE l.token_digest=? AND l.token_expires_at IS NOT NULL AND l.token_expires_at>?
