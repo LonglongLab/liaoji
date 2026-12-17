@@ -3,7 +3,7 @@
     "BUILD.md": "fabcd6fb1172ce7fb34d3c09c6f78d04dcd082b51946fd361ebf71f6cc3596d4",
     "SOURCE-LICENSE.txt": "9dee5640963e0eca942388de8161a67d9dbcd04e2f84702d7a7614127d113fd8",
     "build.py": "2b57f0ed4bc5e3adfaef561f1f83246d6ac7ac486228f1109bf7db3360a87e8b",
-    "chat-archive/backend/pyproject.toml": "b72a082da54d32fa02534cd7b9c5eb0543e4d809841b8b0a988ce379d2f56625",
+    "chat-archive/backend/pyproject.toml": "c46f10db44f7a5b5b89b4f8aca31cca8acb44888c7b17584c2c0a72d6e43b308",
     "chat-archive/backend/src/chat_archive/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "chat-archive/backend/src/chat_archive/_pinyin_data.py": "d19593db86a25d0371c770ad703b5fc1dc37348e13560d082cdc398f10d6ebc4",
     "chat-archive/backend/src/chat_archive/account_identity.py": "51b8e15679756fe052958afee6774cfeb80b92b33e65439b653a7cf839762e2d",
@@ -76,7 +76,7 @@
     "chat-archive/backend/src/chat_archive/ports/transcription.py": "7e6c98c2b1fb1f8d9461c4cf995d28962a9b1da5cb4567b5134c958b1b1d91ce",
     "chat-archive/backend/src/chat_archive/query.py": "a6b22586375e88e680354fb14d1dc02315203801ba44281c13bfce1b9b7340fd",
     "chat-archive/backend/src/chat_archive/release_compatibility.py": "2d0106b360166840b38391dbfbe5506bb3caddc496a9347cfdee86e24aae21dc",
-    "chat-archive/backend/src/chat_archive/release_versions.json": "21c9ec365fd16c0ff4d829200c0b837de15329f70a7b9cbdd76e9f73f37e50f4",
+    "chat-archive/backend/src/chat_archive/release_versions.json": "645c3a4c7f925d295efd6701e48013109ea958fde39be8b92b92c27dbf3c7fe9",
     "chat-archive/backend/src/chat_archive/remote_archive.py": "09e6d248640ad6db6738194132fa51e0b64ac15fc96ecb60fc9254f7d939378c",
     "chat-archive/backend/src/chat_archive/remote_search.py": "15286c050ff3e5aa7c51809474981d16920a9b277179b007fdc806f93c985ede",
     "chat-archive/backend/src/chat_archive/remote_services.py": "19a76df550ac4c1eb73de7738c23fc3fd98a5e5ce32d26541aa3d1d42df53582",
@@ -167,7 +167,7 @@
     "chat-archive/backend/src/chat_archive/transcript.css": "4c8d9334eccf712971bbb6ddf3b105ecb41c4a870d276076e8511506d9ad14fd",
     "chat-archive/backend/src/chat_archive/version.py": "1f74ba4d9efd43b07d174705998ffda93068ca376399be16abca35d11f8a914b",
     "chat-archive/backend/src/chat_archive/workspace_contract.py": "5a6501d1fd7784cee68ab4ed8f5a9fc967ecf03f9daa5882190f2d4aeb4934ce",
-    "chat-archive/backend/uv.lock": "5caab50254964dffab51cb748b427490f9d22a747b9315a03a977ad80b6f5b43",
+    "chat-archive/backend/uv.lock": "41a9ddbbe94a1f4b94754e0c321a9079e1f3dc7a2d8e4051627c2a1a51bff400",
     "chat-archive/contracts/openapi.yaml": "ede02f35b510be1f588f249e3325443628c7a0c350e247aa4ac0b295bb3e0c76",
     "chat-archive/deploy/self-hosted-distribution/Caddyfile": "f13f3439a06558de35b946adb0af024ce9e097356ec273de4fe8cbe5249b98f0",
     "chat-archive/deploy/self-hosted-distribution/Dockerfile": "23d38dd37e921957b3328a1097fe19c998c5f0b0c1fcec44acc507b69b8c2045",
@@ -504,12 +504,12 @@
     "chat-archive/third_party/silk-python/SOURCE.json": "6d2508e443551fd35a3378b0f8bfa85d6d103ab32355834d74e98b8c13f7fd1e",
     "chat-archive/third_party/vant/LICENSE": "d18ad730cd8c4f33a032d9859dd29e5e07b244a41f76af58adb04be7219be383"
   },
-  "input_sha256": "f7972f3b62fafb2967a2351afff78a89afd99000",
+  "input_sha256": "6d82ed89d385c414304fbd69dda429f0630efafe48f2de7c8400171fd5611fcf",
   "profiles": [
     "self-hosted"
   ],
-  "revision": "f7972f3b62fafb2967a2351afff78a89afd99000",
+  "revision": "c3b08521859927f86f282579f345101e57c28829",
   "schema": "chat-archive.source-release.v1",
   "target": "server",
-  "version": "0.2.90"
+  "version": "0.2.91"
 }
