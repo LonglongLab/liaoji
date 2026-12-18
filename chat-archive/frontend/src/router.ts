@@ -69,6 +69,11 @@ export const installWorkspaceGuard = (target: Router, api: ArchiveApi): void => 
       workspace: routeKind(to.meta.workspace),
     });
     if (redirect === null || redirect === to.path) return null;
+    // 未完成首次引导时经托盘/浏览器退化入口访问 /settings#updates：
+    // 带上 ?updates=1 让引导页直接弹出应用更新窗口（PSU-2.335）。
+    if (redirect === "/start" && to.path === "/settings" && to.hash === "#updates") {
+      return "/start?updates=1";
+    }
     // 去锁定页时记住原本要去哪儿（PSU-2.213），解锁后回到那里。
     if (redirect === UNLOCK_PATH) return unlockLocation(to.fullPath);
     const addition = to.query.mcp_add;

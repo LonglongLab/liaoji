@@ -47,7 +47,7 @@ const positionPop = (): void => {
     position: "fixed",
     top: `${String(Math.round(top))}px`,
     left: `${String(Math.round(left))}px`,
-    zIndex: "60",
+    zIndex: "160",
   };
 };
 
@@ -55,11 +55,15 @@ const onPointerDown = (event: PointerEvent): void => {
   if (root.value !== null && !root.value.contains(event.target as Node)) open.value = false;
 };
 const onKeyDown = (event: KeyboardEvent): void => {
-  if (event.key === "Escape") open.value = false;
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  open.value = false;
+  trigger.value?.focus();
 };
 const detach = (): void => {
   globalThis.document.removeEventListener("pointerdown", onPointerDown);
-  globalThis.document.removeEventListener("keydown", onKeyDown);
+  globalThis.document.removeEventListener("keydown", onKeyDown, true);
   globalThis.window.removeEventListener("resize", positionPop);
   globalThis.window.removeEventListener("scroll", positionPop, true);
 };
@@ -67,7 +71,7 @@ const detach = (): void => {
 watch(open, (isOpen) => {
   if (isOpen) {
     globalThis.document.addEventListener("pointerdown", onPointerDown);
-    globalThis.document.addEventListener("keydown", onKeyDown);
+    globalThis.document.addEventListener("keydown", onKeyDown, true);
     globalThis.window.addEventListener("resize", positionPop);
     globalThis.window.addEventListener("scroll", positionPop, true);
     void nextTick(positionPop);

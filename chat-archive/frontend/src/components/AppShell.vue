@@ -11,6 +11,7 @@ import {
   MessageCircle,
   MessageSquare,
   Pin,
+  RefreshCw,
   Search,
   Settings,
   Upload,
@@ -18,6 +19,7 @@ import {
 } from "@lucide/vue";
 import {
   computed,
+  defineAsyncComponent,
   inject,
   nextTick,
   onBeforeUnmount,
@@ -35,6 +37,11 @@ import OpenRemoteWeb from "@/components/OpenRemoteWeb.vue";
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import ImportProgressBanner from "@/components/ImportProgressBanner.vue";
 import RemoteUpdateEntryPrompt from "@/components/RemoteUpdateEntryPrompt.vue";
+
+// 仅本机桌面引导页点击时按需懒加载，避免拉入 AppShell 首屏包体积。
+const OnboardingUpdateDialog = defineAsyncComponent(
+  () => import("@/components/OnboardingUpdateDialog.vue"),
+);
 import SyncProgressBanner from "@/components/SyncProgressBanner.vue";
 import UpdateEntryPrompt from "@/components/UpdateEntryPrompt.vue";
 import NativeWindowControls from "@/components/NativeWindowControls.vue";
@@ -240,6 +247,55 @@ const feedbackAvailable = computed(() => {
     capabilityState(capabilities.deployment, capabilities.states, "feedback") !== "unsupported"
   );
 });
+/**
+ * 引导页应用更新入口（PSU-2.335）：仅本机桌面端出现，用于卡在解密/建档前
+ * 手动检查更新或切换「接收测试版（preview）」并执行 v2 热更新，无需放开整页 `/settings`。
+ */
+const onboardingUpdateAvailable = computed(
+  () =>
+    props.variant === "onboarding" &&
+    api !== null &&
+    capabilities.deployment === "local" &&
+    capabilityState(capabilities.deployment, capabilities.states, "local-settings") !== "unsupported",
+);
+const onboardingUpdateOpen = ref(false);
+const openOnboardingUpdates = (): void => {
+  if (!onboardingUpdateAvailable.value) return;
+  onboardingUpdateOpen.value = true;
+};
+const closeOnboardingUpdates = (): void => {
+  onboardingUpdateOpen.value = false;
+};
+const onboardingUpdatesQuery = (): unknown => {
+  const current = router?.currentRoute.value as { query?: Record<string, unknown> } | undefined;
+  return current?.query?.updates;
+};
+const consumeOnboardingUpdatesQuery = (): void => {
+  if (!onboardingUpdateAvailable.value || router === null) return;
+  const current = router.currentRoute.value as
+    | { path: string; query?: Record<string, unknown>; hash?: string }
+    | undefined;
+  if (current?.query?.updates !== "1") return;
+  onboardingUpdateOpen.value = true;
+  const nextQuery = { ...current.query };
+  delete nextQuery.updates;
+  if (typeof router.replace === "function") {
+    void router.replace({
+      path: current.path,
+      query: nextQuery as Record<string, string | null | (string | null)[]>,
+      hash: current.hash ?? "",
+    });
+  }
+};
+if (props.variant === "onboarding") {
+  watch(
+    [onboardingUpdateAvailable, onboardingUpdatesQuery],
+    ([ready]) => {
+      if (ready) consumeOnboardingUpdatesQuery();
+    },
+    { immediate: true },
+  );
+}
 /**
  * 反馈 UI 由平台统一下发（`SCN-FWB-118`），本仓只挂这一个入口。
  * 本机桌面端任意页面点顶栏反馈时，若本机诊断汇总存在最近故障或失败项，
@@ -457,6 +513,9 @@ onMounted(() => {
   globalThis.document.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.addEventListener("blur", onWindowBlur);
   globalThis.addEventListener("focus", onWindowFocus);
+  if (props.variant === "onboarding") {
+    globalThis.addEventListener("chat-archive:open-update-settings", openOnboardingUpdates);
+  }
 });
 
 onBeforeUnmount(() => {
@@ -469,6 +528,9 @@ onBeforeUnmount(() => {
   globalThis.document.removeEventListener("visibilitychange", onVisibilityChange);
   globalThis.removeEventListener("blur", onWindowBlur);
   globalThis.removeEventListener("focus", onWindowFocus);
+  if (props.variant === "onboarding") {
+    globalThis.removeEventListener("chat-archive:open-update-settings", openOnboardingUpdates);
+  }
 });
 </script>
 
@@ -535,10 +597,28 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         />
         <div
-          v-if="feedbackAvailable"
+          v-if="onboardingUpdateAvailable || feedbackAvailable"
           class="onboarding-topbar-end"
         >
           <button
+            v-if="onboardingUpdateAvailable"
+            data-feedback-action="检查更新"
+            class="topbar-feedback onboarding-update"
+            type="button"
+            aria-label="检查更新"
+            title="检查更新或切换测试版"
+            @click="openOnboardingUpdates"
+          >
+            <RefreshCw
+              data-feedback-unmask="system-icon"
+              :size="15"
+              :stroke-width="1.8"
+              aria-hidden="true"
+            />
+            <span>检查更新</span>
+          </button>
+          <button
+            v-if="feedbackAvailable"
             data-feedback-action="反馈"
             class="topbar-feedback onboarding-feedback"
             type="button"
@@ -568,6 +648,10 @@ onBeforeUnmount(() => {
       >
         <slot />
       </main>
+      <OnboardingUpdateDialog
+        v-if="onboardingUpdateOpen && onboardingUpdateAvailable"
+        @close="closeOnboardingUpdates"
+      />
     </div>
 
     <template v-else>

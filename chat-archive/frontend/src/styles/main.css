@@ -1776,6 +1776,7 @@ a:hover {
   display: inline-flex;
   flex: none;
   align-items: center;
+  gap: 6px;
   margin-left: auto;
   padding-right: 24px;
 }
@@ -1790,7 +1791,8 @@ a:hover {
   padding-right: 6px;
 }
 
-.topbar-feedback.onboarding-feedback {
+.topbar-feedback.onboarding-feedback,
+.topbar-feedback.onboarding-update {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1806,13 +1808,39 @@ a:hover {
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.topbar-feedback.onboarding-feedback:hover {
+.topbar-feedback.onboarding-feedback:hover,
+.topbar-feedback.onboarding-update:hover {
   border-color: var(--rule);
   background: var(--surface-sunken);
   color: var(--ink-strong);
 }
 
-.topbar-feedback.onboarding-feedback:focus-visible {
+@media (max-width: 26rem) {
+  .onboarding-topbar-end {
+    gap: 4px;
+    padding-right: 12px;
+  }
+
+  .topbar-feedback.onboarding-feedback,
+  .topbar-feedback.onboarding-update {
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 22rem) {
+  .onboarding-topbar {
+    gap: 4px 10px;
+  }
+
+  .onboarding-topbar-end {
+    margin-left: 0;
+    padding: 0 12px 6px;
+  }
+}
+
+.topbar-feedback.onboarding-feedback:focus-visible,
+.topbar-feedback.onboarding-update:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
