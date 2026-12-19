@@ -154,6 +154,22 @@ def account_key_from_directory_name(account_uid: str) -> str | None:
     return f"wxid_{match.group(1)}"
 
 
+def is_account_self_uid(account_uid: str, candidate_uid: str) -> bool:
+    """True when ``candidate_uid`` names this account itself, never an arbitrary prefix.
+
+    An account directory name may carry a trailing 4-hex ``_xxxx`` multi-login
+    suffix while message senders and chatroom members carry the bare wxid.
+    Using ``account_uid.startswith(candidate_uid)`` falsely treats an empty
+    sender or a shorter unrelated peer id as the account owner.
+    """
+    if not account_uid or not candidate_uid:
+        return False
+    bare = account_key_from_directory_name(account_uid)
+    if bare is None:
+        bare = normalize_wxid(account_uid)
+    return candidate_uid in (account_uid, bare)
+
+
 def resolve_account_self_uid(
     candidates: Iterable[Mapping[str, object]],
     *,

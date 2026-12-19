@@ -299,6 +299,9 @@ export type UpdateDownloadProgress = components["schemas"]["UpdateDownloadProgre
 // 界面向后端「投递」一次检查的理由（PSU-2.222）。manual 以外都立即返回、不等网络。
 export type UpdateCheckTrigger = NonNullable<components["schemas"]["UpdateCheckRequest"]["trigger"]>;
 export type SyncHealth = components["schemas"]["SyncHealth"];
+export type FailedAttachmentErrorGroup = components["schemas"]["FailedAttachmentErrorGroup"];
+export type FailedAttachmentUploadItem = components["schemas"]["FailedAttachmentUploadItem"];
+export type FailedAttachmentUploadSummary = components["schemas"]["FailedAttachmentUploadSummary"];
 /** 在微信中清理（PSU-2.186 / PSU-2.324），仅本机。 */
 export type WechatCleanupReadiness = components["schemas"]["WechatCleanupReadiness"];
 export type WechatCleanupKeepMonths = WechatCleanupReadiness["keep_months"];
@@ -720,6 +723,10 @@ export interface ArchiveApi {
   installUpdateNow(version: string): Promise<UpdateStatus>;
   rollbackUpdate(): Promise<UpdateStatus>;
   getSyncHealth(accountId: string): Promise<SyncHealth>;
+  getFailedAttachmentUploads(
+    accountId: string,
+    options?: { errorCode?: string | null; limit?: number },
+  ): Promise<FailedAttachmentUploadSummary>;
   runSync(accountId: string): Promise<ManualSyncResult>;
   /**
    * 一个按钮跑完四段上传：正文 → 缩略图 → 头像 → 原图（PSU-2.70）。
@@ -769,7 +776,7 @@ export interface ArchiveApi {
    */
   submitFeedback(input: FeedbackSubmission): Promise<FeedbackReceipt>;
   /**
-   * 读取只读本地环境体检与最近一次故障诊断摘要（`diag.v1`，PSU-2.313）。仅本地端实现。
+   * 读取只读环境体检与最近一次故障诊断摘要（`diag.v1`，PSU-2.313 本地端；PSU-2.337 扩展至已登录自托管远程端）。
    */
   getDiagnosticsSummary?(): Promise<DiagnosticsSummary>;
   /** 列出当前账号的本地微信收藏（PSU-2.317）。仅本地端实现。 */
@@ -2624,6 +2631,25 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
       return unwrap(
         await client.GET("/api/v1/sync/health", {
           params: { query: { account_id: accountId } },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getFailedAttachmentUploads(accountId, options) {
+      const query: {
+        account_id: string;
+        error_code?: string;
+        limit?: number;
+      } = { account_id: accountId };
+      if (options?.errorCode !== undefined && options.errorCode !== null && options.errorCode.trim() !== "") {
+        query.error_code = options.errorCode.trim();
+      }
+      if (options?.limit !== undefined) {
+        query.limit = options.limit;
+      }
+      return unwrap(
+        await client.GET("/api/v1/sync/failed-attachments", {
+          params: { query },
           headers: requestHeaders(),
         }),
       );

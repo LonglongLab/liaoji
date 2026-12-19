@@ -166,7 +166,7 @@ export default defineConfig(({ mode }) => {
       const modules = [...new Set(Object.values(bundle).flatMap((item) =>
         item.type === "chunk" ? Object.keys(item.modules).filter((id) => id.includes("/src/")).map((id) => path.relative(frontendRoot, id).replaceAll("\\", "/")) : [],
       ))].sort();
-      const forbidden = target === "local" ? /src\/views\/(Remote(?:Conversations|Search|Settings|Setup|SignIn)|PublicShare)View\.vue/ : target === "remote" ? /src\/views\/(Onboarding|Overview|Pairing|Settings|SyncHealth|WechatCleanupHint|BoundRemoteWeb|Conversations|Search)View\.vue/ : null;
+      const forbidden = target === "local" ? /src\/views\/(Remote(?:Conversations|Search|Settings|Setup|SignIn)|PublicShare)View\.vue/ : target === "remote" ? /(?:src\/views\/(Onboarding|Overview|Pairing|Settings|SyncHealth|WechatCleanupHint|BoundRemoteWeb|Conversations|Search)View\.vue|src\/vendor\/feedback-widget\/|src\/lib\/(?:platformFeedback|diagnosticFeedback)\.ts)/ : null;
       if (forbidden !== null && modules.some((id) => forbidden.test(id))) this.error(`Unexpected page in ${target} build`);
       this.emitFile({ type: "asset", fileName: "build-target.json", source: JSON.stringify({ target, version: versionForTarget(target), modules }, null, 2) });
     },
@@ -188,6 +188,7 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         "@workspace-routes": fileURLToPath(new URL(`./src/routes/${target}.ts`, import.meta.url)),
+        "@target-feedback": fileURLToPath(new URL(`./src/lib/targetFeedback/${target}.ts`, import.meta.url)),
         "@": fileURLToPath(new URL("./src", import.meta.url)),
       },
     },

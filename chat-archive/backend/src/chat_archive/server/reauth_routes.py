@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from chat_archive.diagnostics_core import LastFaultRecorder
 from chat_archive.domain.errors import ArchiveError, ErrorCode
 from chat_archive.ports.browser_auth import (
     BrowserAuthRejected,
@@ -125,6 +126,7 @@ def register_reauth_routes(
     now: Any = None,
     authenticated_capabilities: Callable[[BrowserSessionContext], dict[str, object]] | None = None,
     management: BrowserManagement | None = None,
+    fault_recorder: LastFaultRecorder | None = None,
 ) -> None:
     if gate.reauth is None:
         raise ValueError("reauth routes need a BrowserReauthStore on the gate")
@@ -136,8 +138,20 @@ def register_reauth_routes(
         return archive_error_response(ArchiveError(ErrorCode.REMOTE_REAUTH_REJECTED))
 
     @app.exception_handler(BrowserReauthConflict)
-    def _conflict(_request: Request, _error: BrowserReauthConflict) -> Response:
-        return archive_error_response(ArchiveError(ErrorCode.REMOTE_REAUTH_CONFLICT))
+    def _conflict(request: Request, error: BrowserReauthConflict) -> Response:
+        response = archive_error_response(ArchiveError(ErrorCode.REMOTE_REAUTH_CONFLICT))
+        if fault_recorder is not None:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            fault_recorder.record_http_archive_error(
+                route_path=route_path if isinstance(route_path, str) else None,
+                method=request.method,
+                error_code=ErrorCode.REMOTE_REAUTH_CONFLICT.value,
+                status_code=response.status_code,
+                error=error,
+                domain="server",
+            )
+        return response
 
     @app.exception_handler(BrowserReauthFreshRequired)
     def _fresh(_request: Request, _error: BrowserReauthFreshRequired) -> Response:

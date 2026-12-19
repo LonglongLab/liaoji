@@ -1267,15 +1267,17 @@ paths:
                   - { $ref: "#/components/schemas/FeedbackContactAnswer" }
                   - { $ref: "#/components/schemas/Error" }
   /api/v1/diagnostics/summary:
-    x-chat-archive-deployments: [local]
+    x-chat-archive-deployments: [local, remote]
     get:
       operationId: getDiagnosticsSummary
       responses:
         "200":
           description: >-
-            只读本地环境体检与最近一次故障诊断摘要（`diag.v1` 白名单标量协议，
-            PSU-2.313）。不启动、不重启、不关闭微信，响应带 `Cache-Control: no-store`，
-            永不包含路径、用户名、微信号、聊天内容或密钥材料。
+            只读脱敏环境体检与最近故障诊断摘要（`diag.v1` 白名单标量协议，
+            PSU-2.313 本地端；PSU-2.337 扩展至已登录自托管远程端）。本地端不启动、
+            不重启、不关闭微信；远程端严格要求已登录浏览器会话，返回服务端版本、
+            存储后端类型与包内脱敏堆栈且不含微信字段。响应恒带
+            `Cache-Control: no-store`，永不包含路径、用户名、微信号、聊天内容或密钥材料。
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DiagnosticsSummary" }
@@ -3017,6 +3019,31 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SyncHealth" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/sync/failed-attachments:
+    get:
+      operationId: getFailedAttachmentUploads
+      description: >-
+        只读查询本机账本（blob_transfers 与 thumb_transfers）中上传失败且尚未完成的附件原因分组与明细（PSU-2.336）。
+        不访问远端网络；未配置远端时返回空汇总。
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+        - name: error_code
+          in: query
+          required: false
+          description: 可选，仅返回匹配该错误代号的附件明细；groups 仍保留全量分组计数。
+          schema: { type: string, minLength: 1, maxLength: 64 }
+        - name: limit
+          in: query
+          required: false
+          description: 明细条数上限，默认 50，最大 200。
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: 本机上传失败附件的错误原因分组与受限明细列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FailedAttachmentUploadSummary" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/sync/run:
     post:
@@ -7314,6 +7341,49 @@ components:
           type: string
           enum: [none, upgrade_remote, upgrade_local]
         upgrade_command: { type: [string, "null"] }
+    FailedAttachmentErrorGroup:
+      type: object
+      additionalProperties: false
+      required: [error_code, count, latest_failed_at]
+      properties:
+        error_code: { type: string, minLength: 1, maxLength: 64 }
+        count: { type: integer, minimum: 1 }
+        latest_failed_at: { type: [integer, "null"], minimum: 0 }
+    FailedAttachmentUploadItem:
+      type: object
+      additionalProperties: false
+      required:
+        [attachment_id, artifact_kind, attachment_kind, file_name, size_bytes,
+         message_id, conversation_id, conversation_name, message_created_at,
+         error_code, attempt_count, last_failed_at]
+      properties:
+        attachment_id: { type: string, minLength: 1 }
+        artifact_kind:
+          type: string
+          enum: [original, thumbnail]
+        attachment_kind: { type: string, minLength: 1 }
+        file_name: { type: [string, "null"] }
+        size_bytes: { type: [integer, "null"], minimum: 0 }
+        message_id: { type: string, minLength: 1 }
+        conversation_id: { type: string, minLength: 1 }
+        conversation_name: { type: [string, "null"] }
+        message_created_at: { type: [integer, "null"], minimum: 0 }
+        error_code: { type: string, minLength: 1, maxLength: 64 }
+        attempt_count: { type: integer, minimum: 0 }
+        last_failed_at: { type: integer, minimum: 0 }
+    FailedAttachmentUploadSummary:
+      type: object
+      additionalProperties: false
+      required: [total_count, groups, items, truncated]
+      properties:
+        total_count: { type: integer, minimum: 0 }
+        groups:
+          type: array
+          items: { $ref: "#/components/schemas/FailedAttachmentErrorGroup" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/FailedAttachmentUploadItem" }
+        truncated: { type: boolean }
     ServerHostUpdaterStatus:
       type: object
       additionalProperties: false

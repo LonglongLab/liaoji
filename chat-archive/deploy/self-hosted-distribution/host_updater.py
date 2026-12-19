@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -502,54 +501,134 @@ class HostUpdater:
     _ROLLBACK_FILES = (
         "compose.yaml",
         "Caddyfile",
+        ".env.example",
+        "README.md",
+        "initialize-api-data.sh",
+        "install.sh",
+        "liaoji-install.sh",
+        "images.json",
         "host_updater.py",
+        "liaoji-updater.path",
+        "liaoji-updater.service",
+        "liaoji-updater.timer",
         "deployment-release.json",
     )
 
-    def _snapshot_upgrade_files(self) -> dict[str, bytes]:
-        snapshot: dict[str, bytes] = {}
+    @staticmethod
+    def _atomic_write_bytes(path: Path, payload: bytes, *, mode: int) -> None:
+        if path.is_symlink():
+            raise HostUpdaterError("SYMLINK_REJECTED", f"refusing to write symlink: {path.name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                delete=False,
+            ) as handle:
+                tmp = Path(handle.name)
+                fchmod = getattr(os, "fchmod", None)
+                if callable(fchmod):
+                    try:
+                        fchmod(handle.fileno(), mode)
+                    except OSError:
+                        pass
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+    def _snapshot_upgrade_files(self) -> dict[str, bytes | None]:
+        snapshot: dict[str, bytes | None] = {}
         for name in self._ROLLBACK_FILES:
             path = self.install_dir / name
-            if path.is_file() and not path.is_symlink():
+            if path.is_symlink():
+                continue
+            if path.is_file():
                 try:
                     snapshot[name] = path.read_bytes()
                 except OSError:
                     pass
+            else:
+                snapshot[name] = None
         return snapshot
 
-    def _rollback_env(self, file_snapshot: Mapping[str, bytes] | None = None) -> None:
-        if file_snapshot:
-            for name, payload in file_snapshot.items():
-                path = self.install_dir / name
-                if not path.is_symlink():
-                    try:
-                        path.write_bytes(payload)
-                    except OSError:
-                        pass
+    def _restore_upgrade_files(self, file_snapshot: Mapping[str, bytes | None] | None) -> bool:
+        if not file_snapshot:
+            return False
+        runtime_files_restored = False
+        for name, payload in file_snapshot.items():
+            path = self.install_dir / name
+            if path.is_symlink():
+                continue
+            try:
+                if payload is None:
+                    if path.exists():
+                        path.unlink(missing_ok=True)
+                        if name in {"compose.yaml", "Caddyfile"}:
+                            runtime_files_restored = True
+                elif not path.is_file() or path.read_bytes() != payload:
+                    mode = 0o755 if name.endswith(".sh") else 0o644
+                    self._atomic_write_bytes(path, payload, mode=mode)
+                    if name in {"compose.yaml", "Caddyfile"}:
+                        runtime_files_restored = True
+            except (OSError, HostUpdaterError):
+                pass
+        return runtime_files_restored
+
+    def _rollback_env(
+        self,
+        file_snapshot: Mapping[str, bytes | None] | None = None,
+        *,
+        env_before: bytes | None = None,
+    ) -> None:
+        runtime_files_restored = self._restore_upgrade_files(file_snapshot)
         env_file = self.install_dir / ".env"
         backup_file = self.install_dir / ".env.previous"
-        if backup_file.is_file() and not backup_file.is_symlink() and not env_file.is_symlink():
-            shutil.copyfile(backup_file, env_file)
+        env_restored = False
+        try:
+            if backup_file.is_file() and not backup_file.is_symlink() and not env_file.is_symlink():
+                backup_bytes = backup_file.read_bytes()
+                if not env_file.is_file() or env_file.read_bytes() != backup_bytes:
+                    self._atomic_write_bytes(env_file, backup_bytes, mode=0o600)
+                    env_restored = True
+            elif (
+                env_before is not None
+                and not env_file.is_symlink()
+                and (not env_file.is_file() or env_file.read_bytes() != env_before)
+            ):
+                self._atomic_write_bytes(env_file, env_before, mode=0o600)
+                env_restored = True
+        except (OSError, HostUpdaterError):
+            pass
+        if env_restored or runtime_files_restored:
             try:
-                os.chmod(env_file, 0o600)
-            except OSError:
+                self._run(
+                    [
+                        "docker",
+                        "compose",
+                        "-f",
+                        str(self.install_dir / "compose.yaml"),
+                        "--env-file",
+                        str(env_file),
+                        "up",
+                        "-d",
+                        "--wait",
+                        "api",
+                        "caddy",
+                    ],
+                    self.install_dir,
+                )
+            except (subprocess.TimeoutExpired, OSError):
                 pass
-            self._run(
-                [
-                    "docker",
-                    "compose",
-                    "-f",
-                    str(self.install_dir / "compose.yaml"),
-                    "--env-file",
-                    str(env_file),
-                    "up",
-                    "-d",
-                    "--wait",
-                    "api",
-                    "caddy",
-                ],
-                self.install_dir,
-            )
 
     def _acquire_lock(self) -> Any:
         if self.lock_path.is_symlink():
@@ -714,24 +793,28 @@ class HostUpdater:
             )
             file_snapshot = self._snapshot_upgrade_files()
             self._write_status("restarting", target_version=target_version, request_id=request_id)
-            result = self._run(cmd, self.install_dir)
-            if result.returncode != 0:
-                env_after = (
-                    (self.install_dir / ".env").read_bytes()
-                    if (self.install_dir / ".env").is_file()
-                    else None
+            try:
+                result = self._run(cmd, self.install_dir)
+            except subprocess.TimeoutExpired:
+                self._rollback_env(file_snapshot, env_before=env_before)
+                self._write_status(
+                    "failed",
+                    target_version=target_version,
+                    last_error_code="UPGRADE_COMMAND_TIMEOUT",
+                    request_id=request_id,
                 )
-                if env_before is not None and env_after != env_before:
-                    self._rollback_env(file_snapshot)
-                elif file_snapshot:
-                    for name, payload in file_snapshot.items():
-                        path = self.install_dir / name
-                        if not path.is_symlink():
-                            try:
-                                if not path.is_file() or path.read_bytes() != payload:
-                                    path.write_bytes(payload)
-                            except OSError:
-                                pass
+                return 2
+            except OSError:
+                self._rollback_env(file_snapshot, env_before=env_before)
+                self._write_status(
+                    "failed",
+                    target_version=target_version,
+                    last_error_code="UPGRADE_COMMAND_FAILED",
+                    request_id=request_id,
+                )
+                return 2
+            if result.returncode != 0:
+                self._rollback_env(file_snapshot, env_before=env_before)
                 self._write_status(
                     "failed",
                     target_version=target_version,

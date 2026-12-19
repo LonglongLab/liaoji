@@ -14,6 +14,7 @@ import AgentAccessSection from "@/components/AgentAccessSection.vue";
 import AppearanceSettingsPanel from "@/components/AppearanceSettingsPanel.vue";
 import BackupSettingsPanel from "@/components/BackupSettingsPanel.vue";
 import QrCode from "@/components/QrCode.vue";
+import RemoteDiagnosticsSection from "@/components/RemoteDiagnosticsSection.vue";
 import RemoteReauthSection from "@/components/RemoteReauthSection.vue";
 import DeviceInfoIcon from "@/components/DeviceInfoIcon.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
@@ -112,6 +113,7 @@ const itemGroups: Readonly<Record<string, GroupId>> = {
   storage: "sync-backup",
   backup: "sync-backup",
   updates: "about",
+  diagnostics: "about",
   about: "about",
 };
 
@@ -218,7 +220,7 @@ watch([() => route.hash, visibleGroups, () => capabilities.loaded, () => capabil
     return;
   }
   void nextTick(() => {
-    const scrollSectionHashes = new Set(["semantic", "remote", "about"]);
+    const scrollSectionHashes = new Set(["semantic", "remote", "diagnostics", "about"]);
     const target = subpage.value === null && scrollSectionHashes.has(rawHash)
       ? globalThis.document.getElementById(rawHash)
       : null;
@@ -966,6 +968,7 @@ const disableTotp = async (): Promise<void> => {
             </h3>
             <ServerUpdateSettingsPanel />
           </section>
+          <RemoteDiagnosticsSection v-if="selectedGroup === 'about' && stateOf('browser-session') === 'available'" />
           <AboutSection v-if="selectedGroup === 'about'" />
         </div>
       </div>

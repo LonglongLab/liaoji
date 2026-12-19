@@ -183,6 +183,21 @@ class BlobTransferStore(Protocol):
         ...
 
 
+@runtime_checkable
+class BlobPrepareFailureRecorder(Protocol):
+    """可选账本扩展：在建计划阶段失败（如 SOURCE_EMPTY / SOURCE_UNAVAILABLE）时落账（PSU-2.336）。"""
+
+    def record_blob_prepare_failure(
+        self,
+        *,
+        attachment_id: str,
+        archive_id: str,
+        device_id: str,
+        blob_id: str,
+        error_code: str,
+    ) -> None: ...
+
+
 @dataclass(frozen=True)
 class RemoteBlobDescriptor:
     blob_id: str

@@ -2220,6 +2220,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/failed-attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 只读查询本机账本（blob_transfers 与 thumb_transfers）中上传失败且尚未完成的附件原因分组与明细（PSU-2.336）。 不访问远端网络；未配置远端时返回空汇总。 */
+        get: operations["getFailedAttachmentUploads"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/run": {
         parameters: {
             query?: never;
@@ -4901,6 +4918,32 @@ export interface components {
             recommended_action: "none" | "upgrade_remote" | "upgrade_local";
             upgrade_command: string | null;
         };
+        FailedAttachmentErrorGroup: {
+            error_code: string;
+            count: number;
+            latest_failed_at: number | null;
+        };
+        FailedAttachmentUploadItem: {
+            attachment_id: string;
+            /** @enum {string} */
+            artifact_kind: "original" | "thumbnail";
+            attachment_kind: string;
+            file_name: string | null;
+            size_bytes: number | null;
+            message_id: string;
+            conversation_id: string;
+            conversation_name: string | null;
+            message_created_at: number | null;
+            error_code: string;
+            attempt_count: number;
+            last_failed_at: number;
+        };
+        FailedAttachmentUploadSummary: {
+            total_count: number;
+            groups: components["schemas"]["FailedAttachmentErrorGroup"][];
+            items: components["schemas"]["FailedAttachmentUploadItem"][];
+            truncated: boolean;
+        };
         ServerHostUpdaterStatus: {
             available: boolean;
             /** @enum {string} */
@@ -7439,7 +7482,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 只读本地环境体检与最近一次故障诊断摘要（`diag.v1` 白名单标量协议， PSU-2.313）。不启动、不重启、不关闭微信，响应带 `Cache-Control: no-store`， 永不包含路径、用户名、微信号、聊天内容或密钥材料。 */
+            /** @description 只读脱敏环境体检与最近故障诊断摘要（`diag.v1` 白名单标量协议， PSU-2.313 本地端；PSU-2.337 扩展至已登录自托管远程端）。本地端不启动、 不重启、不关闭微信；远程端严格要求已登录浏览器会话，返回服务端版本、 存储后端类型与包内脱敏堆栈且不含微信字段。响应恒带 `Cache-Control: no-store`，永不包含路径、用户名、微信号、聊天内容或密钥材料。 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9498,6 +9541,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncHealth"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getFailedAttachmentUploads: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+                /** @description 可选，仅返回匹配该错误代号的附件明细；groups 仍保留全量分组计数。 */
+                error_code?: string;
+                /** @description 明细条数上限，默认 50，最大 200。 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机上传失败附件的错误原因分组与受限明细列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailedAttachmentUploadSummary"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

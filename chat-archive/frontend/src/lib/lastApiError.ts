@@ -160,7 +160,7 @@ export const sanitizeApiEndpoint = (rawUrl: string | null | undefined): string =
   return sanitizeDiagnosticToken(normalized.join("."), "api.unknown");
 };
 
-const BENIGN_CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
+export const BENIGN_CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   "THUMBNAIL_UNAVAILABLE",
   "REMOTE_NOT_CONFIGURED",
   "KEY_ACQUISITION_CANCELLED",
@@ -170,7 +170,7 @@ const BENIGN_CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   "NOT_FOUND",
 ]);
 
-const ROUTINE_PROBE_ENDPOINTS: ReadonlySet<string> = new Set([
+export const ROUTINE_PROBE_ENDPOINTS: ReadonlySet<string> = new Set([
   "api.v1.sync.health",
   "api.v1.avatars.id",
   "api.v1.attachments.id.thumbnail",
@@ -179,7 +179,20 @@ const ROUTINE_PROBE_ENDPOINTS: ReadonlySet<string> = new Set([
 
 const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000;
 
+export type ApiErrorTelemetrySink = (entry: {
+  readonly code: string;
+  readonly status: number | null;
+  readonly method: string;
+  readonly url: string;
+}) => void;
+
 let lastApiError: RecordedApiError | null = null;
+let apiErrorTelemetrySink: ApiErrorTelemetrySink | null = null;
+
+/** 供本地桌面常驻探针（`feedback-widget 0.3.0`，PSU-2.337 T7）订阅 API 报错事件。 */
+export const setApiErrorTelemetrySink = (sink: ApiErrorTelemetrySink | null): void => {
+  apiErrorTelemetrySink = sink;
+};
 
 export const recordLastApiError = (input: {
   readonly code: string;
@@ -200,6 +213,16 @@ export const recordLastApiError = (input: {
     endpoint,
     recordedAt: Date.now(),
   };
+  try {
+    apiErrorTelemetrySink?.({
+      code,
+      status,
+      method,
+      url: input.url ?? `/${endpoint.replaceAll(".", "/")}`,
+    });
+  } catch {
+    // 旁路探针绝不干扰正常 API 错误流。
+  }
 };
 
 export const getLastApiError = (maxAgeMs: number = DEFAULT_MAX_AGE_MS): RecordedApiError | null => {

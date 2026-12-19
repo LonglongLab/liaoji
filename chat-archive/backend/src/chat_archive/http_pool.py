@@ -13,6 +13,7 @@ one place where "is this connection still good", "may I re-send that", and
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -73,6 +74,68 @@ def _body_error_code(payload: bytes) -> object:
     return cast(Mapping[str, object], error).get("code")
 
 
+def classify_http_error_origin(
+    status: int | None,
+    content_type: str | None,
+    payload: bytes | None,
+    *,
+    is_object_storage: bool = False,
+) -> tuple[str, str]:
+    """Classify a remote HTTP failure without reading PII or payload text (PSU-2.337).
+
+    Returns `(origin_layer, content_kind)`:
+    - `remote_app`: JSON response matching Liaoji's own error contract;
+    - `reverse_proxy`: non-contract HTML or gateway/WAF status (403/413/502/503/504);
+    - `object_storage`: direct object-storage upload/download failure;
+    - `transport`: connection, DNS, timeout, or TLS failure before HTTP response.
+    """
+    if status is None:
+        return ("transport", "empty")
+    raw = payload or b""
+    ctype = (content_type or "").lower()
+    if not raw:
+        content_kind = "empty"
+    elif _body_error_code(raw) is not None:
+        content_kind = "json_contract"
+    else:
+        head = raw[:64].lstrip().lower()
+        if "html" in ctype or head.startswith((b"<!doctype html", b"<html")):
+            content_kind = "html_page"
+        elif "json" in ctype:
+            content_kind = "json_other"
+        elif ctype.startswith("text/") or "xml" in ctype:
+            content_kind = "plain_text"
+        else:
+            content_kind = "binary"
+    if is_object_storage:
+        origin_layer = "object_storage"
+    elif content_kind == "json_contract":
+        origin_layer = "remote_app"
+    elif content_kind == "html_page" or status in {403, 413, 502, 503, 504}:
+        origin_layer = "reverse_proxy"
+    else:
+        origin_layer = "unknown"
+    return (origin_layer, content_kind)
+
+
+def _attach_origin(
+    exc: Exception,
+    *,
+    origin_layer: str,
+    content_kind: str,
+    http_status: int | None = None,
+) -> Exception:
+    meta: dict[str, str | int] = {
+        "origin_layer": origin_layer,
+        "content_kind": content_kind,
+    }
+    if http_status is not None:
+        meta["http_status"] = int(http_status)
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(exc, "diagnostic_origin", meta)
+    return exc
+
+
 def _retryable_code(status: int, payload: bytes) -> str:
     """一个可重试的失败该叫什么。
 
@@ -104,6 +167,7 @@ class PooledHttpClient:
         error: ErrorFactory,
         connection_factory: ConnectionFactory | None = None,
         client_info: SyncClientInfo | None = None,
+        is_object_storage: bool = False,
     ) -> None:
         if connect_timeout_seconds <= 0 or read_timeout_seconds <= 0:
             raise ValueError("both timeouts must be positive")
@@ -112,6 +176,7 @@ class PooledHttpClient:
         self._connect_timeout_seconds = connect_timeout_seconds
         self._read_timeout_seconds = read_timeout_seconds
         self._error = error
+        self._is_object_storage = is_object_storage
         parsed = urllib.parse.urlparse(base_url)
         # Callers validate the base URL first (`validate_remote_base_url`), so
         # credentials, query and fragment are already refused; a path prefix
@@ -240,12 +305,24 @@ class PooledHttpClient:
             except (http.client.HTTPException, OSError) as error:
                 self.close()
                 if isinstance(error, ssl.SSLCertVerificationError):
-                    raise self._error("TLS_CERTIFICATE_INVALID") from error
+                    raise _attach_origin(
+                        self._error("TLS_CERTIFICATE_INVALID"),
+                        origin_layer="transport",
+                        content_kind="empty",
+                    ) from error
                 if isinstance(error, ssl.SSLError) and not isinstance(error, (ssl.SSLEOFError, ssl.SSLZeroReturnError)):
-                    raise self._error("TLS_PROTOCOL_ERROR") from error
+                    raise _attach_origin(
+                        self._error("TLS_PROTOCOL_ERROR"),
+                        origin_layer="transport",
+                        content_kind="empty",
+                    ) from error
                 if attempt == 0 and replay_safe and time.monotonic() < deadline:
                     continue
-                raise self._error("NETWORK_UNAVAILABLE") from error
+                raise _attach_origin(
+                    self._error("NETWORK_UNAVAILABLE"),
+                    origin_layer="transport",
+                    content_kind="empty",
+                ) from error
             if response.will_close:
                 # `Connection: close` is the peer's answer, not a suggestion.
                 # Reusing the socket anyway would send the next request into a
@@ -257,14 +334,36 @@ class PooledHttpClient:
                 # or an upload capability, and the contract has no redirects.
                 # Following one would be guessing about where that is safe to
                 # send.
+                content_type = response.getheader("Content-Type") if hasattr(response, "getheader") else None
+                origin_layer, content_kind = classify_http_error_origin(
+                    response.status,
+                    content_type,
+                    payload,
+                    is_object_storage=self._is_object_storage,
+                )
                 if (
                     response.status == 409
                     and _body_error_code(payload) in {_SYNC_CONFLICT_ERROR_CODE, "BLOB_SOURCE_CHANGED"}
                 ):
-                    raise self._error(str(_body_error_code(payload)))
+                    raise _attach_origin(
+                        self._error(str(_body_error_code(payload))),
+                        origin_layer=origin_layer,
+                        content_kind=content_kind,
+                        http_status=response.status,
+                    )
                 if response.status in _RETRYABLE_STATUSES or response.status >= 500:
-                    raise self._error(_retryable_code(response.status, payload))
-                raise self._error(f"REMOTE_HTTP_{response.status}")
+                    raise _attach_origin(
+                        self._error(_retryable_code(response.status, payload)),
+                        origin_layer=origin_layer,
+                        content_kind=content_kind,
+                        http_status=response.status,
+                    )
+                raise _attach_origin(
+                    self._error(f"REMOTE_HTTP_{response.status}"),
+                    origin_layer=origin_layer,
+                    content_kind=content_kind,
+                    http_status=response.status,
+                )
             return payload
         raise AssertionError("unreachable: the loop either returns or raises")
 

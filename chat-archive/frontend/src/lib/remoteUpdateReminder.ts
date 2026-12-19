@@ -175,9 +175,71 @@ const HOST_UPDATER_LABELS: Record<ServerUpdateStatus["host_updater"]["state"], s
   failed: "上次升级失败",
 };
 
+const HOST_UPDATER_ACTIVE_STATES = new Set<ServerUpdateStatus["host_updater"]["state"]>([
+  "requested",
+  "checking",
+  "pulling",
+  "restarting",
+  "verifying",
+]);
+
+const HOST_UPDATER_ERROR_COPY: Record<string, string> = {
+  UPGRADE_COMMAND_FAILED: "镜像拉取或重建未通过，原版本已自动保留。请在服务器查看 install.log。",
+  UPGRADE_COMMAND_TIMEOUT: "升级命令执行超时，原版本已自动回退。请在服务器查看 install.log。",
+  COOLDOWN_ACTIVE: "刚刚执行过升级，请 1 分钟后再试。",
+  NETWORK_ERROR: "暂时无法连接官方更新源，请检查服务器网络后重试。",
+  NOT_FOUND: "官方部署清单尚未发布，请稍后重试。",
+  REDIRECT_REJECTED: "更新清单下载被重定向，出于安全原因已中止。",
+  URL_INVALID: "官方更新源地址无效，已中止升级。",
+  MANIFEST_TOO_LARGE: "官方更新清单体积异常，已中止升级。",
+  CHANNEL_INVALID: "请求的更新频道无效，请刷新页面后重试。",
+  IPC_REQUEST_INVALID: "宿主机更新请求格式无效，请刷新页面后重试。",
+  SYMLINK_REJECTED: "检测到部署目录存在异常符号链接，出于安全原因已中止。",
+  SIGNATURE_INVALID: "官方更新清单签名校验未通过，已终止升级。",
+  SIGNATURE_MISSING: "官方更新清单缺少安全签名，已终止升级。",
+  MANIFEST_REPLAY: "更新清单版本或序号异常，已终止升级。",
+  MANIFEST_STALE: "官方更新清单已过期，已终止升级。",
+  MANIFEST_INVALID: "官方更新清单格式无效，已终止升级。",
+  CLOCK_SKEW: "服务器系统时间与更新清单偏差较大，请校时后重试。",
+  CHANNEL_UNPUBLISHED: "当前频道暂未发布可用的完整镜像清单。",
+  INSTALLER_MISSING: "部署目录缺少安装脚本，请先检查部署文件。",
+  LOCKED: "另一项宿主机升级正在运行，请稍后重试。",
+};
+
+const DEFAULT_HOST_UPDATER_ENABLE_COMMAND =
+  "cd /opt/liaoji-server && sudo sh ./install.sh --enable-host-updater";
+
 export const formatServerHostUpdaterLabel = (
   host: ServerUpdateStatus["host_updater"] | undefined,
 ): string => (host !== undefined && host.available ? HOST_UPDATER_LABELS[host.state] : "未启用（可选）");
+
+export const serverHostUpdaterBadgeTone = (
+  host: ServerUpdateStatus["host_updater"] | undefined,
+): "is-safe" | "is-warning" | "is-danger" | "is-neutral" => {
+  if (host === undefined || !host.available) return "is-neutral";
+  if (host.state === "failed") return "is-danger";
+  if (HOST_UPDATER_ACTIVE_STATES.has(host.state)) return "is-warning";
+  return "is-safe";
+};
+
+export const describeServerHostUpdaterFailure = (
+  host: ServerUpdateStatus["host_updater"] | undefined,
+): string | null => {
+  if (host === undefined || !host.available || host.state !== "failed") return null;
+  const code = host.last_error_code;
+  if (code !== null && code in HOST_UPDATER_ERROR_COPY) {
+    return HOST_UPDATER_ERROR_COPY[code] ?? null;
+  }
+  return "宿主机升级未能完成，原版本已自动保留。请在服务器查看 install.log。";
+};
+
+export const deriveHostUpdaterEnableCommand = (upgradeCommand: string | null | undefined): string => {
+  const trimmed = upgradeCommand?.trim() ?? "";
+  if (/\s--upgrade(?=\s|$)/.test(trimmed)) {
+    return trimmed.replace(/\s--upgrade(?=\s|$)/, " --enable-host-updater");
+  }
+  return DEFAULT_HOST_UPDATER_ENABLE_COMMAND;
+};
 
 export const formatServerRuntimeModeLabel = (
   mode: ServerUpdateStatus["runtime_mode"] | undefined,

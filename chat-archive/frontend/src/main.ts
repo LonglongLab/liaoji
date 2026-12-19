@@ -7,6 +7,7 @@ import { uiOptions } from "./lib/uiTheme";
 import App from "./App.vue";
 import { type ArchiveApi, createArchiveApi } from "./api/archiveApi";
 import { archiveApiKey } from "./api/injection";
+import { loadPlatformFeedbackTelemetry } from "@target-feedback";
 import { registerPrivateQueryClient } from "./lib/privateCaches";
 import { installNativeWindowVisibility } from "./lib/nativeWindowVisibility";
 import { browserReauthChannel } from "./lib/reauthChannel";
@@ -93,6 +94,35 @@ if (__APP_TARGET__ !== "local") {
 }
 app.use(router);
 app.provide(archiveApiKey, api);
+let forwardLocalRuntimeError:
+  | ((error: unknown, meta?: { readonly component?: string; readonly stage?: string }) => void)
+  | null = null;
+const earlyLocalRuntimeErrors: Array<{
+  readonly error: unknown;
+  readonly meta?: { readonly component?: string; readonly stage?: string };
+}> = [];
+if (__APP_TARGET__ === "local") {
+  // 仅本地桌面端将 Vue 运行时异常转入 feedback-widget 0.3.0 零 PII 探针（PSU-2.337 T7）；
+  // 通过动态 import 隔离 platformFeedback 与 virtual:feedback-ui-copy，绝不增大远程首屏包。
+  app.config.errorHandler = (error, instance, info) => {
+    console.error(error);
+    const componentName =
+      instance?.$options && typeof instance.$options.__name === "string"
+        ? instance.$options.__name
+        : instance?.$options && typeof instance.$options.name === "string"
+          ? instance.$options.name
+          : undefined;
+    const meta = {
+      ...(componentName === undefined ? {} : { component: componentName }),
+      stage: info,
+    };
+    if (forwardLocalRuntimeError !== null) {
+      forwardLocalRuntimeError(error, meta);
+    } else if (earlyLocalRuntimeErrors.length < 5) {
+      earlyLocalRuntimeErrors.push({ error, meta });
+    }
+  };
+}
 installWorkspaceGuard(router, api);
 router.onError((error, to) => {
   if (isDynamicImportError(error)) {
@@ -120,5 +150,26 @@ if (__APP_TARGET__ === "local") {
   void router.isReady().then(async () => {
     await nextTick();
     if (useCapabilityStore().loaded) await api.markLaunchHealthy();
+    const startTelemetry = (): void => {
+      void loadPlatformFeedbackTelemetry()
+        .then(async (mod) => {
+          if (mod === null) return;
+          forwardLocalRuntimeError = mod.capturePlatformFeedbackError;
+          while (earlyLocalRuntimeErrors.length > 0) {
+            const queued = earlyLocalRuntimeErrors.shift();
+            if (queued !== undefined) mod.capturePlatformFeedbackError(queued.error, queued.meta);
+          }
+          await mod.startPlatformFeedbackTelemetry(router);
+        })
+        .catch(() => undefined);
+    };
+    const requestIdle = (globalThis as typeof globalThis & {
+      requestIdleCallback?: (cb: () => void, options?: { timeout?: number }) => number;
+    }).requestIdleCallback;
+    if (typeof requestIdle === "function") {
+      requestIdle(startTelemetry, { timeout: 1500 });
+    } else {
+      globalThis.setTimeout(startTelemetry, 1500);
+    }
   }).catch(() => undefined);
 }

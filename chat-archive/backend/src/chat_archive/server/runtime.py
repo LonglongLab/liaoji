@@ -688,6 +688,7 @@ def create_runtime_app(config: RuntimeConfig | None = None) -> FastAPI:
             allowed_storage_hosts=settings.allowed_storage_hosts,
             semantic_service=semantic_service,
             server_update_service=update_service,
+            diagnostics_persist_path=settings.data_dir / "diagnostics-last-fault.json",
         )
     except BaseException:
         lease.close()

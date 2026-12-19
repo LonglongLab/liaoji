@@ -12,7 +12,7 @@
 curl --fail --proto '=https' --tlsv1.2 --location --max-redirs 0 https://dl.liaoji.gcdev.dev/server/install.sh -o liaoji-install.sh && sh ./liaoji-install.sh
 ```
 
-运行后显示中文菜单：`1` 安装/继续、`2` 检查问题、`3` 重新显示网页入口、`4` 修改域名或端口、`0` 退出。
+运行后显示中文菜单：`1` 安装/继续、`2` 检查问题、`3` 重新显示网页入口、`4` 修改域名或端口、`5` 升级到最新版本、`6` 启用宿主机镜像自动更新助手、`7` 停用宿主机镜像自动更新助手、`0` 退出。
 首次选 `1`，按提示填写域名和邮箱，等待安装后打开私有网页链接。显式操作参数保留，自动化调用不弹菜单。
 无交互终端须显式给操作参数；`--menu` 可主动显示菜单。
 
@@ -34,7 +34,8 @@ curl --fail --proto '=https' --tlsv1.2 --location --max-redirs 0 https://dl.liao
 原命令同值可重跑；配置、主密钥、卷、口令与证书保留，不自动升级已有实例。
 改变站点/端口使用 `--configure`，保留 .env.previous；通行密钥身份已配置时更换域名需按迁移方案处理。
 `--check` 校验已有配置；`--diagnose` 另验 HTTPS，不重启、不输出令牌；
-`--print-setup-link` 重新显示入口，不重置口令。不要 down -v 或全机 prune。
+`--print-setup-link` 重新显示入口，不重置口令；`--upgrade` 拉取并核验最新镜像摘要升级服务；
+`--enable-host-updater` / `--disable-host-updater` 按需启用或停用 systemd 宿主机镜像更新助手（不挂载 `docker.sock`）。不要 down -v 或全机 prune。
 镜像拉取/DNS/证书/端口错误有中文阶段提示，详细系统输出保留在部署目录的私有 install.log。
 
 ## 维护者交付

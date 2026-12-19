@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -1377,6 +1378,55 @@ class Installer:
         )
         print(link)
         print("接下来按网页完成：口令 → 两步验证 → 附件存储 → 定期备份 → 连接电脑。")
+        caps_file = self.root / "updater-ipc" / "host-capabilities.json"
+        del caps_file
+        host_updater_enabled = self._read_host_capabilities_enabled()
+        if not self.args.print_setup_link and not host_updater_enabled:
+            quoted_root = shlex.quote(str(self.root))
+            install_dir_arg = (
+                f" --install-dir {quoted_root}"
+                if self.root != Path("/opt/liaoji-server")
+                else ""
+            )
+            print(
+                f"可选：如需后续在网页直接升级基础镜像，可运行：cd {quoted_root} && sudo sh ./install.sh --enable-host-updater{install_dir_arg}"
+            )
+
+    def _read_host_capabilities_enabled(self) -> bool:
+        ipc_dir = self.root / "updater-ipc"
+        if ipc_dir.is_symlink():
+            return False
+        caps_file = ipc_dir / "host-capabilities.json"
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        try:
+            fd = os.open(str(caps_file), flags)
+        except OSError:
+            return False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+                return False
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, 4097 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > 4096:
+                    return False
+            caps_raw: object = json.loads(b"".join(chunks).decode("utf-8"))
+            return isinstance(caps_raw, dict) and cast(dict[str, Any], caps_raw).get("enabled") is True
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return False
+        finally:
+            os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:

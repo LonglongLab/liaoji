@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { ArchiveApiError, type ServerUpdateApplyRequest, type ServerUpdateStatus } from "@/api/archiveApi";
 import { useArchiveApi } from "@/api/injection";
+import ServerHostUpdaterRow from "@/components/ServerHostUpdaterRow.vue";
 import ServerManagementFields from "@/components/ServerManagementFields.vue";
 import SettingsConfirm from "@/components/SettingsConfirm.vue";
 import SettingsTip from "@/components/SettingsTip.vue";
@@ -524,19 +525,13 @@ const confirmPendingAction = async (): Promise<void> => {
       </AppNotice>
 
       <div class="settings-list server-update-meta">
-        <div class="settings-row">
-          <div class="settings-row-main">
-            <div class="settings-row-title">宿主机镜像更新助手</div>
-            <div class="settings-row-sub">仅在基础镜像变更时需要，不挂载 Docker 套接字。</div>
-          </div>
-          <div class="settings-row-trail">
-            <span
-              class="status-badge"
-              :class="status.host_updater.available ? 'is-safe' : 'is-neutral'"
-              data-testid="server-host-updater-badge"
-            >{{ hostUpdaterLabel }}</span>
-          </div>
-        </div>
+        <ServerHostUpdaterRow
+          :host-updater="status.host_updater"
+          :label="hostUpdaterLabel"
+          :upgrade-command="status.upgrade_command"
+          @copied="actionError = null"
+          @copy-error="(message) => { actionError = message; }"
+        />
 
         <div v-if="status.pre_upgrade_snapshot_at !== null" class="settings-row">
           <div class="settings-row-main">

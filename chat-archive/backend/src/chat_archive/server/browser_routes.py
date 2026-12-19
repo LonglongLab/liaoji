@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from chat_archive.diagnostics_core import LastFaultRecorder
 from chat_archive.domain.client_info import BrowserClientInfo, valid_display_text
 from chat_archive.domain.errors import ArchiveError, ErrorCode
 from chat_archive.ports.browser_auth import (
@@ -353,6 +354,7 @@ def register_browser_routes(
     on_initialized: Callable[[], None] | None = None,
     on_setup_session: Callable[[str], None] | None = None,
     management: BrowserManagement | None = None,
+    fault_recorder: LastFaultRecorder | None = None,
 ) -> None:
     """登录、首次向导、TOTP 绑定与解绑。
 
@@ -366,16 +368,40 @@ def register_browser_routes(
     store = gate.store
 
     @app.exception_handler(ArchiveError)
-    def _archive_error(_request: Request, error: ArchiveError) -> Response:
-        return archive_error_response(error)
+    def _archive_error(request: Request, error: ArchiveError) -> Response:
+        response = archive_error_response(error)
+        if fault_recorder is not None:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            fault_recorder.record_http_archive_error(
+                route_path=route_path if isinstance(route_path, str) else None,
+                method=request.method,
+                error_code=error.code.value,
+                status_code=response.status_code,
+                error=error,
+                domain="server",
+            )
+        return response
 
     @app.exception_handler(BrowserAuthStorageError)
-    def _browser_storage(_request: Request, _error: BrowserAuthStorageError) -> Response:
+    def _browser_storage(request: Request, error: BrowserAuthStorageError) -> Response:
         # 主密钥读不出来时**不能**说「登录信息不正确」——那会让人一遍遍试
         # 一个其实没错的口令。这是服务端状态问题，如实报成暂时不可用。
-        return archive_error_response(
+        response = archive_error_response(
             ArchiveError(ErrorCode.REMOTE_UNAVAILABLE, retryable=True)
         )
+        if fault_recorder is not None:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            fault_recorder.record_http_archive_error(
+                route_path=route_path if isinstance(route_path, str) else None,
+                method=request.method,
+                error_code=ErrorCode.REMOTE_UNAVAILABLE.value,
+                status_code=response.status_code,
+                error=error,
+                domain="server",
+            )
+        return response
 
     def _session_payload(token: BrowserSessionToken, totp_enabled: bool) -> dict[str, object]:
         return {

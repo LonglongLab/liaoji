@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -62,6 +63,7 @@ from chat_archive.server.backup_routes import BackupActions, register_backup_rou
 from chat_archive.server.backup_store import BackupStore
 from chat_archive.server.body_limit import RequestBodyLimitMiddleware
 from chat_archive.server.browser_management import BrowserManagement
+from chat_archive.server.diagnostics import RemoteDiagnosticsService
 from chat_archive.server.error_contract import (
     archive_error_response,
     speaks_local_error_contract,
@@ -170,6 +172,8 @@ def create_server_app(
     verify_storage_destination: Callable[[str], None] | None = None,
     semantic_service: SemanticService | None = None,
     server_update_service: ServerUpdateService | None = None,
+    diagnostics_service: RemoteDiagnosticsService | None = None,
+    diagnostics_persist_path: Path | None = None,
 ) -> FastAPI:
     protect_access_logs()
     health_modes = HealthUploadModes(
@@ -213,6 +217,49 @@ def create_server_app(
     active_updates = (
         server_update_service if resolved_backend_type == "self_hosted_sqlite" else None
     )
+    resolved_diagnostics = diagnostics_service or RemoteDiagnosticsService(
+        backend_type=resolved_backend_type,
+        server_version=SERVER_VERSION,
+        persist_path=(
+            diagnostics_persist_path
+            if resolved_backend_type == "self_hosted_sqlite"
+            else None
+        ),
+    )
+    app.state.diagnostics_service = resolved_diagnostics
+
+    def _record_server_error(
+        request: Request,
+        *,
+        error_code: str,
+        status_code: int,
+        error: BaseException,
+    ) -> None:
+        route_obj = request.scope.get("route")
+        route_path = getattr(route_obj, "path", None)
+        resolved_diagnostics.fault_recorder.record_http_archive_error(
+            route_path=route_path if isinstance(route_path, str) else None,
+            method=request.method,
+            error_code=error_code,
+            status_code=status_code,
+            error=error,
+            domain="server",
+        )
+
+    @app.middleware("http")
+    async def capture_unhandled_server_exceptions(request: Request, call_next: Any) -> Response:
+        try:
+            return cast(Response, await call_next(request))
+        except Exception as exc:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            resolved_diagnostics.fault_recorder.record_unhandled_http_exception(
+                route_path=route_path if isinstance(route_path, str) else None,
+                method=request.method,
+                error=exc,
+                domain="server",
+            )
+            raise
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -245,8 +292,12 @@ def create_server_app(
         return response
 
     @app.exception_handler(RemoteServerError)
-    def _remote_error(_request: Request, error: RemoteServerError) -> Response:
-        return remote_error_response(error)
+    def _remote_error(request: Request, error: RemoteServerError) -> Response:
+        response = remote_error_response(error)
+        _record_server_error(
+            request, error_code=error.code, status_code=response.status_code, error=error
+        )
+        return response
 
     # 「还没进到路由就失败」的三类：参数校验不过、方法不对、路径不存在。
     # 下面这两个处理器按**路径**挑错误契约，因为这个
@@ -264,18 +315,22 @@ def create_server_app(
         return remote_error_response(RemoteServerError("QUERY_INVALID", "请求批次未通过校验。"))
 
     @app.exception_handler(MetadataConflictError)
-    def _metadata_conflict(_request: Request, _error: MetadataConflictError) -> Response:
+    def _metadata_conflict(request: Request, error: MetadataConflictError) -> Response:
         # 不写「请重试」（PSU-2.165）：两种成因——同一批次 id 内容不同、本地序号与
         # 服务端记的上传位置接不上——重放同一批都只会得到同一个答复。
-        return remote_error_response(
+        response = remote_error_response(
             RemoteServerError(
                 "SYNC_CONFLICT",
                 "批次与服务端记录的上传位置接不上，重放同一批不会好转。",
             )
         )
+        _record_server_error(
+            request, error_code="SYNC_CONFLICT", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(MetadataBusyError)
-    def _metadata_busy(request: Request, _error: MetadataBusyError) -> Response:
+    def _metadata_busy(request: Request, error: MetadataBusyError) -> Response:
         """写锁排不进去 → 503 + Retry-After（PSU-2.98）。
 
         映射写在这里而**不是** `domain/errors.py` 的 `_HTTP_STATUS`：那张表是
@@ -293,8 +348,14 @@ def create_server_app(
                 ArchiveError(ErrorCode.REMOTE_UNAVAILABLE, retryable=True)
             )
             response.headers["Retry-After"] = "5"
+            _record_server_error(
+                request,
+                error_code=ErrorCode.REMOTE_UNAVAILABLE.value,
+                status_code=response.status_code,
+                error=error,
+            )
             return response
-        return remote_error_response(
+        response = remote_error_response(
             RemoteServerError(
                 "REMOTE_BUSY",
                 "远程正忙于另一次写入，请稍后重试。",
@@ -302,33 +363,52 @@ def create_server_app(
             ),
             headers={"Retry-After": "5"},
         )
+        _record_server_error(
+            request, error_code="REMOTE_BUSY", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(MetadataUnavailableError)
     def _metadata_unavailable(
         request: Request,
-        _error: MetadataUnavailableError,
+        error: MetadataUnavailableError,
     ) -> Response:
         if speaks_local_error_contract(request.url.path):
-            return archive_error_response(
+            response = archive_error_response(
                 ArchiveError(ErrorCode.REMOTE_UNAVAILABLE, retryable=True)
             )
-        return remote_error_response(
+            _record_server_error(
+                request,
+                error_code=ErrorCode.REMOTE_UNAVAILABLE.value,
+                status_code=response.status_code,
+                error=error,
+            )
+            return response
+        response = remote_error_response(
             RemoteServerError(
                 "SERVICE_UNAVAILABLE",
                 "元数据服务暂时不可用，请重试。",
                 retryable=True,
             )
         )
+        _record_server_error(
+            request, error_code="SERVICE_UNAVAILABLE", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(BlobStateValidationError)
     def _blob_state_validation(_request: Request, _error: BlobStateValidationError) -> Response:
         return remote_error_response(RemoteServerError("QUERY_INVALID", "附件请求未通过校验。"))
 
     @app.exception_handler(BlobStateConflictError)
-    def _blob_state_conflict(_request: Request, _error: BlobStateConflictError) -> Response:
-        return remote_error_response(
+    def _blob_state_conflict(request: Request, error: BlobStateConflictError) -> Response:
+        response = remote_error_response(
             RemoteServerError("BLOB_CONFLICT", "附件与服务端状态冲突。")
         )
+        _record_server_error(
+            request, error_code="BLOB_CONFLICT", status_code=response.status_code, error=error
+        )
+        return response
 
     # Registered ahead of the generic ObjectStoreError handler it derives from:
     # Starlette resolves handlers along the MRO, so "not configured" reports
@@ -366,26 +446,38 @@ def create_server_app(
         return remote_error_response(RemoteServerError("NOT_FOUND", "附件内容不存在。"))
 
     @app.exception_handler(ObjectIntegrityError)
-    def _object_integrity(_request: Request, _error: ObjectIntegrityError) -> Response:
-        return remote_error_response(
+    def _object_integrity(request: Request, error: ObjectIntegrityError) -> Response:
+        response = remote_error_response(
             RemoteServerError("BLOB_INTEGRITY", "附件对象完整性校验失败。")
         )
+        _record_server_error(
+            request, error_code="BLOB_INTEGRITY", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(ObjectImmutabilityError)
-    def _object_immutable(_request: Request, _error: ObjectImmutabilityError) -> Response:
-        return remote_error_response(
+    def _object_immutable(request: Request, error: ObjectImmutabilityError) -> Response:
+        response = remote_error_response(
             RemoteServerError("BLOB_CONFLICT", "附件对象已存在且不可覆盖。")
         )
+        _record_server_error(
+            request, error_code="BLOB_CONFLICT", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(ObjectStoreError)
-    def _object_store_error(_request: Request, _error: ObjectStoreError) -> Response:
-        return remote_error_response(
+    def _object_store_error(request: Request, error: ObjectStoreError) -> Response:
+        response = remote_error_response(
             RemoteServerError(
                 "BLOB_CONFLICT",
                 "附件对象存储暂时不可用，请重试。",
                 retryable=True,
             )
         )
+        _record_server_error(
+            request, error_code="BLOB_CONFLICT", status_code=response.status_code, error=error
+        )
+        return response
 
     @app.exception_handler(HTTPException)
     def _http_error(request: Request, error: HTTPException) -> Response:
@@ -906,8 +998,28 @@ def create_server_app(
             backup=backup_actions,
             management=management,
         )
-        register_browser_routes(app, gate, on_initialized=on_browser_setup_complete,
-                                on_setup_session=setup_session, management=management)
+        register_browser_routes(
+            app,
+            gate,
+            on_initialized=on_browser_setup_complete,
+            on_setup_session=setup_session,
+            management=management,
+            fault_recorder=resolved_diagnostics.fault_recorder,
+        )
+
+        @app.get("/api/v1/diagnostics/summary")
+        async def remote_diagnostics_summary(request: Request) -> JSONResponse:
+            """Authenticated read-only remote server `diag.v1` summary (PSU-2.337)."""
+            await run_in_threadpool(gate.require, request)
+            payload = await run_in_threadpool(resolved_diagnostics.collect_summary)
+            return JSONResponse(
+                content=payload,
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
         agent_access_ready = False
         if agent_access is not None:
             from chat_archive.adapters.sqlite.metadata import SQLiteMetadataStore
@@ -977,6 +1089,7 @@ def create_server_app(
                 webauthn_service,
                 authenticated_capabilities=_authenticated_capabilities,
                 management=management,
+                fault_recorder=resolved_diagnostics.fault_recorder,
             )
         register_bff_routes(
             app,

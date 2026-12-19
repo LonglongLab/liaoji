@@ -5,7 +5,7 @@ import { routerKey } from "vue-router";
 
 import { archiveApiKey } from "@/api/injection";
 import { capabilityState } from "@/lib/capabilities";
-import { openDiagnosticFeedback } from "@/lib/diagnosticFeedback";
+import { openDiagnosticFeedback } from "@target-feedback";
 import { useCapabilityStore } from "@/stores/capabilities";
 
 const props = withDefaults(

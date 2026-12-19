@@ -58,3 +58,37 @@ declare module "@workspace-routes" {
   import type { RouteRecordRaw } from "vue-router";
   export const routes: RouteRecordRaw[];
 }
+declare module "@target-feedback" {
+  import type { Router } from "vue-router";
+  import type { ArchiveApi, DiagnosticsSummary, FaultDiagnostic } from "@/api/archiveApi";
+
+  export interface OpenDiagnosticFeedbackOptions {
+    readonly forceBug?: boolean;
+    readonly errorCode?: string | null;
+    readonly cachedSummary?: DiagnosticsSummary | null;
+    readonly preferFresh?: boolean;
+  }
+
+  export interface OpenPlatformFeedbackOptions {
+    readonly diagnostic?: FaultDiagnostic | null;
+    readonly initialType?: "bug" | "improvement" | "requirement" | "other" | null;
+  }
+
+  export function openDiagnosticFeedback(
+    api: ArchiveApi,
+    router?: Router | null,
+    options?: OpenDiagnosticFeedbackOptions,
+  ): Promise<void>;
+  export function openPlatformFeedback(
+    api: ArchiveApi,
+    router?: Router | null,
+    options?: OpenPlatformFeedbackOptions,
+  ): Promise<void>;
+  export function loadPlatformFeedbackTelemetry(): Promise<{
+    capturePlatformFeedbackError: (
+      error: unknown,
+      meta?: { readonly component?: string; readonly stage?: string },
+    ) => void;
+    startPlatformFeedbackTelemetry: (router?: Router | null) => Promise<unknown>;
+  } | null>;
+}

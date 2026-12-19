@@ -513,6 +513,14 @@ class RemoteArchiveFacade:
         profile, _ = loaded
         return RemoteStatusView(configured=True, archive_id=profile.archive_id)
 
+    def paired_identity(self) -> tuple[str, str] | None:
+        """返回已配对远端的 ``(archive_id, device_id)``；未配置返回 None，不发网络请求。"""
+        loaded = self._load_credentials(required=False)
+        if loaded is None:
+            return None
+        profile, _ = loaded
+        return profile.archive_id, profile.device_id
+
     def object_storage_config(self) -> RemoteObjectStorageConfig:
         profile, _token, client = self._client()
         try:

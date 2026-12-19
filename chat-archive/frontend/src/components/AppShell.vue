@@ -55,8 +55,7 @@ import {
   visibleNavItems,
   workspaceShellMeta,
 } from "@/lib/capabilities";
-import { openDiagnosticFeedback } from "@/lib/diagnosticFeedback";
-import { openPlatformFeedback } from "@/lib/platformFeedback";
+import { openDiagnosticFeedback, openPlatformFeedback } from "@target-feedback";
 import {
   createNativeTitlebarDragController,
   EMPTY_NATIVE_WINDOW_SNAPSHOT,
