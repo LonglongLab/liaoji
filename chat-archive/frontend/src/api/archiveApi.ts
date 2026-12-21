@@ -130,6 +130,22 @@ export type FaultDiagnostic = components["schemas"]["FaultDiagnostic"];
 export type DiagnosticCheck = components["schemas"]["DiagnosticCheck"];
 export type LastFaultInfo = components["schemas"]["LastFaultInfo"];
 export type DiagnosticsSummary = components["schemas"]["DiagnosticsSummary"];
+export type DiagAssistantTier = components["schemas"]["DiagAssistantTier"];
+export type DiagAssistantEngineMode = components["schemas"]["DiagAssistantEngineMode"];
+export type DiagAssistantStatus = components["schemas"]["DiagAssistantStatus"];
+export type DiagAssistantSettingsUpdate = components["schemas"]["DiagAssistantSettingsUpdate"];
+export type DiagAssistantPreflightRequest = components["schemas"]["DiagAssistantPreflightRequest"];
+export type DiagAssistantKbMatch = components["schemas"]["DiagAssistantKbMatch"];
+export type DiagAssistantPreflightResponse = components["schemas"]["DiagAssistantPreflightResponse"];
+export type DiagAssistantProbeTraceItem = components["schemas"]["DiagAssistantProbeTraceItem"];
+export type DiagAssistantPendingApproval = components["schemas"]["DiagAssistantPendingApproval"];
+export type DiagAssistantScriptResult = components["schemas"]["DiagAssistantScriptResult"];
+export type DiagAssistantErrorInfo = components["schemas"]["DiagAssistantErrorInfo"];
+export type DiagAssistantHandoffDraft = components["schemas"]["DiagAssistantHandoffDraft"];
+export type DiagAssistantDiagnoseRequest = components["schemas"]["DiagAssistantDiagnoseRequest"];
+export type DiagAssistantApproveScriptRequest = components["schemas"]["DiagAssistantApproveScriptRequest"];
+export type DiagAssistantDiagnoseResponse = components["schemas"]["DiagAssistantDiagnoseResponse"];
+export type DiagAssistantPluginCheckResponse = components["schemas"]["DiagAssistantPluginCheckResponse"];
 export type FavoriteCategory = components["schemas"]["FavoriteCategory"];
 export type FavoriteSourceState = components["schemas"]["FavoriteSourceState"];
 export type FavoriteSourceJump = components["schemas"]["FavoriteSourceJump"];
@@ -779,6 +795,38 @@ export interface ArchiveApi {
    * 读取只读环境体检与最近一次故障诊断摘要（`diag.v1`，PSU-2.313 本地端；PSU-2.337 扩展至已登录自托管远程端）。
    */
   getDiagnosticsSummary?(): Promise<DiagnosticsSummary>;
+  /** 本地按需「反馈问题处理助手」配置与引擎状态（仅本地桌面端，PSU-2.338）。 */
+  getDiagAssistantStatus?(): Promise<DiagAssistantStatus>;
+  /** 更新本地问题处理助手通道与加密 BYOK 配置（仅本地桌面端，PSU-2.338）。 */
+  updateDiagAssistantSettings?(
+    input: DiagAssistantSettingsUpdate,
+  ): Promise<DiagAssistantStatus>;
+  /** 执行 0-Token 本地只读预检与知识库匹配（仅本地桌面端，PSU-2.338）。 */
+  runDiagAssistantPreflight?(
+    input?: DiagAssistantPreflightRequest,
+  ): Promise<DiagAssistantPreflightResponse>;
+  /** 发起按需 AI 只读排查（仅本地桌面端，PSU-2.338）。 */
+  runDiagAssistantDiagnose?(
+    input: DiagAssistantDiagnoseRequest,
+  ): Promise<DiagAssistantDiagnoseResponse>;
+  /** 发起实时 SSE 流式多轮 AI 只读排查（仅本地桌面端，PSU-2.338 / widget 0.4.0）。 */
+  streamDiagAssistantDiagnose?(
+    input: DiagAssistantDiagnoseRequest,
+    signal?: AbortSignal,
+  ): Promise<Response>;
+  /** 确认或拒绝 L3 只读诊断脚本并续跑（仅本地桌面端，PSU-2.338）。 */
+  resolveDiagAssistantScriptApproval?(
+    input: DiagAssistantApproveScriptRequest,
+  ): Promise<DiagAssistantDiagnoseResponse>;
+  /** 确认或拒绝 L3 只读诊断脚本后的实时 SSE 续跑流（仅本地桌面端，PSU-2.338 / widget 0.4.0）。 */
+  streamDiagAssistantScriptApproval?(
+    input: DiagAssistantApproveScriptRequest,
+    signal?: AbortSignal,
+  ): Promise<Response>;
+  /** 检查按需 Sidecar 插件清单与签名状态（仅本地桌面端，PSU-2.338）。 */
+  checkDiagAssistantPlugin?(): Promise<DiagAssistantPluginCheckResponse>;
+  /** 按需验签并安装 Sidecar 插件（仅本地桌面端，PSU-2.338）。 */
+  installDiagAssistantPlugin?(): Promise<DiagAssistantStatus>;
   /** 列出当前账号的本地微信收藏（PSU-2.317）。仅本地端实现。 */
   listFavorites?(
     accountId: string,
@@ -2729,6 +2777,83 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     async getDiagnosticsSummary() {
       return unwrap(
         await client.GET("/api/v1/diagnostics/summary", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async getDiagAssistantStatus() {
+      return unwrap(
+        await client.GET("/api/v1/diagnostics/assistant/status", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async updateDiagAssistantSettings(input) {
+      return unwrap(
+        await client.PUT("/api/v1/diagnostics/assistant/settings", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async runDiagAssistantPreflight(input = { symptom: "", refresh_kb: true }) {
+      return unwrap(
+        await client.POST("/api/v1/diagnostics/assistant/preflight", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async runDiagAssistantDiagnose(input) {
+      return unwrap(
+        await client.POST("/api/v1/diagnostics/assistant/diagnose", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async streamDiagAssistantDiagnose(input, signal) {
+      const base = (options.baseUrl ?? "").replace(/\/+$/, "");
+      return sameOriginFetch(`${base}/api/v1/diagnostics/assistant/diagnose/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(input),
+        ...(signal === undefined ? {} : { signal }),
+      });
+    },
+    async resolveDiagAssistantScriptApproval(input) {
+      return unwrap(
+        await client.POST("/api/v1/diagnostics/assistant/approve-script", {
+          body: input,
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async streamDiagAssistantScriptApproval(input, signal) {
+      const base = (options.baseUrl ?? "").replace(/\/+$/, "");
+      return sameOriginFetch(`${base}/api/v1/diagnostics/assistant/approve-script/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(input),
+        ...(signal === undefined ? {} : { signal }),
+      });
+    },
+    async checkDiagAssistantPlugin() {
+      return unwrap(
+        await client.POST("/api/v1/diagnostics/assistant/plugin/check", {
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async installDiagAssistantPlugin() {
+      return unwrap(
+        await client.POST("/api/v1/diagnostics/assistant/plugin/install", {
           headers: requestHeaders(),
         }),
       );

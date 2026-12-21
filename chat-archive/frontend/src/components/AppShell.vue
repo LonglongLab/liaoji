@@ -55,7 +55,10 @@ import {
   visibleNavItems,
   workspaceShellMeta,
 } from "@/lib/capabilities";
-import { openDiagnosticFeedback, openPlatformFeedback } from "@target-feedback";
+import {
+  openDiagnosticAssistant,
+  openPlatformFeedback,
+} from "@target-feedback";
 import {
   createNativeTitlebarDragController,
   EMPTY_NATIVE_WINDOW_SNAPSHOT,
@@ -296,9 +299,8 @@ if (props.variant === "onboarding") {
   );
 }
 /**
- * 反馈 UI 由平台统一下发（`SCN-FWB-118`），本仓只挂这一个入口。
- * 本机桌面端任意页面点顶栏反馈时，若本机诊断汇总存在最近故障或失败项，
- * 自动附带最新脱敏诊断摘要（`diag.v1`）并默认切到「报错」模式；环境正常时仍走普通反馈。
+ * 本机桌面端点击顶栏手动反馈时，打开统一 `@feedback/widget@0.4.0` 单弹窗：
+ * 默认落在「提交反馈」表单页签，顶部提供「AI 现场排查」流式对话切换入口。
  */
 let feedbackOpening = false;
 const openFeedback = async (): Promise<void> => {
@@ -306,7 +308,7 @@ const openFeedback = async (): Promise<void> => {
   feedbackOpening = true;
   try {
     if (capabilities.deployment === "local") {
-      await openDiagnosticFeedback(api, router, { forceBug: false });
+      await openDiagnosticAssistant(api, router, { forceBug: false });
       return;
     }
     await openPlatformFeedback(api, router);

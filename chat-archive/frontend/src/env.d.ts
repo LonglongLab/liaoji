@@ -67,13 +67,23 @@ declare module "@target-feedback" {
     readonly errorCode?: string | null;
     readonly cachedSummary?: DiagnosticsSummary | null;
     readonly preferFresh?: boolean;
+    readonly initialDescription?: string | null;
+    readonly explicitDiagnostic?: FaultDiagnostic | null;
+    readonly initialTab?: "auto" | "feedback" | "diag";
   }
 
   export interface OpenPlatformFeedbackOptions {
     readonly diagnostic?: FaultDiagnostic | null;
     readonly initialType?: "bug" | "improvement" | "requirement" | "other" | null;
+    readonly initialDescription?: string | null;
+    readonly initialTab?: "auto" | "feedback" | "diag";
   }
 
+  export function openDiagnosticAssistant(
+    api: ArchiveApi,
+    router?: Router | null,
+    options?: OpenDiagnosticFeedbackOptions,
+  ): Promise<void>;
   export function openDiagnosticFeedback(
     api: ArchiveApi,
     router?: Router | null,

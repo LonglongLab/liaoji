@@ -1283,6 +1283,167 @@ paths:
               schema: { $ref: "#/components/schemas/DiagnosticsSummary" }
         default:
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/status:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getDiagAssistantStatus
+      responses:
+        "200":
+          description: >-
+            本地按需「反馈问题处理助手」配置与运行态摘要（仅本地桌面端，PSU-2.338）。
+            仅返回脱敏密钥提示（`byok_api_key_hint`），永不回显明文 API Key；响应恒带
+            `Cache-Control: no-store`。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/settings:
+    x-chat-archive-deployments: [local]
+    put:
+      operationId: updateDiagAssistantSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantSettingsUpdate" }
+      responses:
+        "200":
+          description: 更新后的本地问题处理助手配置摘要（BYOK 密钥经系统加密存储，仅返回脱敏提示）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/preflight:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: runDiagAssistantPreflight
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantPreflightRequest" }
+      responses:
+        "200":
+          description: >-
+            0-Token 本地只读预检结果（ETag/304 知识库匹配、本机运行态、回环/代理检查、
+            只读 SQLite 体检与白名单日志清单，全部经 PII 脱敏）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantPreflightResponse" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/diagnose:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: runDiagAssistantDiagnose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantDiagnoseRequest" }
+      responses:
+        "200":
+          description: >-
+            按需 AI 只读排查结果（支持档位 1 公益代理与档位 2 BYOK 直连；遇到 L3 临场只读脚本
+            时暂停并返回 `status=approval_required` 等待用户显式确认）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantDiagnoseResponse" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/diagnose/stream:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: streamDiagAssistantDiagnose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantDiagnoseRequest" }
+      responses:
+        "200":
+          description: >-
+            实时 SSE 流式多轮只读排查事件流（依次推送 `status`、`step_start`、`step_end`、
+            `text_delta`、`approval_required`、`done` 或 `error`，客户端断连即时中止）。
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/approve-script:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: resolveDiagAssistantScriptApproval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantApproveScriptRequest" }
+      responses:
+        "200":
+          description: 用户批准或拒绝 L3 只读诊断脚本后的续跑结果（批准时以 `python -I` 10 秒沙箱执行并脱敏）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantDiagnoseResponse" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/approve-script/stream:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: streamDiagAssistantScriptApproval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagAssistantApproveScriptRequest" }
+      responses:
+        "200":
+          description: 用户批准或拒绝 L3 只读诊断脚本后的实时 SSE 续跑事件流。
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/plugin/check:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: checkDiagAssistantPlugin
+      responses:
+        "200":
+          description: 检查按需热更 Sidecar 插件清单与 Ed25519 签名可用状态（仅本地端）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantPluginCheckResponse" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/plugin/install:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: installDiagAssistantPlugin
+      responses:
+        "200":
+          description: 按需下载、Ed25519 验签与 SHA-256 校验安装 Sidecar 插件后的状态（仅本地端）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagAssistantStatus" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/host-state:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getDiagAssistantHostState
+      responses:
+        "200":
+          description: 仅限回环的只读脱敏宿主运行态接口（供已启动 Sidecar 携 `X-Diag-Token` 调用）。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/remote/accounts:
     x-chat-archive-deployments: [local, remote]
     get:
@@ -7954,6 +8115,255 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/LastFaultInfo" }
             - { type: "null" }
+    DiagAssistantTier:
+      type: string
+      enum: [public, byok]
+    DiagAssistantEngineMode:
+      type: string
+      enum: [builtin, sidecar]
+    DiagAssistantStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - tier
+        - byok_base_url
+        - byok_model
+        - has_byok_api_key
+        - byok_api_key_hint
+        - byok_credentials_readable
+        - engine_mode
+        - plugin_installed
+        - plugin_version
+        - plugin_running
+        - python_version
+        - kb_cached_count
+        - kb_updated_at
+      properties:
+        tier: { $ref: "#/components/schemas/DiagAssistantTier" }
+        byok_base_url: { type: string, maxLength: 512 }
+        byok_model: { type: string, maxLength: 128 }
+        has_byok_api_key: { type: boolean }
+        byok_api_key_hint: { type: [string, "null"], maxLength: 64 }
+        byok_credentials_readable: { type: boolean }
+        engine_mode: { $ref: "#/components/schemas/DiagAssistantEngineMode" }
+        plugin_installed: { type: boolean }
+        plugin_version: { type: [string, "null"], maxLength: 64 }
+        plugin_running: { type: boolean }
+        python_version: { type: string, maxLength: 32 }
+        kb_cached_count: { type: integer, minimum: 0 }
+        kb_updated_at: { type: [string, "null"], maxLength: 64 }
+    DiagAssistantSettingsUpdate:
+      type: object
+      additionalProperties: false
+      required: [tier]
+      properties:
+        tier: { $ref: "#/components/schemas/DiagAssistantTier" }
+        byok_base_url: { type: [string, "null"], maxLength: 512 }
+        byok_model: { type: [string, "null"], maxLength: 128 }
+        byok_api_key: { type: [string, "null"], maxLength: 512 }
+        clear_byok_api_key: { type: boolean, default: false }
+    DiagAssistantPreflightRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        symptom: { type: string, maxLength: 2000, default: "" }
+        diagnostic_codes:
+          type: array
+          maxItems: 16
+          items: { type: string, maxLength: 64 }
+        refresh_kb: { type: boolean, default: true }
+    DiagAssistantKbMatch:
+      type: object
+      additionalProperties: false
+      required: [id, title, match_reason, confidence, matched_codes, user_reply_template]
+      properties:
+        id: { type: string, maxLength: 128 }
+        title: { type: string, maxLength: 240 }
+        match_reason: { type: string, enum: [diagnostic_code, symptom, builtin_remediation] }
+        confidence: { type: string, enum: [high, medium, low] }
+        matched_codes:
+          type: array
+          items: { type: string, maxLength: 64 }
+        user_reply_template: { type: string, maxLength: 8000 }
+        source: { type: string, enum: [platform_kb, builtin] }
+    DiagAssistantProxySummary:
+      type: object
+      additionalProperties: false
+      required: [proxy_env_detected, loopback_reachable]
+      properties:
+        proxy_env_detected: { type: boolean }
+        loopback_reachable: { type: [boolean, "null"] }
+        proxy_vars:
+          type: array
+          items: { type: string, maxLength: 32 }
+    DiagAssistantSqliteHealth:
+      type: object
+      additionalProperties: false
+      required: [ok, locked, quick_check, journal_mode, db_size_bytes, wal_size_bytes]
+      properties:
+        ok: { type: boolean }
+        locked: { type: boolean }
+        quick_check: { type: string, maxLength: 64 }
+        journal_mode: { type: string, maxLength: 32 }
+        db_size_bytes: { type: integer, minimum: 0 }
+        wal_size_bytes: { type: integer, minimum: 0 }
+        error: { type: [string, "null"], maxLength: 64 }
+    DiagAssistantLogFile:
+      type: object
+      additionalProperties: false
+      required: [relative_path, size_bytes, mtime_sec]
+      properties:
+        relative_path: { type: string, maxLength: 200 }
+        size_bytes: { type: integer, minimum: 0 }
+        mtime_sec: { type: integer, minimum: 0 }
+    DiagAssistantPreflightResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - kb_status
+        - kb_matches
+        - proxy_state
+        - sqlite_health
+        - recent_logs
+        - summary
+        - suggested_prompts
+      properties:
+        kb_status: { type: string, enum: [updated, not_modified, offline_cache, builtin_only] }
+        kb_matches:
+          type: array
+          items: { $ref: "#/components/schemas/DiagAssistantKbMatch" }
+        proxy_state: { $ref: "#/components/schemas/DiagAssistantProxySummary" }
+        sqlite_health: { $ref: "#/components/schemas/DiagAssistantSqliteHealth" }
+        recent_logs:
+          type: array
+          items: { $ref: "#/components/schemas/DiagAssistantLogFile" }
+        summary: { $ref: "#/components/schemas/DiagnosticsSummary" }
+        suggested_prompts:
+          type: array
+          items: { type: string, maxLength: 160 }
+    DiagAssistantProbeTraceItem:
+      type: object
+      additionalProperties: false
+      required: [tool, status, summary]
+      properties:
+        tool: { type: string, maxLength: 64 }
+        status: { type: string, enum: [ok, fail, skip, warn, timeout] }
+        summary: { type: string, maxLength: 240 }
+    DiagAssistantPendingApproval:
+      type: object
+      additionalProperties: false
+      required: [approval_id, summary_zh, python_code, timeout_seconds]
+      properties:
+        approval_id: { type: string, maxLength: 64 }
+        summary_zh: { type: string, maxLength: 400 }
+        python_code: { type: string, maxLength: 4000 }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 15 }
+    DiagAssistantScriptResult:
+      type: object
+      additionalProperties: false
+      required: [ok, blocked, timeout, output]
+      properties:
+        ok: { type: boolean }
+        blocked: { type: boolean }
+        timeout: { type: boolean }
+        exit_code: { type: [integer, "null"] }
+        reason: { type: [string, "null"], maxLength: 64 }
+        output: { type: string, maxLength: 4096 }
+    DiagAssistantErrorInfo:
+      type: object
+      additionalProperties: false
+      required: [code, message, suggest_byok]
+      properties:
+        code: { type: string, maxLength: 64 }
+        message: { type: string, maxLength: 512 }
+        suggest_byok: { type: boolean }
+        provider_url: { type: [string, "null"], maxLength: 256 }
+    DiagAssistantHandoffDraft:
+      type: object
+      additionalProperties: false
+      required: [initial_type, initial_description, diagnostic]
+      properties:
+        initial_type: { type: string, enum: [bug] }
+        initial_description: { type: string, maxLength: 4000 }
+        diagnostic: { $ref: "#/components/schemas/FaultDiagnostic" }
+    DiagAssistantHistoryMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string, minLength: 1, maxLength: 2000 }
+    DiagAssistantDiagnoseRequest:
+      type: object
+      additionalProperties: false
+      required: [symptom]
+      properties:
+        symptom: { type: string, minLength: 1, maxLength: 2000 }
+        session_id: { type: [string, "null"], maxLength: 64 }
+        diagnostic_codes:
+          type: array
+          maxItems: 16
+          items: { type: string, maxLength: 64 }
+        messages:
+          type: array
+          maxItems: 12
+          items: { $ref: "#/components/schemas/DiagAssistantHistoryMessage" }
+        tier_override:
+          oneOf:
+            - { $ref: "#/components/schemas/DiagAssistantTier" }
+            - { type: "null" }
+    DiagAssistantApproveScriptRequest:
+      type: object
+      additionalProperties: false
+      required: [approval_id, approved]
+      properties:
+        approval_id: { type: string, minLength: 1, maxLength: 64 }
+        approved: { type: boolean }
+    DiagAssistantDiagnoseResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - session_id
+        - tier
+        - engine_mode
+        - answer
+        - probe_trace
+        - handoff_draft
+      properties:
+        status: { type: string, enum: [completed, approval_required, error] }
+        session_id: { type: string, maxLength: 64 }
+        tier: { $ref: "#/components/schemas/DiagAssistantTier" }
+        engine_mode: { $ref: "#/components/schemas/DiagAssistantEngineMode" }
+        answer: { type: string, maxLength: 8000 }
+        probe_trace:
+          type: array
+          items: { $ref: "#/components/schemas/DiagAssistantProbeTraceItem" }
+        pending_approval:
+          oneOf:
+            - { $ref: "#/components/schemas/DiagAssistantPendingApproval" }
+            - { type: "null" }
+        script_result:
+          oneOf:
+            - { $ref: "#/components/schemas/DiagAssistantScriptResult" }
+            - { type: "null" }
+        error_info:
+          oneOf:
+            - { $ref: "#/components/schemas/DiagAssistantErrorInfo" }
+            - { type: "null" }
+        handoff_draft: { $ref: "#/components/schemas/DiagAssistantHandoffDraft" }
+    DiagAssistantPluginCheckResponse:
+      type: object
+      additionalProperties: false
+      required: [available, signature_verified, status_code, message]
+      properties:
+        available: { type: boolean }
+        version: { type: [string, "null"], maxLength: 64 }
+        size_bytes: { type: [integer, "null"], minimum: 0 }
+        release_notes: { type: [string, "null"], maxLength: 2000 }
+        signature_verified: { type: boolean }
+        status_code: { type: string, maxLength: 64 }
+        message: { type: string, maxLength: 400 }
     PublicError:
       # 抽成具名 schema 只是为了能被第二处引用（`FeedbackRejection`），字段与
       # 约束一个都没动——`Error` 的 `additionalProperties: false` 让它无法用

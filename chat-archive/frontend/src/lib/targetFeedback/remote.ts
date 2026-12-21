@@ -7,12 +7,23 @@ export interface OpenDiagnosticFeedbackOptions {
   readonly errorCode?: string | null;
   readonly cachedSummary?: DiagnosticsSummary | null;
   readonly preferFresh?: boolean;
+  readonly initialDescription?: string | null;
+  readonly explicitDiagnostic?: FaultDiagnostic | null;
+  readonly initialTab?: "auto" | "feedback" | "diag";
 }
 
 export interface OpenPlatformFeedbackOptions {
   readonly diagnostic?: FaultDiagnostic | null;
   readonly initialType?: "bug" | "improvement" | "requirement" | "other" | null;
+  readonly initialDescription?: string | null;
+  readonly initialTab?: "auto" | "feedback" | "diag";
 }
+
+export const openDiagnosticAssistant: (
+  api: ArchiveApi,
+  router?: Router | null,
+  options?: OpenDiagnosticFeedbackOptions,
+) => Promise<void> = () => Promise.resolve();
 
 export const openDiagnosticFeedback: (
   api: ArchiveApi,

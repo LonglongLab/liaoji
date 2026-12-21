@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
+from chat_archive.domain.forward_media import RemoteMediaRef
+from chat_archive.ports.blob_transfer import RemoteBlobDescriptor
 from chat_archive.ports.metadata import BatchReceipt
 
 
@@ -245,6 +248,7 @@ class SyncRunResult:
     receipt: BatchReceipt | None
     error_code: str | None = None
     recovery_action: str | None = None
+    diagnostic_origin: Mapping[str, object] | None = None
 
 
 class SyncOutbox(Protocol):
@@ -452,6 +456,37 @@ class UploadCursorRealigner(Protocol):
     ) -> CursorRealignment | None: ...
 
 
+@runtime_checkable
+class ForwardMediaManifestProbe(Protocol):
+    """Read-only manifest lookup for self-healing rejected forward-media batches (PSU-2.338)."""
+
+    def get_blob_manifest(self, archive_id: str, blob_id: str) -> RemoteBlobDescriptor | None: ...
+
+
+@runtime_checkable
+class ForwardMediaBatchHealer(Protocol):
+    """Inspect and supersede a 400-rejected forward-media batch after verifying remote manifests."""
+
+    def rejected_forward_media_refs(
+        self,
+        *,
+        archive_id: str,
+        device_id: str,
+        source_account_id: str,
+        client_batch_id: str | None = None,
+    ) -> tuple[str, int, tuple[RemoteMediaRef, ...]] | None: ...
+
+    def heal_rejected_forward_media_batch(
+        self,
+        *,
+        archive_id: str,
+        device_id: str,
+        source_account_id: str,
+        client_batch_id: str,
+        remote_manifests: Mapping[str, RemoteBlobDescriptor | None],
+    ) -> int: ...
+
+
 class SyncClient:
     """Send one durable outbox batch at a time with at-least-once semantics."""
 
@@ -523,7 +558,19 @@ class SyncClient:
             return SyncRunResult("committed", batch.client_batch_id, receipt)
         except SyncError as error:
             self._outbox.mark_upload_failed(batch, error_code=error.code)
-            return SyncRunResult("retry", batch.client_batch_id, None, error.code)
+            origin = getattr(error, "diagnostic_origin", None)
+            typed_origin = (
+                {str(k): v for k, v in cast(Mapping[object, object], origin).items()}
+                if isinstance(origin, Mapping)
+                else None
+            )
+            return SyncRunResult(
+                "retry",
+                batch.client_batch_id,
+                None,
+                error.code,
+                diagnostic_origin=typed_origin,
+            )
         except Exception:
             self._outbox.mark_upload_failed(batch, error_code="TRANSPORT_ERROR")
             return SyncRunResult("retry", batch.client_batch_id, None, "TRANSPORT_ERROR")

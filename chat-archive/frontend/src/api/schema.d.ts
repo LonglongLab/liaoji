@@ -992,6 +992,166 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/assistant/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDiagAssistantStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["updateDiagAssistantSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["runDiagAssistantPreflight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["runDiagAssistantDiagnose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/diagnose/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["streamDiagAssistantDiagnose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/approve-script": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resolveDiagAssistantScriptApproval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/approve-script/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["streamDiagAssistantScriptApproval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/plugin/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["checkDiagAssistantPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/plugin/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["installDiagAssistantPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/assistant/host-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDiagAssistantHostState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/remote/accounts": {
         parameters: {
             query?: never;
@@ -5264,6 +5424,151 @@ export interface components {
             summary_text: string;
             last_fault: components["schemas"]["LastFaultInfo"] | null;
         };
+        /** @enum {string} */
+        DiagAssistantTier: "public" | "byok";
+        /** @enum {string} */
+        DiagAssistantEngineMode: "builtin" | "sidecar";
+        DiagAssistantStatus: {
+            tier: components["schemas"]["DiagAssistantTier"];
+            byok_base_url: string;
+            byok_model: string;
+            has_byok_api_key: boolean;
+            byok_api_key_hint: string | null;
+            byok_credentials_readable: boolean;
+            engine_mode: components["schemas"]["DiagAssistantEngineMode"];
+            plugin_installed: boolean;
+            plugin_version: string | null;
+            plugin_running: boolean;
+            python_version: string;
+            kb_cached_count: number;
+            kb_updated_at: string | null;
+        };
+        DiagAssistantSettingsUpdate: {
+            tier: components["schemas"]["DiagAssistantTier"];
+            byok_base_url?: string | null;
+            byok_model?: string | null;
+            byok_api_key?: string | null;
+            /** @default false */
+            clear_byok_api_key: boolean;
+        };
+        DiagAssistantPreflightRequest: {
+            /** @default  */
+            symptom: string;
+            diagnostic_codes?: string[];
+            /** @default true */
+            refresh_kb: boolean;
+        };
+        DiagAssistantKbMatch: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            match_reason: "diagnostic_code" | "symptom" | "builtin_remediation";
+            /** @enum {string} */
+            confidence: "high" | "medium" | "low";
+            matched_codes: string[];
+            user_reply_template: string;
+            /** @enum {string} */
+            source?: "platform_kb" | "builtin";
+        };
+        DiagAssistantProxySummary: {
+            proxy_env_detected: boolean;
+            loopback_reachable: boolean | null;
+            proxy_vars?: string[];
+        };
+        DiagAssistantSqliteHealth: {
+            ok: boolean;
+            locked: boolean;
+            quick_check: string;
+            journal_mode: string;
+            db_size_bytes: number;
+            wal_size_bytes: number;
+            error?: string | null;
+        };
+        DiagAssistantLogFile: {
+            relative_path: string;
+            size_bytes: number;
+            mtime_sec: number;
+        };
+        DiagAssistantPreflightResponse: {
+            /** @enum {string} */
+            kb_status: "updated" | "not_modified" | "offline_cache" | "builtin_only";
+            kb_matches: components["schemas"]["DiagAssistantKbMatch"][];
+            proxy_state: components["schemas"]["DiagAssistantProxySummary"];
+            sqlite_health: components["schemas"]["DiagAssistantSqliteHealth"];
+            recent_logs: components["schemas"]["DiagAssistantLogFile"][];
+            summary: components["schemas"]["DiagnosticsSummary"];
+            suggested_prompts: string[];
+        };
+        DiagAssistantProbeTraceItem: {
+            tool: string;
+            /** @enum {string} */
+            status: "ok" | "fail" | "skip" | "warn" | "timeout";
+            summary: string;
+        };
+        DiagAssistantPendingApproval: {
+            approval_id: string;
+            summary_zh: string;
+            python_code: string;
+            timeout_seconds: number;
+        };
+        DiagAssistantScriptResult: {
+            ok: boolean;
+            blocked: boolean;
+            timeout: boolean;
+            exit_code?: number | null;
+            reason?: string | null;
+            output: string;
+        };
+        DiagAssistantErrorInfo: {
+            code: string;
+            message: string;
+            suggest_byok: boolean;
+            provider_url?: string | null;
+        };
+        DiagAssistantHandoffDraft: {
+            /** @enum {string} */
+            initial_type: "bug";
+            initial_description: string;
+            diagnostic: components["schemas"]["FaultDiagnostic"];
+        };
+        DiagAssistantHistoryMessage: {
+            /** @enum {string} */
+            role: "user" | "assistant";
+            content: string;
+        };
+        DiagAssistantDiagnoseRequest: {
+            symptom: string;
+            session_id?: string | null;
+            diagnostic_codes?: string[];
+            messages?: components["schemas"]["DiagAssistantHistoryMessage"][];
+            tier_override?: components["schemas"]["DiagAssistantTier"] | null;
+        };
+        DiagAssistantApproveScriptRequest: {
+            approval_id: string;
+            approved: boolean;
+        };
+        DiagAssistantDiagnoseResponse: {
+            /** @enum {string} */
+            status: "completed" | "approval_required" | "error";
+            session_id: string;
+            tier: components["schemas"]["DiagAssistantTier"];
+            engine_mode: components["schemas"]["DiagAssistantEngineMode"];
+            answer: string;
+            probe_trace: components["schemas"]["DiagAssistantProbeTraceItem"][];
+            pending_approval?: components["schemas"]["DiagAssistantPendingApproval"] | null;
+            script_result?: components["schemas"]["DiagAssistantScriptResult"] | null;
+            error_info?: components["schemas"]["DiagAssistantErrorInfo"] | null;
+            handoff_draft: components["schemas"]["DiagAssistantHandoffDraft"];
+        };
+        DiagAssistantPluginCheckResponse: {
+            available: boolean;
+            version?: string | null;
+            size_bytes?: number | null;
+            release_notes?: string | null;
+            signature_verified: boolean;
+            status_code: string;
+            message: string;
+        };
         PublicError: {
             code: string;
             message: string;
@@ -7489,6 +7794,242 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiagnosticsSummary"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getDiagAssistantStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本地按需「反馈问题处理助手」配置与运行态摘要（仅本地桌面端，PSU-2.338）。 仅返回脱敏密钥提示（`byok_api_key_hint`），永不回显明文 API Key；响应恒带 `Cache-Control: no-store`。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateDiagAssistantSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description 更新后的本地问题处理助手配置摘要（BYOK 密钥经系统加密存储，仅返回脱敏提示）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    runDiagAssistantPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantPreflightRequest"];
+            };
+        };
+        responses: {
+            /** @description 0-Token 本地只读预检结果（ETag/304 知识库匹配、本机运行态、回环/代理检查、 只读 SQLite 体检与白名单日志清单，全部经 PII 脱敏）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantPreflightResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    runDiagAssistantDiagnose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantDiagnoseRequest"];
+            };
+        };
+        responses: {
+            /** @description 按需 AI 只读排查结果（支持档位 1 公益代理与档位 2 BYOK 直连；遇到 L3 临场只读脚本 时暂停并返回 `status=approval_required` 等待用户显式确认）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantDiagnoseResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    streamDiagAssistantDiagnose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantDiagnoseRequest"];
+            };
+        };
+        responses: {
+            /** @description 实时 SSE 流式多轮只读排查事件流（依次推送 `status`、`step_start`、`step_end`、 `text_delta`、`approval_required`、`done` 或 `error`，客户端断连即时中止）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolveDiagAssistantScriptApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantApproveScriptRequest"];
+            };
+        };
+        responses: {
+            /** @description 用户批准或拒绝 L3 只读诊断脚本后的续跑结果（批准时以 `python -I` 10 秒沙箱执行并脱敏）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantDiagnoseResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    streamDiagAssistantScriptApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagAssistantApproveScriptRequest"];
+            };
+        };
+        responses: {
+            /** @description 用户批准或拒绝 L3 只读诊断脚本后的实时 SSE 续跑事件流。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    checkDiagAssistantPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 检查按需热更 Sidecar 插件清单与 Ed25519 签名可用状态（仅本地端）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantPluginCheckResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    installDiagAssistantPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 按需下载、Ed25519 验签与 SHA-256 校验安装 Sidecar 插件后的状态（仅本地端）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagAssistantStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getDiagAssistantHostState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 仅限回环的只读脱敏宿主运行态接口（供已启动 Sidecar 携 `X-Diag-Token` 调用）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             default: components["responses"]["ErrorResponse"];

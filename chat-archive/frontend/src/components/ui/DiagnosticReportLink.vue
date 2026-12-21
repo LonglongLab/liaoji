@@ -5,7 +5,7 @@ import { routerKey } from "vue-router";
 
 import { archiveApiKey } from "@/api/injection";
 import { capabilityState } from "@/lib/capabilities";
-import { openDiagnosticFeedback } from "@target-feedback";
+import { openDiagnosticAssistant } from "@target-feedback";
 import { useCapabilityStore } from "@/stores/capabilities";
 
 const props = withDefaults(
@@ -44,7 +44,7 @@ const handleClick = async (): Promise<void> => {
   busy.value = true;
   emit("opened");
   try {
-    await openDiagnosticFeedback(api, router, {
+    await openDiagnosticAssistant(api, router, {
       forceBug: true,
       ...(props.errorCode !== null ? { errorCode: props.errorCode } : {}),
     });

@@ -173,12 +173,18 @@ class BlobTransferStore(Protocol):
         device_id: str,
         claimed_blob_id: str,
         sha256: str,
+        claimed_size: int | None = None,
+        claimed_sha256: str | None = None,
     ) -> None:
-        """改指到远端已有的那个 blob_id 并置 ready（PSU-2.82）。
+        """改指到远端已有的那个 blob_id 并置 ready（PSU-2.82 / PSU-2.338）。
 
         不能靠重跑 ``prepare_blob_transfer``：那条路对 blob_id 不一致的行是
         抛「conflicting plan」，而上传流程先 prepare 后 presign，认领答案到手时
         台账里已经写着本机自己算的那个 id 了。
+
+        当按消息认领（PSU-2.143）命中远端更大版本且字节与本机不同时，必须同时
+        传入远端权威清单的 ``claimed_size`` 与 ``claimed_sha256``，避免合并转发
+        媒体发布把远端 ``blob_id`` 与本机旧摘要拼在一起触发服务端 400 拒收。
         """
         ...
 
