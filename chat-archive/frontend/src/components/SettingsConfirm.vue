@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { X } from "@lucide/vue";
-import { onBeforeMount, onBeforeUnmount, onMounted, onUnmounted, ref } from "vue";
+import { onBeforeMount, onBeforeUnmount, onMounted, onUnmounted, ref, useId } from "vue";
 import FocusTrap from "primevue/focustrap";
 import { isolateModal } from "@/lib/modalIsolation";
 
 // 危险操作的确认框：风险只在这里讲，列成两三条，不写段落。
 // 不用 Teleport：内容留在调用它的组件里，单测照常能在 wrapper 里找到按钮。
-const props = withDefaults(defineProps<{ title: string; busy?: boolean; dismissible?: boolean; sheet?: boolean }>(), { busy: false, dismissible: false, sheet: false });
+const props = withDefaults(defineProps<{ title: string; busy?: boolean; dismissible?: boolean; sheet?: boolean; labelByHeading?: boolean }>(), { busy: false, dismissible: false, sheet: false, labelByHeading: false });
 const emit = defineEmits<{ close: [] }>();
 const vFocustrap = FocusTrap;
 
 type FocusTrapHost = HTMLElement & { $_pfocustrap_mutationobserver?: MutationObserver };
 
 const dialog = ref<FocusTrapHost | null>(null);
+const titleId = `settings-confirm-title-${useId()}`;
 defineExpose({ focus: () => dialog.value?.focus({ preventScroll: true }) });
 let returnFocus: HTMLElement | null = null;
 let isolation: ReturnType<typeof isolateModal> | null = null;
@@ -63,11 +64,15 @@ onUnmounted(() => {
       role="dialog"
       aria-modal="true"
       :aria-busy="busy"
-      :aria-label="title"
+      :aria-label="labelByHeading ? undefined : title"
+      :aria-labelledby="labelByHeading ? titleId : undefined"
       tabindex="-1"
     >
       <div :class="{ 'settings-sheet-heading': sheet }">
-        <h3 data-feedback-mask="confirm-title">
+        <h3
+          :id="titleId"
+          data-feedback-mask="confirm-title"
+        >
           {{ title }}
         </h3>
         <button

@@ -320,6 +320,11 @@ class ArchiveReader(Protocol):
 
 
 @runtime_checkable
+class ChatVisibilityReader(Protocol):
+    def is_chat_visible(self, grant: Grant, conversation_id: str) -> bool: ...
+
+
+@runtime_checkable
 class MediaPrepareReader(Protocol):
     @property
     def supports_media_prepare(self) -> bool: ...
@@ -1337,8 +1342,15 @@ class QueryTools:
                 if favorites_authorized and "favorite" not in self.reader.search_kinds
                 else self.reader.search_kinds
             )
+            scope_dump = grant.scope.model_dump(mode="json")
+            if grant.scope.mode == "selected" and grant.scope.conversation_ids:
+                scope_dump["conversation_ids"] = [
+                    cid
+                    for cid in grant.scope.conversation_ids
+                    if self._chat_visible(grant, cid)
+                ]
             result: Document = {
-                "scope": grant.scope.model_dump(mode="json"), "version": grant.version,
+                "scope": scope_dump, "version": grant.version,
                 "data_freshness": {"latest_message_at": newest},
                 "search_kinds": search_kinds,
                 "favorites_authorized": favorites_authorized,
@@ -1509,7 +1521,9 @@ class QueryTools:
                 and self.reader.supports_conversation_sync is True
             ):
                 raise ToolError("unknown_tool")
-            if not _permitted(grant, args.conversation_id):
+            if not _permitted(grant, args.conversation_id) or not self._chat_visible(
+                grant, args.conversation_id
+            ):
                 return {"conversation_id": args.conversation_id, "status": "unavailable"}, None
             return self.reader.sync_conversation(
                 grant, args.conversation_id, is_authorized=is_authorized,
@@ -1517,6 +1531,11 @@ class QueryTools:
         if isinstance(args, GetSelection):
             return self._get_selection(args, connection_id, grant), None
         raise ToolError("unknown_tool")
+
+    def _chat_visible(self, grant: Grant, conversation_id: str) -> bool:
+        if isinstance(self.reader, ChatVisibilityReader):
+            return self.reader.is_chat_visible(grant, conversation_id)
+        return True
 
     def _get_selection(self, args: GetSelection, connection_id: str, grant: Grant) -> Document:
         if self.selections is None:
@@ -1542,13 +1561,16 @@ class QueryTools:
             args.selection_id,
             archive_id=grant.archive_id,
             account_id=grant.account_id,
-            is_conversation_allowed=lambda cid: _permitted(grant, cid),
+            is_conversation_allowed=lambda cid: (
+                _permitted(grant, cid) and self._chat_visible(grant, cid)
+            ),
         )
         if (
             handoff is None
             or handoff.archive_id != grant.archive_id
             or handoff.account_id != grant.account_id
             or not _permitted(grant, handoff.conversation_id)
+            or not self._chat_visible(grant, handoff.conversation_id)
             or offset >= len(handoff.message_ids)
         ):
             raise ToolError("invalid_or_stale_reference")

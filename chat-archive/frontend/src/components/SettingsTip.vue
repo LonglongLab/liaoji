@@ -4,7 +4,13 @@ import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 // 设置页的说明文字收进这里：行上只留一句话，想知道为什么再点「?」。
 // 用 v-show 而不是 v-if：说明始终在 DOM 里，读屏和文本断言都拿得到。
 // 真正渲染出布局后按视口坐标切到 fixed 并做边缘贴靠/上下翻转，避免被卡片圆角或窄屏边界裁切。
-withDefaults(defineProps<{ label?: string }>(), { label: "说明" });
+withDefaults(
+  defineProps<{
+    label?: string;
+    symbol?: "?" | "i";
+  }>(),
+  { label: "说明", symbol: "?" },
+);
 
 const GAP = 8;
 const VIEWPORT_MARGIN = 12;
@@ -91,12 +97,13 @@ onBeforeUnmount(detach);
     <button
       ref="trigger"
       class="settings-tip-button"
+      :class="{ 'is-info': symbol === 'i' }"
       type="button"
       :aria-label="label"
       :aria-expanded="open"
       :aria-controls="popId"
       @click.stop.prevent="open = !open"
-    >?</button>
+    >{{ symbol }}</button>
     <span
       v-show="open"
       :id="popId"

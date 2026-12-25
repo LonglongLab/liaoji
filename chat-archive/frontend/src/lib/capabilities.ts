@@ -216,9 +216,30 @@ export const CAPABILITY_MANIFEST: Readonly<Record<CapabilityId, CapabilityDefini
   // 无 surface：它是会话信息抽屉里的一块，靠 `capabilityState(...)` 决定出不出现。
   // 删的是这台电脑上的微信，远程端**永远不可用**，那一块不出现（PSU-2.186）。
   "wechat-cleanup": headless("wechat-cleanup", "在微信中清理已备份的记录", LOCAL_ONLY),
+  // 无 surface：会话列表右键与信息抽屉里的本机逻辑删除入口（PSU-2.340）。
+  // 仅本机端存在；远程端按归属表恒为 unsupported，两个入口都不出现。
+  "local-conversation-delete": headless(
+    "local-conversation-delete",
+    "本机单会话逻辑删除与导入屏蔽",
+    LOCAL_ONLY,
+  ),
   // 无 surface：桌面端本地轻量语义检索（PSU-2.295 / BASE-001）。默认关闭时为 not_configured，
   // 设置页「使用偏好」始终展示配置入口，搜索页仅在 available 时静默触发异步语义增强。
   "local-semantic-search": headless("local-semantic-search", "本地轻量语义检索", LOCAL_ONLY),
+  // 新春限时年度聊天报告（PSU-2.341）：仅本机离线聚合与海报导出；不进侧栏/底栏导航，
+  // 由总览与统计页的限时入口横幅进入；禁用或远程端均判 unsupported 并拦下直达路由。
+  "local-annual-report": {
+    id: "local-annual-report",
+    boundary: "年度聊天报告（新春限时，本机离线聚合与海报导出，PSU-2.341）",
+    deployments: LOCAL_ONLY,
+    surface: {
+      workspace: "local",
+      route: "annual-report",
+      path: "/annual-report",
+      nav: null,
+      topbar: null,
+    },
+  },
 
   // ——— 两端共有 ———
   "sync-health": {

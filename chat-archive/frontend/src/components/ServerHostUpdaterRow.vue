@@ -65,12 +65,14 @@ const copyEnableCommand = async (): Promise<void> => {
     <div class="settings-row-main">
       <div class="settings-row-title">
         <span>宿主机镜像更新助手</span>
-        <SettingsTip v-if="!hostUpdater.available" label="开启说明">
-          适用于带 systemd 的 Linux 服务器。
-          旧部署请先执行一次升级命令，再启用助手。
+        <SettingsTip label="宿主机助手说明">
+          <span class="settings-tip-line">仅在基础镜像变更时需要，不挂载 Docker 套接字。</span>
+          <span
+            v-if="!hostUpdater.available"
+            class="settings-tip-line"
+          >适用于带 systemd 的 Linux 服务器；旧部署请先执行一次升级命令再启用。</span>
         </SettingsTip>
       </div>
-      <div class="settings-row-sub">仅在基础镜像变更时需要，不挂载 Docker 套接字。</div>
       <div
         v-if="failureText !== null"
         class="settings-row-sub server-host-updater-error"
@@ -94,7 +96,7 @@ const copyEnableCommand = async (): Promise<void> => {
     class="settings-row-extra server-host-updater-guide"
     data-testid="server-host-updater-guide"
   >
-    <p class="server-host-updater-hint">如需在网页直接升级基础镜像，请在服务器终端运行开启命令。</p>
+    <p class="server-host-updater-hint">在服务器终端运行以下命令即可启用网页端镜像升级：</p>
     <div class="server-host-updater-cmd-row">
       <code class="server-host-updater-command" data-testid="server-host-updater-command">{{ enableCommand }}</code>
       <AppAction

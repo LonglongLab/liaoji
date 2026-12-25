@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 
 from sqlalchemy import Connection, text
 
+from chat_archive.archive.exclusions import not_excluded_sql
 from chat_archive.domain.errors import ArchiveError, ErrorCode
 
 BEIJING = timezone(timedelta(hours=8))
@@ -130,7 +131,12 @@ def read_analysis(
     first, length, start, stop = analysis_window(date_from, date_to)
     if conversation_kind not in {"all", "private", "group"}:
         raise ArchiveError(ErrorCode.QUERY_INVALID)
-    clauses = ["s.source_account_id = ?", "s.hour_start >= ?", "s.hour_start < ?"]
+    clauses = [
+        "s.source_account_id = ?",
+        "s.hour_start >= ?",
+        "s.hour_start < ?",
+        not_excluded_sql(connection, "s.source_account_id", "s.conversation_id"),
+    ]
     params: list[str | int] = [account_id, start, stop]
     if conversation_kind != "all":
         clauses.append("c.is_group = ?")
@@ -196,8 +202,9 @@ def read_analysis(
     selected_group: bool | None = None
     participant_rows: list[sqlite3.Row] = []
     if conversation_id is not None:
+        conv_visible = not_excluded_sql(connection, "conversations.source_account_id", "conversations.id")
         selected = connection.execute(
-            "SELECT is_group FROM conversations WHERE source_account_id=? AND id=?",
+            f"SELECT is_group FROM conversations WHERE source_account_id=? AND id=? AND {conv_visible}",  # noqa: S608
             (account_id, conversation_id),
         ).fetchone()
         selected_group = bool(selected["is_group"]) if selected is not None else None

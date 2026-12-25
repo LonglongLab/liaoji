@@ -20,6 +20,7 @@ from chat_archive.account_identity import (
 )
 from chat_archive.adapters.sqlite.connection import open_sqlite
 from chat_archive.analysis import AnalysisPage, read_analysis
+from chat_archive.archive.exclusions import not_excluded_group_contact_sql, not_excluded_sql
 from chat_archive.directory_match import (
     MAX_FUZZY_QUERY_LENGTH,
     RANK_FUZZY,
@@ -449,8 +450,9 @@ class ArchiveQueryService:
         account_id: str,
         conversation_id: str,
     ) -> sqlite3.Row:
+        not_excluded = not_excluded_sql(connection, "c.source_account_id", "c.id")
         row = connection.execute(
-            """
+            f"""
             SELECT c.id, c.display_name, c.is_group,
                    c.conversation_uid, c.announcement, c.my_group_alias,
                    s.last_message_at, s.message_count, s.media_count,
@@ -485,8 +487,8 @@ class ArchiveQueryService:
                 ORDER BY first_attachment.id ASC
                 LIMIT 1
               )
-            WHERE c.source_account_id = ? AND c.id = ?
-            """,
+            WHERE c.source_account_id = ? AND c.id = ? AND {not_excluded}
+            """,  # noqa: S608
             (account_id, conversation_id),
         ).fetchone()
         if row is None:
@@ -825,8 +827,9 @@ class ArchiveQueryService:
     def _conversation_tag_counts(
         connection: sqlite3.Connection, account_id: str
     ) -> dict[str, int]:
+        not_excluded = not_excluded_sql(connection, "c.source_account_id", "c.id")
         rows = connection.execute(
-            """
+            f"""
             SELECT tag_name, COUNT(DISTINCT conversation_id) AS cnt
             FROM (
                 SELECT c.id AS conversation_id, je.value AS tag_name
@@ -840,6 +843,7 @@ class ArchiveQueryService:
                 WHERE c.source_account_id = ?
                   AND c.is_group = 0
                   AND ct.tags_json IS NOT NULL
+                  AND {not_excluded}
                 UNION
                 SELECT c.id AS conversation_id, je.value AS tag_name
                 FROM conversations AS c
@@ -854,9 +858,10 @@ class ArchiveQueryService:
                 WHERE c.source_account_id = ?
                   AND c.is_group = 1
                   AND mc.tags_json IS NOT NULL
+                  AND {not_excluded}
             )
             GROUP BY tag_name
-            """,
+            """,  # noqa: S608
             (account_id, account_id),
         ).fetchall()
         return sort_tag_counts(
@@ -1046,6 +1051,7 @@ class ArchiveQueryService:
             if ranked:
                 register_directory_match(connection)
             self._require_account(connection, account_id)
+            conditions.append(not_excluded_sql(connection, "c.source_account_id", "c.id"))
             tag_counts = self._conversation_tag_counts(connection, account_id)
             rows = connection.execute(
                 f"""
@@ -1217,6 +1223,9 @@ class ArchiveQueryService:
             return ()
         placeholders = ",".join("?" for _ in ids)
         with closing(self._connect()) as connection:
+            not_excluded = not_excluded_sql(
+                connection, "m.source_account_id", "m.conversation_id"
+            )
             rows = connection.execute(
                 f"""
                 SELECT m.id, m.conversation_id, m.sender_uid, m.sender_display_name, m.created_at,
@@ -1228,7 +1237,8 @@ class ArchiveQueryService:
                 LEFT JOIN contacts AS ct
                   ON ct.source_account_id = m.source_account_id AND ct.contact_uid = m.sender_uid
                 WHERE m.source_account_id = ? AND m.id IN ({placeholders})
-                """,
+                  AND {not_excluded}
+                """,  # noqa: S608
                 (account_id, *ids),
             ).fetchall()
             by_id = {str(row["id"]): row for row in rows}
@@ -1319,16 +1329,19 @@ class ArchiveQueryService:
     def attachment_detail(self, account_id: str, attachment_id: str) -> AttachmentView:
         with closing(self._connect()) as connection:
             self._require_account(connection, account_id)
+            not_excluded = not_excluded_sql(
+                connection, "m.source_account_id", "m.conversation_id"
+            )
             row = connection.execute(
-                """
+                f"""
                 SELECT a.id, a.message_id, a.kind, a.file_name, a.mime_type, a.size,
                        a.duration_ms,
                        a.cache_status, a.failure_code, a.attempt_count, a.variant,
                        a.source_reference
                 FROM attachments AS a
                 JOIN messages AS m ON m.id = a.message_id
-                WHERE a.id = ? AND m.source_account_id = ?
-                """,
+                WHERE a.id = ? AND m.source_account_id = ? AND {not_excluded}
+                """,  # noqa: S608
                 (attachment_id, account_id),
             ).fetchone()
         if row is None:
@@ -1338,8 +1351,11 @@ class ArchiveQueryService:
     def attachment_for_processing(self, account_id: str, attachment_id: str) -> Attachment:
         with closing(self._connect()) as connection:
             self._require_account(connection, account_id)
+            not_excluded = not_excluded_sql(
+                connection, "m.source_account_id", "m.conversation_id"
+            )
             row = connection.execute(
-                """
+                f"""
                 SELECT a.id, a.message_id, a.kind, a.source_reference, a.file_name,
                        a.mime_type, a.size, a.duration_ms, a.sha256, a.cache_status, a.failure_code,
                        a.cache_path, a.object_key, a.last_accessed_at,
@@ -1347,8 +1363,8 @@ class ArchiveQueryService:
                        a.attempt_count
                 FROM attachments AS a
                 JOIN messages AS m ON m.id = a.message_id
-                WHERE a.id = ? AND m.source_account_id = ?
-                """,
+                WHERE a.id = ? AND m.source_account_id = ? AND {not_excluded}
+                """,  # noqa: S608
                 (attachment_id, account_id),
             ).fetchone()
         if row is None:
@@ -1485,13 +1501,19 @@ class ArchiveQueryService:
             if ranked:
                 register_directory_match(connection)
             self._require_account(connection, account_id)
+            group_contact_visible = not_excluded_group_contact_sql(
+                connection,
+                "contacts.source_account_id",
+                "contacts.contact_uid",
+            )
+            contact_where = " AND ".join((*conditions, group_contact_visible))
             rows = connection.execute(
                 f"""
                 WITH matched AS (
                     SELECT contact_uid, display_name, avatar_ref,
                            {rank_expression} AS match_rank
                     FROM contacts
-                    WHERE {" AND ".join(conditions)}
+                    WHERE {contact_where}
                 )
                 SELECT * FROM matched
                 {"WHERE " + " AND ".join(outer_conditions) if outer_conditions else ""}
@@ -1692,18 +1714,19 @@ class ArchiveQueryService:
             raise ArchiveError(ErrorCode.QUERY_INVALID)
         with closing(self._connect()) as connection:
             self._require_account(connection, account_id)
+            not_excluded = not_excluded_sql(connection, "s.source_account_id", "s.conversation_id")
             rows = connection.execute(
-                """
+                f"""
                 SELECT s.conversation_id, c.display_name, s.message_count, s.media_count,
                        s.first_message_at, s.last_message_at, s.updated_at
                 FROM conversation_stats AS s
                 JOIN conversations AS c
                   ON c.source_account_id = s.source_account_id
                  AND c.id = s.conversation_id
-                WHERE s.source_account_id = ?
+                WHERE s.source_account_id = ? AND {not_excluded}
                 ORDER BY s.message_count DESC, s.conversation_id ASC
                 LIMIT ?
-                """,
+                """,  # noqa: S608
                 (account_id, limit),
             ).fetchall()
         items = tuple(

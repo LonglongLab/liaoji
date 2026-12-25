@@ -36,6 +36,7 @@ export type PublicError = components["schemas"]["Error"]["error"];
 export type ConversationSummary = components["schemas"]["ConversationSummary"];
 export type MatchedMemberTag = components["schemas"]["MatchedMemberTag"];
 export type ConversationDetail = components["schemas"]["ConversationDetail"];
+export type ConversationExclusionResult = components["schemas"]["ConversationExclusionResult"];
 export type ConversationPage = components["schemas"]["ConversationPage"];
 export type AgentChatScope = Omit<components["schemas"]["AgentChatScope"], "allow_favorites"> & {
   allow_favorites?: boolean;
@@ -604,6 +605,14 @@ export interface ArchiveApi {
     options?: ConversationListOptions,
   ): Promise<ConversationPage>;
   getConversation(conversationId: string, accountId: string): Promise<ConversationDetail>;
+  excludeConversation(
+    conversationId: string,
+    accountId: string,
+  ): Promise<ConversationExclusionResult>;
+  restoreConversation(
+    conversationId: string,
+    accountId: string,
+  ): Promise<ConversationExclusionResult>;
   listConversationMembers(
     conversationId: string,
     accountId: string,
@@ -2175,6 +2184,28 @@ export const createArchiveApi = (options: ArchiveApiOptions = {}): ArchiveApi =>
     async getConversation(conversationId, accountId): Promise<ConversationDetail> {
       return unwrap(
         await client.GET("/api/v1/conversations/{conversation_id}", {
+          params: {
+            path: { conversation_id: conversationId },
+            query: { account_id: accountId },
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async excludeConversation(conversationId, accountId): Promise<ConversationExclusionResult> {
+      return unwrap(
+        await client.POST("/api/v1/conversations/{conversation_id}/exclude", {
+          params: {
+            path: { conversation_id: conversationId },
+            query: { account_id: accountId },
+          },
+          headers: requestHeaders(),
+        }),
+      );
+    },
+    async restoreConversation(conversationId, accountId): Promise<ConversationExclusionResult> {
+      return unwrap(
+        await client.DELETE("/api/v1/conversations/{conversation_id}/exclude", {
           params: {
             path: { conversation_id: conversationId },
             query: { account_id: accountId },

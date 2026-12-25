@@ -940,6 +940,7 @@ class SemanticStore:
         source_account_id: str | None,
         conversation_id: str | None,
         conversation_ids_json: str | None,
+        excluded_conversation_ids_json: str | None = None,
         date_from: int | None,
         date_to: int | None,
         query_q_bytes: bytes,
@@ -1022,6 +1023,7 @@ class SemanticStore:
                         FROM semantic_chunks
                         WHERE archive_id = ?
                           AND (? IS NULL OR source_account_id = ?)
+                          AND (? IS NULL OR conversation_id NOT IN (SELECT value FROM json_each(?)))
                           AND (? IS NULL OR end_created_at >= ?)
                           AND (? IS NULL OR start_created_at <= ?)
                         ORDER BY score DESC, end_created_at DESC, chunk_id LIMIT ?
@@ -1034,6 +1036,8 @@ class SemanticStore:
                     archive_id,
                     source_account_id,
                     source_account_id,
+                    excluded_conversation_ids_json,
+                    excluded_conversation_ids_json,
                     date_from,
                     date_from,
                     date_to,
@@ -1057,6 +1061,7 @@ class SemanticStore:
               AND (? IS NULL OR source_account_id = ?)
               AND (? IS NULL OR conversation_id = ?)
               AND (? IS NULL OR conversation_id IN (SELECT value FROM json_each(?)))
+              AND (? IS NULL OR conversation_id NOT IN (SELECT value FROM json_each(?)))
               AND (? IS NULL OR end_created_at >= ?)
               AND (? IS NULL OR start_created_at <= ?)
             """,
@@ -1068,6 +1073,8 @@ class SemanticStore:
                 conversation_id,
                 conversation_ids_json,
                 conversation_ids_json,
+                excluded_conversation_ids_json,
+                excluded_conversation_ids_json,
                 date_from,
                 date_from,
                 date_to,
@@ -1095,6 +1102,7 @@ class SemanticStore:
         source_account_id: str | None = None,
         conversation_id: str | None = None,
         conversation_ids: Sequence[str] | None = None,
+        excluded_conversation_ids: Sequence[str] | None = None,
         date_from: int | None = None,
         date_to: int | None = None,
         limit: int = 20,
@@ -1106,11 +1114,28 @@ class SemanticStore:
         if limit < 1 or limit > 100:
             raise ValueError("limit must be between 1 and 100")
 
+        excluded_set = frozenset(cid for cid in (excluded_conversation_ids or ()) if cid)
+        effective_conv_id = conversation_id
+        effective_conv_ids = conversation_ids
+        if excluded_set:
+            if effective_conv_id is not None and effective_conv_id in excluded_set:
+                return []
+            if effective_conv_ids is not None:
+                filtered = tuple(cid for cid in effective_conv_ids if cid not in excluded_set)
+                if not filtered:
+                    return []
+                effective_conv_ids = filtered
+
         eff_conv_id, conv_ids_json, impossible = _normalize_conversation_filter(
-            conversation_id, conversation_ids
+            effective_conv_id, effective_conv_ids
         )
         if impossible:
             return []
+        excluded_json = (
+            json.dumps(sorted(excluded_set), ensure_ascii=False)
+            if excluded_set and eff_conv_id is None and conv_ids_json is None
+            else None
+        )
 
         defer_vec = eff_conv_id is not None and self._scope_scorer is not None
         with closing(self._connect(read_only=True, load_vec=not defer_vec)) as conn:
@@ -1174,6 +1199,7 @@ class SemanticStore:
                   AND (? IS NULL OR source_account_id = ?)
                   AND (? IS NULL OR conversation_id = ?)
                   AND (? IS NULL OR conversation_id IN (SELECT value FROM json_each(?)))
+                  AND (? IS NULL OR conversation_id NOT IN (SELECT value FROM json_each(?)))
                   AND (? IS NULL OR end_created_at >= ?)
                   AND (? IS NULL OR start_created_at <= ?)
                 """,
@@ -1185,6 +1211,8 @@ class SemanticStore:
                     eff_conv_id,
                     conv_ids_json,
                     conv_ids_json,
+                    excluded_json,
+                    excluded_json,
                     date_from,
                     date_from,
                     date_to,
@@ -1207,6 +1235,7 @@ class SemanticStore:
                     source_account_id=source_account_id,
                     conversation_id=eff_conv_id,
                     conversation_ids_json=conv_ids_json,
+                    excluded_conversation_ids_json=excluded_json,
                     date_from=date_from,
                     date_to=date_to,
                     query_q_bytes=query_q_bytes,
@@ -1225,6 +1254,7 @@ class SemanticStore:
                     source_account_id=source_account_id,
                     conversation_id=eff_conv_id,
                     conversation_ids_json=conv_ids_json,
+                    excluded_conversation_ids_json=excluded_json,
                     date_from=date_from,
                     date_to=date_to,
                     query_q_bytes=query_q_bytes,
@@ -1252,6 +1282,7 @@ class SemanticStore:
                 WHERE c.archive_id = ?
                   AND (? IS NULL OR c.source_account_id = ?)
                   AND (? IS NULL OR c.conversation_id = ?)
+                  AND (? IS NULL OR c.conversation_id NOT IN (SELECT value FROM json_each(?)))
                   AND (? IS NULL OR c.end_created_at >= ?)
                   AND (? IS NULL OR c.start_created_at <= ?)
                 """,
@@ -1263,6 +1294,8 @@ class SemanticStore:
                     source_account_id,
                     eff_conv_id,
                     eff_conv_id,
+                    excluded_json,
+                    excluded_json,
                     date_from,
                     date_from,
                     date_to,
@@ -1277,6 +1310,7 @@ class SemanticStore:
                     source_account_id=source_account_id,
                     conversation_id=eff_conv_id,
                     conversation_ids_json=conv_ids_json,
+                    excluded_conversation_ids_json=excluded_json,
                     date_from=date_from,
                     date_to=date_to,
                     query_q_bytes=query_q_bytes,

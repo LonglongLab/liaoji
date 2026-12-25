@@ -203,6 +203,7 @@ watch(workspace.identity, () => {
           导出数据
         </AppAction>
       </header>
+      <slot name="banner" />
       <div class="analysis-filters">
         <div
           class="analysis-presets"

@@ -365,7 +365,7 @@ const goToSettings = (): void => {
           重启安装大约 1 分钟，期间会显示进度
         </p>
         <p v-else>
-          当前 {{ status?.current_version }}{{ offerSizeText }} · 下载时可以继续用
+          {{ status?.current_version }} → {{ version }}<template v-if="!isDownloading">{{ offerSizeText }}</template>
         </p>
 
         <UpdateDownloadProgressBar
@@ -373,6 +373,7 @@ const goToSettings = (): void => {
           :progress="activeDownload"
           :version="activeDownload?.version ?? version"
           compact
+          inline
           bar-test-id="update-entry-downloading"
         />
         <p

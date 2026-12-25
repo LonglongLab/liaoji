@@ -1430,6 +1430,30 @@ paths:
               schema: { $ref: "#/components/schemas/DiagAssistantStatus" }
         default:
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/diagnostics/assistant/asset:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getDiagAssistantAsset
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 1000 }
+          description: 已发布知识库白名单内的操作示意图 HTTPS 地址。
+      responses:
+        "200":
+          description: 同源代理返回的知识库操作示意图二进制内容（仅允许 PNG/JPEG/WebP/GIF，且受 CSP 沙箱与 2 MiB 上限约束）。
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/diagnostics/assistant/host-state:
     x-chat-archive-deployments: [local]
     get:
@@ -2829,6 +2853,43 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ConversationDetail" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/conversations/{conversation_id}/exclude:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: excludeConversation
+      description: >-
+        本机单会话逻辑删除与导入屏蔽（PSU-2.340）：幂等写入 conversation_exclusions，
+        使该会话在本机列表、搜索、语义检索、统计、导出、MCP 及后续微信导入与未同步上传（R1）中
+        被彻底屏蔽。不会删除微信原记录，不会删除已同步至远端的云端归档，也不释放本机磁盘空间。
+        仅本机端（能力 local-conversation-delete）。
+      parameters:
+        - { $ref: "#/components/parameters/ConversationId" }
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 屏蔽结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationExclusionResult" }
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: restoreConversation
+      description: >-
+        撤销本机单会话逻辑删除（PSU-2.340）：幂等移除 conversation_exclusions 记录，
+        恢复该会话在本机全部读侧、检索、统计、导出与 MCP 中的可见性，并按需补齐同步出站与
+        下次增量导入检查点。仅本机端（能力 local-conversation-delete）。
+      parameters:
+        - { $ref: "#/components/parameters/ConversationId" }
+        - { $ref: "#/components/parameters/AccountId" }
+      responses:
+        "200":
+          description: 恢复结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationExclusionResult" }
         default:
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/conversations/{conversation_id}/wechat-cleanup:
@@ -4303,6 +4364,57 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/FavoriteArticleSnapshot" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/accounts/{account_id}/annual-report:
+    x-chat-archive-deployments: [local]
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 128 }
+      - name: year
+        in: query
+        required: false
+        schema: { type: integer, default: 2026, minimum: 2020, maximum: 2100 }
+    get:
+      operationId: getLocalAnnualReport
+      summary: 读取指定账号的本机年度聊天报告聚合数据（仅本机端，PSU-2.341）
+      description: 仅在本地桌面端且总开关开启时可用；按需只读扫描本机归档并排除已屏蔽会话，禁止返回他人昵称、头像或聊天原句。
+      responses:
+        "200":
+          description: 本机年度聊天报告聚合结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnnualReportResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/annual-report/ai-status:
+    x-chat-archive-deployments: [local]
+    get:
+      operationId: getLocalAnnualReportAiStatus
+      summary: 查询本机年度聊天报告可选 AI 润色配置状态（仅本机端，零联网，PSU-2.341）
+      responses:
+        "200":
+          description: 当前 BYOK 凭据状态、公益通道可用性与官网 Key 指南地址
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnnualReportAiStatus" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/annual-report/commentary:
+    x-chat-archive-deployments: [local]
+    post:
+      operationId: generateLocalAnnualReportCommentary
+      summary: 按明确确认后的脱敏聚合摘要单次生成年度报告 AI 润色评语（仅本机端，PSU-2.341）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnnualReportCommentaryRequest" }
+      responses:
+        "200":
+          description: 已校验合规的年度报告 AI 润色文案
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnnualReportCommentaryResponse" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
 components:
   parameters:
     AccountId:
@@ -5612,6 +5724,17 @@ components:
           type: array
           items: { type: string }
           description: 恢复时代码替不了、必须由人做的那几件事，跟着清单走。
+    ConversationExclusionResult:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, excluded, display_name]
+      properties:
+        conversation_id: { type: string }
+        excluded: { type: boolean }
+        display_name: { type: string }
+        excluded_at:
+          type: ["string", "null"]
+          format: date-time
     WechatCleanupReadiness:
       type: object
       additionalProperties: false
@@ -5712,8 +5835,10 @@ components:
          attachment-view, remote-conversations, remote-favorites, remote-search, feedback,
          password-login, totp, browser-session, device-revocation,
          presigned-url, object-storage-credentials, remote-backup,
-         share, local-shares, remote-shares, wechat-cleanup, backup-management, pairing-code,
+         share, local-shares, remote-shares, wechat-cleanup, local-conversation-delete,
+         backup-management, pairing-code,
          agent-access, remote-semantic-search, semantic-management, local-semantic-search,
+         local-annual-report,
          server-updates]
       description: >-
         能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。
@@ -8186,6 +8311,7 @@ components:
           items: { type: string, maxLength: 64 }
         user_reply_template: { type: string, maxLength: 8000 }
         source: { type: string, enum: [platform_kb, builtin] }
+        illustration_url: { type: [string, "null"], maxLength: 1000 }
     DiagAssistantProxySummary:
       type: object
       additionalProperties: false
@@ -8249,6 +8375,7 @@ components:
         tool: { type: string, maxLength: 64 }
         status: { type: string, enum: [ok, fail, skip, warn, timeout] }
         summary: { type: string, maxLength: 240 }
+        evidence: { type: [string, "null"], maxLength: 320 }
     DiagAssistantPendingApproval:
       type: object
       additionalProperties: false
@@ -9049,3 +9176,295 @@ components:
         semantic_status:
           type: string
           enum: [ready, building, disabled, unavailable, space_mismatch, degraded, busy]
+    AnnualReportWordItem:
+      type: object
+      additionalProperties: false
+      required: [word, count, tier]
+      properties:
+        word: { type: string, minLength: 1, maxLength: 16 }
+        count: { type: integer, minimum: 1 }
+        tier: { type: string, enum: [xl, lg, md, sm] }
+    AnnualReportEmoticonItem:
+      type: object
+      additionalProperties: false
+      required: [code, label, emoji, count]
+      properties:
+        code: { type: string, minLength: 1, maxLength: 16 }
+        label: { type: string, minLength: 1, maxLength: 16 }
+        emoji: { type: string, minLength: 1, maxLength: 16 }
+        count: { type: integer, minimum: 1 }
+    AnnualReportMetrics:
+      type: object
+      additionalProperties: false
+      required:
+        [total_received, sent_received_ratio_pct, total_chars_sent, book_title,
+         book_equivalent, longest_streak_days, dm_sent, group_sent, dm_ratio_pct,
+         monthly_counts, peak_month, busiest_day_mmdd, busiest_day_count,
+         busiest_day_ratio, hourly_counts, earliest_morning_hhmm, latest_night_hhmm,
+         late_night_days, goodnight_days, peak_hour_start, peak_hour_end,
+         polite_count, polite_ratio_pct, work_word_ratio_pct, recall_count,
+         late_night_recall_count, filehelper_count, meet_count, haha_count,
+         haha_ratio_pct, longest_haha_len, max_burst_count, audio_count,
+         long_voice_count, text_message_count, text_ratio_pct, median_reply_sec,
+         fast_reply_pct, just_saw_count]
+      properties:
+        total_received: { type: integer, minimum: 0 }
+        sent_received_ratio_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 发出占总收发消息的百分比 round(total_sent * 100 / (total_sent + total_received))
+        total_chars_sent: { type: integer, minimum: 0 }
+        book_title: { type: string }
+        book_equivalent: { type: number, minimum: 0 }
+        longest_streak_days: { type: integer, minimum: 0, maximum: 366 }
+        dm_sent: { type: integer, minimum: 0 }
+        group_sent: { type: integer, minimum: 0 }
+        dm_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        monthly_counts:
+          type: array
+          minItems: 12
+          maxItems: 12
+          items: { type: integer, minimum: 0 }
+        peak_month: { type: integer, minimum: 0, maximum: 12 }
+        busiest_day_mmdd: { type: [string, "null"] }
+        busiest_day_count: { type: integer, minimum: 0 }
+        busiest_day_ratio: { type: number, minimum: 0 }
+        hourly_counts:
+          type: array
+          minItems: 24
+          maxItems: 24
+          items: { type: integer, minimum: 0 }
+        earliest_morning_hhmm: { type: [string, "null"] }
+        latest_night_hhmm: { type: [string, "null"] }
+        late_night_days: { type: integer, minimum: 0, maximum: 366 }
+        goodnight_days: { type: integer, minimum: 0, maximum: 366 }
+        peak_hour_start: { type: integer, minimum: 0, maximum: 23 }
+        peak_hour_end: { type: integer, minimum: 0, maximum: 23 }
+        polite_count: { type: integer, minimum: 0 }
+        polite_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        work_word_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        recall_count: { type: integer, minimum: 0 }
+        late_night_recall_count: { type: integer, minimum: 0 }
+        filehelper_count: { type: integer, minimum: 0 }
+        meet_count: { type: integer, minimum: 0 }
+        haha_count: { type: integer, minimum: 0 }
+        haha_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        longest_haha_len: { type: integer, minimum: 0 }
+        max_burst_count: { type: integer, minimum: 0 }
+        audio_count: { type: integer, minimum: 0 }
+        long_voice_count: { type: integer, minimum: 0 }
+        text_message_count: { type: integer, minimum: 0 }
+        text_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        median_reply_sec: { type: integer, minimum: 0 }
+        fast_reply_pct: { type: integer, minimum: 0, maximum: 100 }
+        just_saw_count: { type: integer, minimum: 0 }
+    AnnualReportReceiptRow:
+      type: object
+      additionalProperties: false
+      required: [id, code, label, value, accent]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        label: { type: string }
+        value: { type: string }
+        accent: { type: boolean }
+    AnnualReportCopyVariant:
+      type: object
+      additionalProperties: false
+      required:
+        [p1_hook, p2_caption, p3_contrast, p4_caption, p5_caption, p6_diagnosis,
+         p6_rx, p6_stamp, p7_archetype, p7_quote, p8_title, p8_roasts,
+         p8_prophecy, share_caption]
+      properties:
+        p1_hook: { type: string }
+        p2_caption: { type: string }
+        p3_contrast: { type: string }
+        p4_caption: { type: string }
+        p5_caption: { type: string }
+        p6_diagnosis: { type: string }
+        p6_rx: { type: string }
+        p6_stamp: { type: string }
+        p7_archetype: { type: string }
+        p7_quote: { type: string }
+        p8_title: { type: string }
+        p8_roasts:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: string }
+        p8_prophecy: { type: string }
+        share_caption: { type: string }
+    AnnualReportCopySet:
+      type: object
+      additionalProperties: false
+      required: [playful, plain]
+      properties:
+        playful: { $ref: "#/components/schemas/AnnualReportCopyVariant" }
+        plain: { $ref: "#/components/schemas/AnnualReportCopyVariant" }
+    AnnualReportRedactedSummary:
+      type: object
+      additionalProperties: false
+      required:
+        [year, active_days, longest_streak_days, total_sent, total_received,
+         sent_received_ratio_pct, total_chars_sent, dm_ratio_pct, peak_month,
+         busiest_day_mmdd, busiest_day_count, busiest_day_ratio_x10,
+         max_burst_count, polite_count, polite_ratio_pct, recall_count,
+         late_night_recall_count, latest_night_hhmm, peak_hour_start,
+         peak_hour_end, has_late_night, filehelper_count, meet_count,
+         haha_count, haha_ratio_pct, longest_haha_len, audio_count,
+         long_voice_count, fast_reply_pct, median_reply_sec, just_saw_count,
+         work_word_ratio_pct, top_emoticons]
+      properties:
+        year: { type: integer, minimum: 2020, maximum: 2100 }
+        active_days: { type: integer, minimum: 0, maximum: 366 }
+        longest_streak_days: { type: integer, minimum: 0, maximum: 366 }
+        total_sent: { type: integer, minimum: 0 }
+        total_received: { type: integer, minimum: 0 }
+        sent_received_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        total_chars_sent: { type: integer, minimum: 0 }
+        dm_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        peak_month: { type: integer, minimum: 0, maximum: 12 }
+        busiest_day_mmdd: { type: [string, "null"] }
+        busiest_day_count: { type: integer, minimum: 0 }
+        busiest_day_ratio_x10: { type: integer, minimum: 0, maximum: 10000 }
+        max_burst_count: { type: integer, minimum: 0 }
+        polite_count: { type: integer, minimum: 0 }
+        polite_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        recall_count: { type: integer, minimum: 0 }
+        late_night_recall_count: { type: integer, minimum: 0 }
+        latest_night_hhmm: { type: [string, "null"] }
+        peak_hour_start: { type: integer, minimum: 0, maximum: 23 }
+        peak_hour_end: { type: integer, minimum: 0, maximum: 23 }
+        has_late_night: { type: boolean, default: false }
+        filehelper_count: { type: integer, minimum: 0 }
+        meet_count: { type: integer, minimum: 0 }
+        haha_count: { type: integer, minimum: 0 }
+        haha_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        longest_haha_len: { type: integer, minimum: 0 }
+        audio_count: { type: integer, minimum: 0 }
+        long_voice_count: { type: integer, minimum: 0 }
+        fast_reply_pct: { type: integer, minimum: 0, maximum: 100 }
+        median_reply_sec: { type: integer, minimum: 0, maximum: 86400 }
+        just_saw_count: { type: integer, minimum: 0 }
+        work_word_ratio_pct: { type: integer, minimum: 0, maximum: 100 }
+        top_emoticons:
+          type: array
+          maxItems: 5
+          items: { type: string, minLength: 1, maxLength: 16 }
+    AnnualReportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        [year, snapshot_version, date_from, date_to, cutoff_label, range_label,
+         status, active_days, total_sent, total_received, metrics, soul_tags,
+         soul_word_items, work_words, polite_sample_words, top_emoticons,
+         receipt_rows, defaults, redacted_ai_summary]
+      properties:
+        year: { type: integer }
+        snapshot_version: { type: string }
+        date_from: { type: string }
+        date_to: { type: string }
+        cutoff_label: { type: string }
+        range_label: { type: string }
+        status: { type: string, enum: [ready, sparse, empty] }
+        active_days: { type: integer, minimum: 0 }
+        total_sent: { type: integer, minimum: 0 }
+        total_received: { type: integer, minimum: 0 }
+        metrics: { $ref: "#/components/schemas/AnnualReportMetrics" }
+        soul_tags:
+          type: array
+          maxItems: 8
+          items: { type: string }
+        soul_word_items:
+          type: array
+          maxItems: 60
+          items: { $ref: "#/components/schemas/AnnualReportWordItem" }
+        work_words:
+          type: array
+          maxItems: 8
+          items: { type: string }
+        polite_sample_words:
+          type: array
+          maxItems: 6
+          items: { type: string }
+        top_emoticons:
+          type: array
+          maxItems: 5
+          items: { $ref: "#/components/schemas/AnnualReportEmoticonItem" }
+        receipt_rows:
+          type: array
+          maxItems: 8
+          items: { $ref: "#/components/schemas/AnnualReportReceiptRow" }
+        defaults: { $ref: "#/components/schemas/AnnualReportCopySet" }
+        redacted_ai_summary: { $ref: "#/components/schemas/AnnualReportRedactedSummary" }
+    AnnualReportAiStatus:
+      type: object
+      additionalProperties: false
+      required:
+        [enabled, byok_configured, byok_base_url, byok_model, byok_key_hint,
+         public_available, public_host, public_notice, deepseek_guide_url,
+         privacy_summary]
+      properties:
+        enabled: { type: boolean }
+        byok_configured: { type: boolean }
+        byok_base_url: { type: string }
+        byok_model: { type: string }
+        byok_key_hint: { type: [string, "null"] }
+        public_available: { type: boolean }
+        public_host: { type: [string, "null"] }
+        public_notice: { type: string }
+        deepseek_guide_url: { type: string }
+        privacy_summary: { type: string }
+    AnnualReportCommentaryRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, confirmed, summary]
+      properties:
+        mode: { type: string, enum: [byok, public] }
+        confirmed: { type: boolean }
+        persona:
+          type: string
+          enum: [roast, clinical, fortune, cinema]
+          default: roast
+        tone:
+          type: string
+          enum: [playful, plain]
+          default: playful
+        summary: { $ref: "#/components/schemas/AnnualReportRedactedSummary" }
+        optional_soul_words:
+          type: array
+          maxItems: 12
+          items: { type: string, minLength: 1, maxLength: 8 }
+        base_url: { type: [string, "null"] }
+        model: { type: [string, "null"] }
+        api_key: { type: [string, "null"] }
+        save_credentials: { type: boolean, default: false }
+    AnnualReportCommentaryResponse:
+      type: object
+      additionalProperties: false
+      required:
+        [p1_hook, p2_caption, p3_contrast, p4_caption, p5_caption, p6_diagnosis,
+         p6_rx, p7_archetype, p7_quote, p8_title, p8_roasts, p8_prophecy,
+         share_caption, persona_used, mode_used, model_used]
+      properties:
+        p1_hook: { type: string }
+        p2_caption: { type: string }
+        p3_contrast: { type: string }
+        p4_caption: { type: string }
+        p5_caption: { type: string }
+        p6_diagnosis: { type: string }
+        p6_rx: { type: string }
+        p7_archetype: { type: string }
+        p7_quote: { type: string }
+        p8_title: { type: string }
+        p8_roasts:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: string }
+        p8_prophecy: { type: string }
+        share_caption: { type: string }
+        persona_used: { type: string, enum: [roast, clinical, fortune, cinema] }
+        mode_used: { type: string, enum: [byok, public] }
+        model_used: { type: string }

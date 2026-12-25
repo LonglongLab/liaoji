@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
 import AppNotice from "@/components/ui/AppNotice.vue";
+import { Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 
 import type { SearchHit, SearchIndexStatus } from "@/api/archiveApi";
 import AvatarBadge from "@/components/AvatarBadge.vue";
 import EmoticonText from "@/components/EmoticonText.vue";
+import { useConversationRowMenu } from "@/composables/useConversationRowMenu";
 import { useVisibleIds } from "@/composables/useVisibleIds";
 import { matchesDirectoryFields } from "@/lib/pinyin";
 import {
@@ -51,7 +53,10 @@ const props = withDefaults(defineProps<{
   // 没有成员名单，只匹配会话名与不透明标识。false 时那一行不再说「群成员
   // 匹配」——那句话在这一端是过度声称。缺省 true，理由同上一个 prop。
   memberMatchEnabled?: boolean;
-}>(), { errorCode: null, searchEnabled: true, memberMatchEnabled: true });
+  // 这一端是否支持桌面右键逻辑删除本机会话（PSU-2.340）。远程端默认 false，
+  // 不拦原生右键菜单，也不渲染删除菜单项。
+  deleteEnabled?: boolean;
+}>(), { errorCode: null, searchEnabled: true, memberMatchEnabled: true, deleteEnabled: false });
 
 const emit = defineEmits<{
   "update:filterText": [value: string];
@@ -88,6 +93,8 @@ const emit = defineEmits<{
    * SQLite，**这个事件不监听也完全正确**。
    */
   "prefetch-intent": [conversationId: string];
+  /** 本机右键菜单请求逻辑删除指定会话（PSU-2.340）。 */
+  "request-delete": [conversation: { id: string; displayName: string }];
 }>();
 
 const visibleRows = useVisibleIds();
@@ -227,7 +234,19 @@ const clearFilter = (): void => {
   filterInputRef.value?.focus();
 };
 
+const rowMenu = useConversationRowMenu(
+  computed(() => props.deleteEnabled),
+  (target) => {
+    emit("request-delete", target);
+  },
+);
+
+const onRowContextMenu = (event: MouseEvent, item: RenderConversation): void => {
+  rowMenu.open(event, { id: item.id, displayName: item.display_name });
+};
+
 const onScroll = (event: Event): void => {
+  rowMenu.close(false);
   const el = event.target as HTMLElement;
   if (
     props.hasMore &&
@@ -328,7 +347,9 @@ const onScroll = (event: Event): void => {
             data-feedback-action="打开会话"
             type="button"
             class="conv-search-contact"
+            :class="{ 'is-context-target': rowMenu.menu.value?.id === match.item.id }"
             @click="emit('select', match.item.id)"
+            @contextmenu="onRowContextMenu($event, match.item)"
           >
             <AvatarBadge
               :name="match.item.display_name"
@@ -520,9 +541,13 @@ const onScroll = (event: Event): void => {
           data-feedback-action="打开会话"
           type="button"
           class="conv-item"
-          :class="{ 'is-selected': item.id === selectedId }"
+          :class="{
+            'is-selected': item.id === selectedId,
+            'is-context-target': rowMenu.menu.value?.id === item.id,
+          }"
           :aria-current="item.id === selectedId ? 'true' : undefined"
           @click="emit('select', item.id)"
+          @contextmenu="onRowContextMenu($event, item)"
           @pointerdown="emit('prefetch-intent', item.id)"
           @focus="emit('prefetch-intent', item.id)"
         >
@@ -553,5 +578,33 @@ const onScroll = (event: Event): void => {
         </p>
       </template>
     </div>
+    <Teleport to="body">
+      <div
+        v-if="rowMenu.menu.value !== null"
+        :ref="(el) => { rowMenu.menuRef.value = el as HTMLElement | null; }"
+        class="row-menu conv-context-menu"
+        role="menu"
+        aria-label="会话操作"
+        data-testid="conv-context-menu"
+        :style="rowMenu.style.value"
+        @keydown="rowMenu.onKeydown"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="row-menu-danger"
+          data-feedback-action="删除会话"
+          data-testid="conv-context-delete"
+          @click="rowMenu.requestDelete"
+        >
+          <Trash2
+            :size="15"
+            :stroke-width="2"
+            aria-hidden="true"
+          />
+          <span>从本机删除会话…</span>
+        </button>
+      </div>
+    </Teleport>
   </aside>
 </template>

@@ -1136,6 +1136,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/assistant/asset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDiagAssistantAsset"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/diagnostics/assistant/host-state": {
         parameters: {
             query?: never;
@@ -2161,6 +2177,24 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}/exclude": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 本机单会话逻辑删除与导入屏蔽（PSU-2.340）：幂等写入 conversation_exclusions， 使该会话在本机列表、搜索、语义检索、统计、导出、MCP 及后续微信导入与未同步上传（R1）中 被彻底屏蔽。不会删除微信原记录，不会删除已同步至远端的云端归档，也不释放本机磁盘空间。 仅本机端（能力 local-conversation-delete）。 */
+        post: operations["excludeConversation"];
+        /** @description 撤销本机单会话逻辑删除（PSU-2.340）：幂等移除 conversation_exclusions 记录， 恢复该会话在本机全部读侧、检索、统计、导出与 MCP 中的可见性，并按需补齐同步出站与 下次增量导入检查点。仅本机端（能力 local-conversation-delete）。 */
+        delete: operations["restoreConversation"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3378,6 +3412,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/annual-report": {
+        parameters: {
+            query?: {
+                year?: number;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 读取指定账号的本机年度聊天报告聚合数据（仅本机端，PSU-2.341）
+         * @description 仅在本地桌面端且总开关开启时可用；按需只读扫描本机归档并排除已屏蔽会话，禁止返回他人昵称、头像或聊天原句。
+         */
+        get: operations["getLocalAnnualReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annual-report/ai-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询本机年度聊天报告可选 AI 润色配置状态（仅本机端，零联网，PSU-2.341） */
+        get: operations["getLocalAnnualReportAiStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annual-report/commentary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按明确确认后的脱敏聚合摘要单次生成年度报告 AI 润色评语（仅本机端，PSU-2.341） */
+        post: operations["generateLocalAnnualReportCommentary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4095,6 +4187,13 @@ export interface components {
             /** @description 恢复时代码替不了、必须由人做的那几件事，跟着清单走。 */
             restore_notes: string[];
         };
+        ConversationExclusionResult: {
+            conversation_id: string;
+            excluded: boolean;
+            display_name: string;
+            /** Format: date-time */
+            excluded_at?: string | null;
+        };
         WechatCleanupReadiness: {
             conversation_id: string;
             /** @enum {integer} */
@@ -4165,7 +4264,7 @@ export interface components {
          * @description 能力词表，与 docs/local-remote-boundary.md 第 3 节的功能归属表一一对应。 归属端与对应路由写在前端集中清单 frontend/src/lib/capabilities.ts 里， 本枚举只固定名字，好让两端说的是同一件事。
          * @enum {string}
          */
-        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-favorites" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-favorites" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search" | "server-updates";
+        CapabilityId: "wechat-decryption" | "source-scan" | "windows-keystore" | "onboarding" | "local-overview" | "local-conversations" | "local-favorites" | "local-search" | "local-stats" | "local-export" | "local-settings" | "media-cache" | "safe-unload" | "remote-stats" | "remote-export" | "incremental-sync" | "sync-health" | "archive-status" | "object-storage-config" | "attachment-view" | "remote-conversations" | "remote-favorites" | "remote-search" | "feedback" | "password-login" | "totp" | "browser-session" | "device-revocation" | "presigned-url" | "object-storage-credentials" | "remote-backup" | "share" | "local-shares" | "remote-shares" | "wechat-cleanup" | "local-conversation-delete" | "backup-management" | "pairing-code" | "agent-access" | "remote-semantic-search" | "semantic-management" | "local-semantic-search" | "local-annual-report" | "server-updates";
         Capability: {
             id: components["schemas"]["CapabilityId"];
             /**
@@ -5469,6 +5568,7 @@ export interface components {
             user_reply_template: string;
             /** @enum {string} */
             source?: "platform_kb" | "builtin";
+            illustration_url?: string | null;
         };
         DiagAssistantProxySummary: {
             proxy_env_detected: boolean;
@@ -5504,6 +5604,7 @@ export interface components {
             /** @enum {string} */
             status: "ok" | "fail" | "skip" | "warn" | "timeout";
             summary: string;
+            evidence?: string | null;
         };
         DiagAssistantPendingApproval: {
             approval_id: string;
@@ -5940,6 +6041,199 @@ export interface components {
             items: components["schemas"]["FavoriteSemanticHit"][];
             /** @enum {string} */
             semantic_status: "ready" | "building" | "disabled" | "unavailable" | "space_mismatch" | "degraded" | "busy";
+        };
+        AnnualReportWordItem: {
+            word: string;
+            count: number;
+            /** @enum {string} */
+            tier: "xl" | "lg" | "md" | "sm";
+        };
+        AnnualReportEmoticonItem: {
+            code: string;
+            label: string;
+            emoji: string;
+            count: number;
+        };
+        AnnualReportMetrics: {
+            total_received: number;
+            /** @description 发出占总收发消息的百分比 round(total_sent * 100 / (total_sent + total_received)) */
+            sent_received_ratio_pct: number;
+            total_chars_sent: number;
+            book_title: string;
+            book_equivalent: number;
+            longest_streak_days: number;
+            dm_sent: number;
+            group_sent: number;
+            dm_ratio_pct: number;
+            monthly_counts: number[];
+            peak_month: number;
+            busiest_day_mmdd: string | null;
+            busiest_day_count: number;
+            busiest_day_ratio: number;
+            hourly_counts: number[];
+            earliest_morning_hhmm: string | null;
+            latest_night_hhmm: string | null;
+            late_night_days: number;
+            goodnight_days: number;
+            peak_hour_start: number;
+            peak_hour_end: number;
+            polite_count: number;
+            polite_ratio_pct: number;
+            work_word_ratio_pct: number;
+            recall_count: number;
+            late_night_recall_count: number;
+            filehelper_count: number;
+            meet_count: number;
+            haha_count: number;
+            haha_ratio_pct: number;
+            longest_haha_len: number;
+            max_burst_count: number;
+            audio_count: number;
+            long_voice_count: number;
+            text_message_count: number;
+            text_ratio_pct: number;
+            median_reply_sec: number;
+            fast_reply_pct: number;
+            just_saw_count: number;
+        };
+        AnnualReportReceiptRow: {
+            id: string;
+            code: string;
+            label: string;
+            value: string;
+            accent: boolean;
+        };
+        AnnualReportCopyVariant: {
+            p1_hook: string;
+            p2_caption: string;
+            p3_contrast: string;
+            p4_caption: string;
+            p5_caption: string;
+            p6_diagnosis: string;
+            p6_rx: string;
+            p6_stamp: string;
+            p7_archetype: string;
+            p7_quote: string;
+            p8_title: string;
+            p8_roasts: string[];
+            p8_prophecy: string;
+            share_caption: string;
+        };
+        AnnualReportCopySet: {
+            playful: components["schemas"]["AnnualReportCopyVariant"];
+            plain: components["schemas"]["AnnualReportCopyVariant"];
+        };
+        AnnualReportRedactedSummary: {
+            year: number;
+            active_days: number;
+            longest_streak_days: number;
+            total_sent: number;
+            total_received: number;
+            sent_received_ratio_pct: number;
+            total_chars_sent: number;
+            dm_ratio_pct: number;
+            peak_month: number;
+            busiest_day_mmdd: string | null;
+            busiest_day_count: number;
+            busiest_day_ratio_x10: number;
+            max_burst_count: number;
+            polite_count: number;
+            polite_ratio_pct: number;
+            recall_count: number;
+            late_night_recall_count: number;
+            latest_night_hhmm: string | null;
+            peak_hour_start: number;
+            peak_hour_end: number;
+            /** @default false */
+            has_late_night: boolean;
+            filehelper_count: number;
+            meet_count: number;
+            haha_count: number;
+            haha_ratio_pct: number;
+            longest_haha_len: number;
+            audio_count: number;
+            long_voice_count: number;
+            fast_reply_pct: number;
+            median_reply_sec: number;
+            just_saw_count: number;
+            work_word_ratio_pct: number;
+            top_emoticons: string[];
+        };
+        AnnualReportResponse: {
+            year: number;
+            snapshot_version: string;
+            date_from: string;
+            date_to: string;
+            cutoff_label: string;
+            range_label: string;
+            /** @enum {string} */
+            status: "ready" | "sparse" | "empty";
+            active_days: number;
+            total_sent: number;
+            total_received: number;
+            metrics: components["schemas"]["AnnualReportMetrics"];
+            soul_tags: string[];
+            soul_word_items: components["schemas"]["AnnualReportWordItem"][];
+            work_words: string[];
+            polite_sample_words: string[];
+            top_emoticons: components["schemas"]["AnnualReportEmoticonItem"][];
+            receipt_rows: components["schemas"]["AnnualReportReceiptRow"][];
+            defaults: components["schemas"]["AnnualReportCopySet"];
+            redacted_ai_summary: components["schemas"]["AnnualReportRedactedSummary"];
+        };
+        AnnualReportAiStatus: {
+            enabled: boolean;
+            byok_configured: boolean;
+            byok_base_url: string;
+            byok_model: string;
+            byok_key_hint: string | null;
+            public_available: boolean;
+            public_host: string | null;
+            public_notice: string;
+            deepseek_guide_url: string;
+            privacy_summary: string;
+        };
+        AnnualReportCommentaryRequest: {
+            /** @enum {string} */
+            mode: "byok" | "public";
+            confirmed: boolean;
+            /**
+             * @default roast
+             * @enum {string}
+             */
+            persona: "roast" | "clinical" | "fortune" | "cinema";
+            /**
+             * @default playful
+             * @enum {string}
+             */
+            tone: "playful" | "plain";
+            summary: components["schemas"]["AnnualReportRedactedSummary"];
+            optional_soul_words?: string[];
+            base_url?: string | null;
+            model?: string | null;
+            api_key?: string | null;
+            /** @default false */
+            save_credentials: boolean;
+        };
+        AnnualReportCommentaryResponse: {
+            p1_hook: string;
+            p2_caption: string;
+            p3_contrast: string;
+            p4_caption: string;
+            p5_caption: string;
+            p6_diagnosis: string;
+            p6_rx: string;
+            p7_archetype: string;
+            p7_quote: string;
+            p8_title: string;
+            p8_roasts: string[];
+            p8_prophecy: string;
+            share_caption: string;
+            /** @enum {string} */
+            persona_used: "roast" | "clinical" | "fortune" | "cinema";
+            /** @enum {string} */
+            mode_used: "byok" | "public";
+            model_used: string;
         };
     };
     responses: {
@@ -8012,6 +8306,33 @@ export interface operations {
             default: components["responses"]["ErrorResponse"];
         };
     };
+    getDiagAssistantAsset: {
+        parameters: {
+            query: {
+                /** @description 已发布知识库白名单内的操作示意图 HTTPS 地址。 */
+                url: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 同源代理返回的知识库操作示意图二进制内容（仅允许 PNG/JPEG/WebP/GIF，且受 CSP 沙箱与 2 MiB 上限约束）。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "image/webp": string;
+                    "image/gif": string;
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
     getDiagAssistantHostState: {
         parameters: {
             query?: never;
@@ -9685,6 +10006,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationDetail"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    excludeConversation: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 屏蔽结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationExclusionResult"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    restoreConversation: {
+        parameters: {
+            query: {
+                /** @description 所有业务查询必须显式携带账号 ID */
+                account_id: components["parameters"]["AccountId"];
+            };
+            header?: never;
+            path: {
+                conversation_id: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 恢复结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationExclusionResult"];
                 };
             };
             default: components["responses"]["ErrorResponse"];
@@ -11746,6 +12119,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FavoriteArticleSnapshot"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getLocalAnnualReport: {
+        parameters: {
+            query?: {
+                year?: number;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 本机年度聊天报告聚合结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnualReportResponse"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    getLocalAnnualReportAiStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前 BYOK 凭据状态、公益通道可用性与官网 Key 指南地址 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnualReportAiStatus"];
+                };
+            };
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    generateLocalAnnualReportCommentary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnualReportCommentaryRequest"];
+            };
+        };
+        responses: {
+            /** @description 已校验合规的年度报告 AI 润色文案 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnualReportCommentaryResponse"];
                 };
             };
             default: components["responses"]["ErrorResponse"];

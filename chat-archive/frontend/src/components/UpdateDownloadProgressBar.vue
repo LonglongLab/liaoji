@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { LoaderCircle } from "@lucide/vue";
 import { computed } from "vue";
 
 import type { UpdateDownloadProgress } from "@/api/archiveApi";
@@ -9,16 +10,25 @@ const props = withDefaults(
     progress: UpdateDownloadProgress | null | undefined;
     version?: string | null;
     compact?: boolean;
+    inline?: boolean;
     barTestId?: string | null;
   }>(),
   {
     version: null,
     compact: false,
+    inline: false,
     barTestId: null,
   },
 );
 
 const view = computed(() => describeUpdateDownload(props.progress, props.version));
+const isPreparing = computed(() => props.progress?.phase === "verifying");
+const displayPhaseLabel = computed(() => {
+  if (!props.inline) return view.value.phaseLabel;
+  if (props.progress?.phase === "verifying") return "正在准备更新…";
+  if (props.progress?.phase === "downloading") return "正在下载";
+  return view.value.phaseLabel;
+});
 const barLabel = computed(() => {
   const target = props.progress?.version ?? props.version;
   return target ? `正在下载新版本 ${target}` : "正在下载新版本";
@@ -29,13 +39,22 @@ const hasMeta = computed(() => view.value.bytesText !== null || view.value.netwo
 <template>
   <div
     class="update-dl"
-    :class="{ 'is-compact': compact }"
+    :class="{ 'is-compact': compact, 'is-inline': inline }"
   >
     <div class="update-dl-head">
       <span
         class="update-dl-phase"
         :class="{ 'is-stalled': view.stalled && !view.determinate }"
-      >{{ view.phaseLabel }}</span>
+      >
+        <LoaderCircle
+          v-if="isPreparing"
+          class="update-dl-spinner"
+          :size="13"
+          :stroke-width="2.2"
+          aria-hidden="true"
+        />
+        <span>{{ displayPhaseLabel }}</span>
+      </span>
       <strong
         v-if="view.percent !== null"
         class="update-dl-percent"

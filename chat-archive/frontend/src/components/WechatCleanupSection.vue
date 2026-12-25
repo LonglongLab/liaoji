@@ -388,10 +388,14 @@ onBeforeUnmount(() => {
     </AppAction>
     <p
       v-if="!open && notConfigured"
-      class="wechat-cleanup-why"
+      class="wechat-cleanup-why wechat-cleanup-why-bar"
     >
-      远程归档未配置
-      <AppAction to="/pairing">
+      <span>远程归档未配置</span>
+      <AppAction
+        to="/pairing"
+        variant="inline"
+        class="wechat-cleanup-pair-link"
+      >
         连接远程档案
       </AppAction>
     </p>
@@ -1230,6 +1234,36 @@ onBeforeUnmount(() => {
   margin: 6px 0 0;
   color: var(--amber-text);
   font-size: 12px;
+}
+
+.wechat-cleanup-why.wechat-cleanup-why-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+a.app-action.wechat-cleanup-pair-link {
+  flex: none;
+  min-height: 32px;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  a.app-action.wechat-cleanup-pair-link {
+    min-height: 44px;
+  }
 }
 
 .wechat-cleanup-checks {

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import cast
 
 from chat_archive.adapters.sqlite.connection import open_sqlite
+from chat_archive.archive.exclusions import not_excluded_sql
 from chat_archive.domain.errors import ArchiveError, ErrorCode, RecommendedAction
 from chat_archive.domain.models import JobStatus
 from chat_archive.html_export import write_html_bundle
@@ -253,10 +254,11 @@ class ExportService:
     def estimate(self, scope: ExportScope) -> ExportEstimate:
         _validate_scope(scope)
         conditions, parameters = scope_conditions(scope)
-        where = " AND ".join(conditions)
         media_where = "a.kind IN (" + ",".join("?" for _ in scope.attachment_kinds) + ")" if scope.attachment_kinds else "0"
         with closing(self._connect(scope)) as connection:
             self._require_account(connection, scope.account_id)
+            conditions.append(not_excluded_sql(connection, "m.source_account_id", "m.conversation_id"))
+            where = " AND ".join(conditions)
             counts = connection.execute(
                 f"""
                 WITH counts AS (
@@ -380,6 +382,7 @@ class ExportService:
             parameters.extend((conversation, created_at, sequence, local_id, identifier))
         with closing(self._connect(scope)) as connection:
             self._require_account(connection, scope.account_id)
+            conditions.append(not_excluded_sql(connection, "m.source_account_id", "m.conversation_id"))
             rows = connection.execute(
                 f"SELECT {_EXPORT_ORDER_KEY} FROM messages m WHERE {' AND '.join(conditions)} "
                 f"ORDER BY {_EXPORT_ORDER_BY} LIMIT ?",
@@ -429,6 +432,9 @@ class ExportService:
             columns = (*_MESSAGE_FIELDS, "source_account_id", "source_message_id", "app_card_json", "source_sequence", "source_local_id")
             try:
                 with closing(self._connect(scope)) as frozen:
+                    conditions.append(
+                        not_excluded_sql(frozen, "m.source_account_id", "m.conversation_id")
+                    )
                     frozen.execute("ATTACH DATABASE ? AS snapshot", (str(path),))
                     frozen.execute("BEGIN")
                     frozen.execute(f"CREATE TABLE snapshot.messages AS SELECT {', '.join('m.' + c for c in columns)} FROM messages m WHERE {' AND '.join(conditions)}", parameters)

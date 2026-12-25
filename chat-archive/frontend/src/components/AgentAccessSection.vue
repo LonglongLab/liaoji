@@ -164,7 +164,14 @@ async function hydrateScopeNames(grants: AgentAccessGrant[]): Promise<void> {
           : await api.getRemoteConversation(item.chat, { sourceAccountId: item.accountId });
         if (!disposed && generation === scopeLoad && detail.display_name) scopeNames.value[key] = detail.display_name;
         else if (!disposed && generation === scopeLoad) scopeNameError.value = true;
-      } catch { if (!disposed && generation === scopeLoad) scopeNameError.value = true; }
+      } catch (error) {
+        if (disposed || generation !== scopeLoad) return;
+        if (props.local && error instanceof ArchiveApiError && error.code === "NOT_FOUND") {
+          scopeNames.value[key] = "已从本机隐藏";
+        } else {
+          scopeNameError.value = true;
+        }
+      }
     }));
   }
 }

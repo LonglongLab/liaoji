@@ -295,7 +295,7 @@ const goToUpdates = (): void => {
         >
         <strong>服务端有新版本 v{{ version }}</strong>
         <p>
-          当前 v{{ status?.current_version }}{{ offerChannelLabel }}{{ offerSizeText }}
+          v{{ status?.current_version }} → v{{ version }}{{ offerChannelLabel }}{{ offerSizeText }}
         </p>
         <p>{{ updateKindSummary }}</p>
 

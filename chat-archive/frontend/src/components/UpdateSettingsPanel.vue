@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { LoaderCircle, RefreshCw, Zap } from "@lucide/vue";
 import AppAction from "@/components/ui/AppAction.vue";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, ref, watch } from "vue";
@@ -40,6 +41,7 @@ const updateQuery = useQuery({
   refetchInterval: statusPollInterval,
 });
 const actionError = ref<string | null>(null);
+const lastFailedAction = ref<"setting" | "check" | "download" | "restart" | "rollback" | null>(null);
 const rollbackConfirming = ref(false);
 // 「重启并安装」被接受之后，这一页马上就会随窗口一起关掉。
 const restarting = ref(false);
@@ -135,6 +137,20 @@ const actionErrorMatchesLast = computed(
     !rollbackConfirming.value &&
     actionError.value === lastError.value,
 );
+const DOWNLOAD_FAILURE_CODES = new Set([
+  "UPDATE_SIGNATURE_INVALID",
+  "UPDATE_PACKAGE_INVALID",
+  "UPDATE_INSTALL_LOCATION_REQUIRED",
+  "UPDATE_INSTALL_PERMISSION_REQUIRED",
+]);
+const showRetryDownload = computed(
+  () =>
+    status.value?.update_kind !== "unavailable" &&
+    (lastFailedAction.value === "download" ||
+      (lastFailedAction.value === null &&
+        status.value?.last_error_code != null &&
+        DOWNLOAD_FAILURE_CODES.has(status.value.last_error_code))),
+);
 const showActionError = computed(
   () =>
     actionError.value !== null &&
@@ -165,10 +181,11 @@ const autoCheckActive = computed((): UpdateStatus | null => {
   if (value.check_phase === undefined || value.check_phase === "disabled") return null;
   return value;
 });
-const autoCheckText = computed((): string | null => {
+const isAutoChecking = computed(() => autoCheckActive.value?.check_phase === "checking");
+const isChecking = computed(() => busyAction.value === "check" || isAutoChecking.value);
+const autoCheckFailureText = computed((): string | null => {
   const value = autoCheckActive.value;
   if (value === null) return null;
-  if (value.check_phase === "checking") return "正在自动检查…";
   if ((value.consecutive_check_failures ?? 0) > 0) {
     const next = clock(value.next_check_at);
     return next === null ? "上次检查没连上" : `上次检查没连上 · 约 ${next} 重试`;
@@ -206,9 +223,11 @@ const run = async (
 ): Promise<void> => {
   busyAction.value = action;
   actionError.value = null;
+  lastFailedAction.value = null;
   try {
     await work();
   } catch (error: unknown) {
+    lastFailedAction.value = action;
     actionError.value = error instanceof ArchiveApiError
       ? (UPDATE_ERRORS[error.code] ?? error.message) : fallback;
   } finally {
@@ -322,9 +341,41 @@ const postpone = (): Promise<void> => run("setting", async () => {
 const quick = computed(() => status.value?.update_kind === "quick");
 const metadataUnavailable = computed(() => status.value?.manifest_state === "stale" ||
   status.value?.manifest_state === "clock_skew");
-const snoozed = computed(() => (status.value?.postponed_until ?? 0) > Date.now());
-const offerSize = computed(() => status.value?.offer_size == null ? "" :
-  `，约 ${formatByteSize(status.value.offer_size, { minUnit: "MB", maxUnit: "MB" }) ?? "0.0 MB"}`);
+const snoozed = computed(() => {
+  const value = status.value;
+  const version = stagedVersion.value ?? offeredVersion.value;
+  if (value === undefined || version === null) return false;
+  if ((value.postponed_until ?? 0) <= Date.now()) return false;
+  return value.postponed_version == null || value.postponed_version === version;
+});
+const offerSizeCompact = computed(() =>
+  status.value?.offer_size == null
+    ? ""
+    : (formatByteSize(status.value.offer_size, { minUnit: "MB", maxUnit: "MB" }) ?? "0.0 MB"),
+);
+const targetVersion = computed(
+  () => (isDownloading.value ? downloadingVersion.value : null) ?? stagedVersion.value ?? offeredVersion.value,
+);
+const hasRuntimeInfo = computed(() => status.value?.runtime_id != null);
+const hasScheduleInfo = computed(() => autoCheckSchedule.value !== null && !restarting.value);
+const hasInstallInfo = computed(
+  () => stagedVersion.value !== null && !restarting.value && !quick.value,
+);
+const hasInfoTip = computed(
+  () => hasRuntimeInfo.value || hasScheduleInfo.value || hasInstallInfo.value,
+);
+const infoTipLabel = computed(() => {
+  if (hasScheduleInfo.value) return "自动检查与运行环境";
+  if (hasRuntimeInfo.value) return "运行环境信息";
+  return "安装说明";
+});
+const rowStacked = computed(
+  () =>
+    offeredVersion.value !== null ||
+    stagedVersion.value !== null ||
+    isDownloading.value ||
+    metadataUnavailable.value,
+);
 </script>
 
 
@@ -372,67 +423,104 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
     >
       <div
         class="settings-row update-status-row"
-        :class="{ 'is-stacked': offeredVersion !== null || stagedVersion !== null || metadataUnavailable }"
+        :class="{ 'is-stacked': rowStacked }"
       >
         <div class="settings-row-main">
-          <div class="settings-row-title">
-            <span>聊册 <span data-testid="current-version">{{ status.current_version }}</span></span>
-            <SettingsTip
-              v-if="stagedVersion !== null && !restarting && !quick"
-              label="安装说明"
+          <div class="settings-row-title update-title-line">
+            <span class="update-version-flow">
+              <span>聊册 <span data-testid="current-version">{{ status.current_version }}</span></span>
+              <template v-if="targetVersion !== null && !restarting">
+                <span
+                  class="update-version-arrow"
+                  aria-hidden="true"
+                >→</span>
+                <span
+                  class="update-version-target"
+                  :class="{
+                    'is-ready': stagedVersion !== null && !isDownloading && !isRollback,
+                    'is-offer': stagedVersion === null && !isDownloading,
+                    'is-rollback': stagedVersion !== null && !isDownloading && isRollback,
+                  }"
+                  data-testid="target-version"
+                >{{ targetVersion }}</span>
+              </template>
+            </span>
+            <span
+              v-if="stagedVersion !== null && !restarting && status.staged_channel === 'preview'"
+              class="update-meta-chip"
+            >测试版</span>
+            <span
+              v-if="stagedVersion === null && !isDownloading && offeredVersion !== null && !restarting && status.update_kind != null"
+              class="update-meta-chip"
+              :class="{ 'is-warn': status.update_kind === 'unavailable' }"
+              :title="quick ? (offerSizeCompact ? `快速热更新，约 ${offerSizeCompact}` : '快速热更新') : status.update_kind === 'unavailable' ? '此版本需要完整安装包，尚未提供' : '完整安装包'"
+              data-testid="update-kind-chip"
             >
-              安装大约 1 分钟，期间会显示安装进度。
-            </SettingsTip>
-            <SettingsTip
-              v-else-if="autoCheckSchedule !== null && !restarting"
-              label="自动检查"
-            >
-              <span data-testid="update-auto-check-schedule">{{ autoCheckSchedule }}</span>
-              开着聊册时每 30 分钟左右查一次，网络恢复或回到窗口时会补查。
-            </SettingsTip>
-          </div>
-          <div class="settings-row-sub">
+              <Zap
+                v-if="quick"
+                :size="12"
+                :stroke-width="2.1"
+                aria-hidden="true"
+              />
+              <span>{{ quick ? (offerSizeCompact || "快速更新") : status.update_kind === "unavailable" ? "暂缺安装包" : (offerSizeCompact ? `安装包 ${offerSizeCompact}` : "安装包") }}</span>
+            </span>
             <span
               v-if="restarting"
+              class="update-restarting-inline"
               role="status"
               data-testid="update-restarting"
-            >{{ quick ? "正在重启聊册……" : "正在关闭聊册，安装窗口马上出现……" }}</span>
-            <span v-else-if="stagedVersion !== null">
-              {{ isRollback ? `已准备好回到 ${stagedVersion}` : `${stagedVersion} 已下好` }}
-              · {{ status.staged_channel === "preview" ? "测试渠道 · " : "" }}{{ quick ? "重启聊册后生效" : status.channel == null ? "也可以等下次退出时自动装" : "点击立即更新运行安装程序" }}
-            </span>
-            <span v-else-if="isDownloading">
-              正在下载 {{ downloadingVersion }}，可以继续用
+            >
+              <LoaderCircle
+                class="update-spin"
+                :size="13"
+                :stroke-width="2.2"
+                aria-hidden="true"
+              />
+              <span>{{ quick ? "正在重启聊册…" : "正在打开安装窗口…" }}</span>
             </span>
             <span
-              v-else-if="offeredVersion !== null"
-              class="settings-pill is-warn"
-            >有新版本 {{ offeredVersion }}</span>
+              v-else-if="stagedVersion !== null && !isDownloading"
+              class="settings-pill is-ok"
+              role="status"
+              data-testid="update-ready"
+            >{{ isRollback ? "待回退" : "已就绪" }}</span>
             <span
-              v-else-if="knownLatest"
+              v-else-if="knownLatest && !isDownloading"
               class="settings-pill is-ok"
               role="status"
               data-testid="update-latest"
-            >已是最新版本</span>
-            <span v-if="!configured">
-              这份聊册没有配置更新来源，无法在应用内更新。
-            </span>
-            <span v-else-if="status.checked_at === null && offeredVersion === null && stagedVersion === null">尚未检查更新</span>
+            >已是最新</span>
+            <SettingsTip
+              v-if="hasInfoTip"
+              symbol="i"
+              :label="infoTipLabel"
+            >
+              <span
+                v-if="status.runtime_id != null"
+                class="settings-tip-line"
+                data-testid="runtime-identity"
+              >运行环境：{{ status.platform === "macos-arm64" ? "macOS" : "Windows" }} · 底座 <code>{{ status.runtime_id.slice(0, 8) }}</code></span>
+              <span
+                v-if="autoCheckSchedule !== null && !restarting"
+                class="settings-tip-line"
+                data-testid="update-auto-check-schedule"
+              >{{ autoCheckSchedule }}</span>
+              <span
+                v-if="autoCheckSchedule !== null && !restarting"
+                class="settings-tip-line"
+              >开着聊册时每 30 分钟左右自动检查，网络恢复或回到窗口时会补查。</span>
+              <span
+                v-if="stagedVersion !== null && !restarting && !quick"
+                class="settings-tip-line"
+              >安装大约 1 分钟，期间会显示安装进度。</span>
+            </SettingsTip>
           </div>
           <div
-            v-if="status.runtime_id != null"
+            v-if="!configured"
             class="settings-row-sub"
-            data-testid="runtime-identity"
           >
-            {{ status.platform === "macos-arm64" ? "macOS" : "Windows" }} · {{ status.runtime_id.slice(0, 8) }} · {{ status.channel === "preview" ? "接收正式版和测试版" : "仅接收正式版" }}
+            这份聊册没有配置更新来源，无法在应用内更新。
           </div>
-          <p
-            v-if="offeredVersion !== null && status.update_kind != null"
-            class="settings-row-sub"
-          >
-            {{ quick ? "快速更新" : status.update_kind === "unavailable" ? "此版本需要完整安装包，尚未提供" : "完整更新" }}{{ offerSize }}。
-            {{ quick ? "下载并校验后，点击立即更新重启聊册。" : status.update_kind === "full" ? "需要运行安装程序。" : "" }}
-          </p>
           <p
             v-if="metadataUnavailable"
             class="notice-warn"
@@ -441,28 +529,37 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
             {{ status.manifest_state === "stale" ? "更新信息已过期，暂时无法确认是否有新版本。你仍可正常使用聊册。" : "系统时间异常，暂时无法确认更新信息。请校准时间后重试。" }}
           </p>
           <p
+            v-if="offeredVersion !== null && !isDownloading && !restarting && status.update_kind === 'unavailable'"
+            class="notice-warn"
+            role="status"
+            data-testid="update-unavailable-notice"
+          >
+            此版本需要完整安装包，尚未提供。
+          </p>
+          <p
             v-if="status.fallback != null"
             class="notice-warn"
             role="status"
           >
             新版本启动失败，已回到 {{ status.current_version }}。
           </p>
-          <p
-            v-if="snoozed"
-            class="settings-row-sub"
-          >
-            24 小时内不再提醒这个版本。
-          </p>
           <div
-            v-if="autoCheckText !== null && !restarting"
+            v-if="autoCheckFailureText !== null && !restarting"
             class="settings-row-sub"
             data-testid="update-auto-check"
           >
-            {{ autoCheckText }}
+            {{ autoCheckFailureText }}
           </div>
+          <UpdateDownloadProgressBar
+            v-if="isDownloading && !restarting"
+            inline
+            :progress="activeDownload"
+            :version="downloadingVersion"
+            bar-test-id="update-downloading"
+          />
         </div>
         <div
-          v-if="!restarting"
+          v-if="!restarting && !isDownloading"
           class="settings-row-trail"
         >
           <AppAction
@@ -480,13 +577,9 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
                 ? "正在准备重启…"
                 : isRollback
                   ? `重启并回到 ${stagedVersion}`
-                  : quick ? `立即更新 ${stagedVersion}` : `重启并安装 ${stagedVersion}`
+                  : quick ? "立即重启更新" : `重启并安装 ${stagedVersion}`
             }}
           </AppAction>
-          <span
-            v-else-if="isDownloading"
-            class="settings-pill is-run"
-          >下载中</span>
           <AppAction
             v-else-if="offeredVersion !== null"
             data-feedback-action="下载更新"
@@ -497,7 +590,7 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
             :disabled="!configured || controlsBusy || metadataUnavailable || status.update_kind === 'unavailable'"
             @click="download"
           >
-            更新到 {{ offeredVersion }}
+            {{ showRetryDownload ? "重试下载" : `更新到 ${offeredVersion}` }}
           </AppAction>
           <AppAction
             v-else
@@ -506,13 +599,21 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
             variant="secondary"
             type="button"
             data-testid="check-update"
-            :disabled="!configured || controlsBusy"
+            :aria-busy="isChecking"
+            :disabled="!configured || controlsBusy || isAutoChecking"
             @click="checkForUpdates"
           >
-            {{ busyAction === "check" ? "正在检查…" : "检查更新" }}
+            <RefreshCw
+              v-if="isChecking"
+              class="update-spin"
+              :size="13"
+              :stroke-width="2"
+              aria-hidden="true"
+            />
+            <span>{{ isChecking ? "检查中…" : "检查更新" }}</span>
           </AppAction>
           <AppAction
-            v-if="!isDownloading && status.channel != null && (offeredVersion !== null || stagedVersion !== null) && !snoozed"
+            v-if="status.channel != null && (offeredVersion !== null || stagedVersion !== null) && !snoozed"
             class="text-action"
             type="button"
             :disabled="controlsBusy"
@@ -520,27 +621,34 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
           >
             以后再说
           </AppAction>
+          <span
+            v-else-if="status.channel != null && (offeredVersion !== null || stagedVersion !== null) && snoozed"
+            class="update-snoozed-badge"
+            role="status"
+            aria-label="已暂缓 24 小时，期间不再提醒这个版本"
+            data-testid="update-snoozed"
+            title="24 小时内不再提醒这个版本"
+          >已暂缓 24h</span>
           <AppAction
-            v-if="!isDownloading && status.channel != null && (metadataUnavailable || offeredVersion !== null || stagedVersion !== null)"
-            class="text-action"
+            v-if="status.channel != null && (offeredVersion !== null || stagedVersion !== null)"
+            class="button secondary update-icon-btn"
+            variant="secondary"
             type="button"
-            :disabled="controlsBusy"
+            aria-label="重新检查"
+            title="重新检查"
+            data-testid="recheck-update"
+            :aria-busy="isChecking"
+            :disabled="!configured || controlsBusy || isAutoChecking"
             @click="checkForUpdates"
           >
-            重新检查
+            <RefreshCw
+              :class="{ 'update-spin': isChecking }"
+              :size="14"
+              :stroke-width="2"
+              aria-hidden="true"
+            />
           </AppAction>
         </div>
-      </div>
-
-      <div
-        v-if="isDownloading && !restarting"
-        class="settings-row-extra update-download-extra"
-      >
-        <UpdateDownloadProgressBar
-          :progress="activeDownload"
-          :version="downloadingVersion"
-          bar-test-id="update-downloading"
-        />
       </div>
 
       <div
@@ -594,10 +702,10 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
         <div class="settings-row-main">
           <div class="settings-row-title">
             <label for="update-preview">接收测试版</label>
+            <SettingsTip label="测试版说明">
+              同时接收正式版和测试版，优先更新到更高版本。测试版可能不稳定；关闭后不会降级。
+            </SettingsTip>
           </div>
-          <p class="settings-row-sub">
-            同时接收正式版和测试版，优先更新到更高版本。测试版可能不稳定；关闭后不会降级。
-          </p>
         </div>
         <div class="settings-row-trail">
           <input
@@ -630,9 +738,10 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
             class="update-rollback-content"
           >
             <div class="settings-row-main">
-              <p class="settings-row-sub">
-                {{ status.previous_version }} · 本机留着的那一份
-              </p>
+              <div class="settings-row-sub update-rollback-version">
+                <span>{{ status.previous_version }}</span>
+                <span class="update-meta-chip">本机备份</span>
+              </div>
             </div>
             <AppAction
               class="text-action"
@@ -661,8 +770,9 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
           <div class="settings-row-title">
             回到上一版本
           </div>
-          <div class="settings-row-sub">
-            {{ status.previous_version }} · 本机留着的那一份
+          <div class="settings-row-sub update-rollback-version">
+            <span>{{ status.previous_version }}</span>
+            <span class="update-meta-chip">本机备份</span>
           </div>
         </div>
         <div class="settings-row-trail">
@@ -721,18 +831,112 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
 </template>
 
 <style scoped>
+.update-title-line {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.update-version-flow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-version-arrow {
+  color: var(--ink-faint);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.update-version-target {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.update-version-target.is-offer {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
+.update-version-target.is-rollback {
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+}
+
+.update-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-meta-chip.is-warn {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+}
+
+.update-restarting-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.update-snoozed-badge {
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.update-icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .update-icon-btn {
+    min-width: 48px;
+    min-height: 48px;
+  }
+}
+
+.update-spin {
+  flex: none;
+  animation: update-panel-spin 0.9s linear infinite;
+}
+
+.update-rollback-version {
+  margin-top: 0;
+  gap: 6px;
+}
+
 .update-status-row.is-stacked {
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
 }
+
 .update-status-row.is-stacked .settings-row-trail {
   justify-content: flex-start;
 }
-.update-download-extra {
-  padding-top: 0;
-  border-top: 0;
-}
+
 .update-rollback-details > summary {
   min-height: 44px;
   border-radius: inherit;
@@ -741,9 +945,11 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
   list-style: none;
   cursor: pointer;
 }
+
 .update-rollback-details > summary::-webkit-details-marker {
   display: none;
 }
+
 .update-rollback-details > summary::after {
   content: "";
   width: 7px;
@@ -755,31 +961,55 @@ const offerSize = computed(() => status.value?.offer_size == null ? "" :
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
 }
+
 .update-rollback-details[open] > summary::after {
   transform: rotate(45deg);
 }
+
 .update-rollback-details > summary:hover {
   background: var(--surface-sunken);
 }
+
 .update-rollback-details > summary:focus-visible {
   outline-offset: -3px;
 }
+
 .update-rollback-details > .settings-row-extra {
   padding-top: 0;
 }
+
 .update-rollback-content {
   display: flex;
   align-items: center;
   gap: 14px;
 }
+
+@keyframes update-panel-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-spin {
+    animation-duration: 3s;
+  }
+}
+
 @media (max-width: 47.99rem) {
   .update-status-row {
     flex-direction: column;
     align-items: stretch;
     gap: 12px;
   }
+
   .update-status-row .settings-row-trail {
     justify-content: flex-start;
+  }
+
+  .update-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppAction from "@/components/ui/AppAction.vue";
-import { X } from "@lucide/vue";
+import { Trash2, X } from "@lucide/vue";
 import { computed, defineAsyncComponent, ref, toRef, watch } from "vue";
 
 import AvatarBadge from "@/components/AvatarBadge.vue";
@@ -37,14 +37,24 @@ const props = withDefaults(
      * 这件事（远程网页），整块不出现；抽屉自己不判「是不是远程」。
      */
     wechatCleanup?: { accountId: string; state: CapabilityState } | null;
+    /**
+     * 本机单会话逻辑删除（PSU-2.340）：由视图按 `local-conversation-delete` 能力下发。
+     * 远程端默认 false，抽屉底部不出现危险删除区。
+     */
+    localDeleteEnabled?: boolean;
   }>(),
   {
     membersUnavailableNote: null,
     wechatCleanup: null,
+    localDeleteEnabled: false,
   },
 );
 
-const emit = defineEmits<{ close: []; "load-more-members": [] }>();
+const emit = defineEmits<{
+  close: [];
+  "load-more-members": [];
+  "request-delete": [conversation: { id: string; displayName: string }];
+}>();
 
 const { container, initial, onKeydown } = useModalFocus(
   toRef(props, "open"),
@@ -101,6 +111,11 @@ const contactTags = computed<readonly string[]>(() => {
   const fromContact = conv.contact?.tags ?? [];
   return fromContact.length > 0 ? fromContact : (conv.tags ?? []);
 });
+
+const hasWechatCleanup = computed(
+  () => props.wechatCleanup !== null && props.wechatCleanup.state !== "unsupported",
+);
+const hasFooterActions = computed(() => hasWechatCleanup.value || props.localDeleteEnabled);
 </script>
 
 <template>
@@ -351,16 +366,38 @@ const contactTags = computed<readonly string[]>(() => {
         </section>
         </div>
         <footer
-          v-if="wechatCleanup !== null && wechatCleanup.state !== 'unsupported'"
+          v-if="hasFooterActions"
           class="info-drawer-actions"
           aria-label="会话操作"
         >
           <WechatCleanupSection
+            v-if="hasWechatCleanup && wechatCleanup !== null"
             :conversation-id="conversation.id"
             :conversation-name="conversation.display_name"
             :account-id="wechatCleanup.accountId"
             :state="wechatCleanup.state"
           />
+          <div
+            v-if="localDeleteEnabled"
+            class="info-drawer-danger-zone"
+            :class="{ 'is-separated': hasWechatCleanup }"
+          >
+            <AppAction
+              data-feedback-action="删除会话"
+              data-testid="info-drawer-delete-conversation"
+              class="button danger info-drawer-delete-btn"
+              variant="quiet"
+              type="button"
+              @click="emit('request-delete', { id: conversation.id, displayName: conversation.display_name })"
+            >
+              <Trash2
+                :size="15"
+                :stroke-width="2"
+                aria-hidden="true"
+              />
+              <span>从本机删除会话…</span>
+            </AppAction>
+          </div>
         </footer>
       </template>
       <p

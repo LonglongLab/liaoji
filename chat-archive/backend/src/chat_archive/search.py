@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TypedDict, cast
 
+from chat_archive.archive.exclusions import excluded_conversation_ids_from_conn
 from chat_archive.search_summaries import (
     SEARCH_SCHEMA_VERSION as SEARCH_SCHEMA_VERSION,
 )
@@ -242,6 +243,7 @@ class _SearchFilters(TypedDict):
     limit: int
     sort: str
     file_classes: Sequence[str] | None
+    excluded_conversation_ids: Sequence[str] | None
 
 
 def _searchable_text(content: str, transcript: str) -> str:
@@ -424,6 +426,17 @@ def column_filter(
         return f"{column} = ?", parameters
     placeholders = ", ".join("?" for _ in values)
     return f"{column} IN ({placeholders})", parameters
+
+
+def column_not_in_filter(
+    column: str, values: Sequence[str] | Sequence[int]
+) -> tuple[str, list[str | int]]:
+    """Negative counterpart to ``column_filter`` for logical-delete exclusions."""
+    parameters: list[str | int] = [value for value in values]
+    if len(values) == 1:
+        return f"{column} != ?", parameters
+    placeholders = ", ".join("?" for _ in values)
+    return f"{column} NOT IN ({placeholders})", parameters
 
 
 def file_classes_conditions(file_classes: Sequence[str]) -> tuple[str, list[str]]:
@@ -1923,6 +1936,7 @@ class MessageSearchIndex:
         limit: int = 50,
         sort: str = SORT_NEWEST,
         file_classes: Sequence[str] | None = None,
+        excluded_conversation_ids: Sequence[str] | None = None,
     ) -> SearchPage:
         if limit <= 0 or limit > 500:
             raise ValueError("limit must be between 1 and 500")
@@ -1939,6 +1953,8 @@ class MessageSearchIndex:
             raise TypeError("sender_uids must be a sequence, not a bare string")
         if isinstance(file_classes, str):
             raise TypeError("file_classes must be a sequence, not a bare string")
+        if isinstance(excluded_conversation_ids, str):
+            raise TypeError("excluded_conversation_ids must be a sequence, not a bare string")
         # 参数校验之后、真正查之前。连空查询的浏览分支一起罩住:`_browse_page` 读的
         # 同样是 `search_messages`,没建索引时它也只会答空,而空在这里的意思是「没有
         # 这条记录」。两条路必须说同一句实话。放在校验之后,是因为一个写错类型的调用
@@ -1950,9 +1966,29 @@ class MessageSearchIndex:
                 next_after=None,
                 index_status=SearchIndexStatus.NOT_INITIALIZED,
             )
+        effective_excluded: tuple[str, ...]
+        if excluded_conversation_ids is not None:
+            effective_excluded = tuple(dict.fromkeys(excluded_conversation_ids))
+        else:
+            effective_excluded = tuple(
+                sorted(excluded_conversation_ids_from_conn(self._connection, account_id))
+            )
+        effective_conversation_ids = conversation_ids
+        if effective_excluded and effective_conversation_ids:
+            excluded_set = frozenset(effective_excluded)
+            remaining = tuple(
+                cid for cid in effective_conversation_ids if cid not in excluded_set
+            )
+            if not remaining:
+                return self._while_initializing(
+                    init_state,
+                    SearchPage(hits=[], next_after=None, total_count=0, conversation_counts={}),
+                )
+            effective_conversation_ids = remaining
+            effective_excluded = ()
         terms = _prune_subsumed_terms(parse_search_terms(query)) if query is not None else ()
         if not terms:
-            slices = browse_fan_out(conversation_ids, sender_uids, message_types)
+            slices = browse_fan_out(effective_conversation_ids, sender_uids, message_types)
             return self._while_initializing(
                 init_state,
                 merge_search_pages(
@@ -1969,6 +2005,7 @@ class MessageSearchIndex:
                             limit=limit,
                             sort=sort,
                             file_classes=file_classes,
+                            excluded_conversation_ids=effective_excluded or None,
                         )
                         for sliced in slices
                     ],
@@ -1977,7 +2014,7 @@ class MessageSearchIndex:
                 ),
             )
         kwargs: _SearchFilters = {
-            "conversation_ids": conversation_ids,
+            "conversation_ids": effective_conversation_ids,
             "sender_uids": sender_uids,
             "message_types": message_types,
             "has_attachment": has_attachment,
@@ -1987,6 +2024,7 @@ class MessageSearchIndex:
             "limit": limit,
             "sort": sort,
             "file_classes": file_classes,
+            "excluded_conversation_ids": effective_excluded or None,
         }
         engine = self.engine()
         if engine in (ENGINE_V2, ENGINE_REBUILDING):
@@ -2048,6 +2086,7 @@ class MessageSearchIndex:
         limit: int,
         sort: str = SORT_NEWEST,
         file_classes: Sequence[str] | None = None,
+        excluded_conversation_ids: Sequence[str] | None = None,
     ) -> SearchPage:
         """Pure-filter listing; identical for both engines."""
         newest_first = sort == SORT_NEWEST
@@ -2055,6 +2094,12 @@ class MessageSearchIndex:
         parameters: list[str | int] = [account_id]
         if conversation_ids:
             clause, clause_parameters = column_filter("m.conversation_id", conversation_ids)
+            conditions.append(clause)
+            parameters.extend(clause_parameters)
+        if excluded_conversation_ids:
+            clause, clause_parameters = column_not_in_filter(
+                "m.conversation_id", excluded_conversation_ids
+            )
             conditions.append(clause)
             parameters.extend(clause_parameters)
         if sender_uids:
@@ -2107,6 +2152,13 @@ class MessageSearchIndex:
             if (not sender_uids and not message_types and has_attachment is None
                     and date_from is None and date_to is None and not file_classes):
                 summary_counts = browse_counts(self._connection, account_id, conversation_ids=conversation_ids)
+                if summary_counts is not None and excluded_conversation_ids:
+                    excluded_set = frozenset(excluded_conversation_ids)
+                    summary_counts = {
+                        cid: count
+                        for cid, count in summary_counts.items()
+                        if cid not in excluded_set
+                    }
             if summary_counts is None:
                 count_rows = self._connection.execute(
                     f"""
@@ -2288,6 +2340,7 @@ class MessageSearchIndex:
         limit: int,
         sort: str = SORT_NEWEST,
         file_classes: Sequence[str] | None = None,
+        excluded_conversation_ids: Sequence[str] | None = None,
     ) -> SearchPage:
         account_ref = self._lookup_account_ref(account_id)
         if account_ref is None:
@@ -2307,6 +2360,18 @@ class MessageSearchIndex:
             if not resolved:
                 return SearchPage(hits=[], next_after=None)
             conversation_refs = resolved
+        excluded_conversation_refs: list[int] | None = None
+        if excluded_conversation_ids:
+            resolved_excluded = [
+                ref
+                for ref in (
+                    self._lookup_conversation_ref(account_ref, conversation_id)
+                    for conversation_id in excluded_conversation_ids
+                )
+                if ref is not None
+            ]
+            if resolved_excluded:
+                excluded_conversation_refs = resolved_excluded
 
         docid_min = docid_floor(date_from) if date_from is not None else None
         docid_max = docid_floor(date_to + 1) - 1 if date_to is not None else None
@@ -2341,6 +2406,7 @@ class MessageSearchIndex:
                 short_terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
+                excluded_conversation_refs=excluded_conversation_refs,
                 docid_min=docid_min,
                 docid_max=docid_max,
                 after_docid=after_docid,
@@ -2355,6 +2421,7 @@ class MessageSearchIndex:
                 short_terms=short_terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
+                excluded_conversation_refs=excluded_conversation_refs,
                 docid_min=docid_min,
                 docid_max=docid_max,
                 after_docid=after_docid,
@@ -2368,6 +2435,7 @@ class MessageSearchIndex:
                 terms,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
+                excluded_conversation_refs=excluded_conversation_refs,
                 docid_min=docid_min,
                 docid_max=docid_max,
                 after_docid=after_docid,
@@ -2424,6 +2492,7 @@ class MessageSearchIndex:
         *,
         account_ref: int,
         conversation_refs: Sequence[int] | None,
+        excluded_conversation_refs: Sequence[int] | None = None,
         docid_min: int | None,
         docid_max: int | None,
         after_docid: int | None,
@@ -2461,6 +2530,12 @@ class MessageSearchIndex:
         parameters: list[str | int] = [driving_gram, account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("g.conversation_ref", conversation_refs)
+            conditions.append(clause)
+            parameters.extend(clause_parameters)
+        if excluded_conversation_refs:
+            clause, clause_parameters = column_not_in_filter(
+                "g.conversation_ref", excluded_conversation_refs
+            )
             conditions.append(clause)
             parameters.extend(clause_parameters)
         if docid_max is not None:
@@ -2527,6 +2602,7 @@ class MessageSearchIndex:
         short_terms: Sequence[str] = (),
         account_ref: int,
         conversation_refs: Sequence[int] | None,
+        excluded_conversation_refs: Sequence[int] | None = None,
         docid_min: int | None,
         docid_max: int | None,
         after_docid: int | None,
@@ -2553,6 +2629,7 @@ class MessageSearchIndex:
                 (*long_terms, *short_terms),
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
+                excluded_conversation_refs=excluded_conversation_refs,
                 docid_min=docid_min,
                 docid_max=docid_max,
                 after_docid=after_docid,
@@ -2600,6 +2677,7 @@ class MessageSearchIndex:
                 prioritized_short,
                 account_ref=account_ref,
                 conversation_refs=conversation_refs,
+                excluded_conversation_refs=excluded_conversation_refs,
                 docid_min=docid_min,
                 docid_max=docid_max,
                 after_docid=after_docid,
@@ -2614,6 +2692,12 @@ class MessageSearchIndex:
         parameters: list[str | int] = [escape_match_query(indexed_long), account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("f.conversation_ref", conversation_refs)
+            conditions.append(clause)
+            parameters.extend(clause_parameters)
+        if excluded_conversation_refs:
+            clause, clause_parameters = column_not_in_filter(
+                "f.conversation_ref", excluded_conversation_refs
+            )
             conditions.append(clause)
             parameters.extend(clause_parameters)
         if docid_min is not None:
@@ -2676,6 +2760,7 @@ class MessageSearchIndex:
         *,
         account_ref: int,
         conversation_refs: Sequence[int] | None,
+        excluded_conversation_refs: Sequence[int] | None = None,
         docid_min: int | None,
         docid_max: int | None,
         after_docid: int | None,
@@ -2720,6 +2805,12 @@ class MessageSearchIndex:
         parameters: list[str | int] = [driving_gram, account_ref]
         if conversation_refs:
             clause, clause_parameters = column_filter("g.conversation_ref", conversation_refs)
+            conditions.append(clause)
+            parameters.extend(clause_parameters)
+        if excluded_conversation_refs:
+            clause, clause_parameters = column_not_in_filter(
+                "g.conversation_ref", excluded_conversation_refs
+            )
             conditions.append(clause)
             parameters.extend(clause_parameters)
         if docid_max is not None:
@@ -2822,12 +2913,19 @@ class MessageSearchIndex:
         limit: int,
         sort: str = SORT_NEWEST,
         file_classes: Sequence[str] | None = None,
+        excluded_conversation_ids: Sequence[str] | None = None,
     ) -> SearchPage:
         newest_first = sort == SORT_NEWEST
         base_conditions = ["m.source_account_id = ?", "m.metadata_complete = 1"]
         base_parameters: list[str | int] = [account_id]
         if conversation_ids:
             clause, clause_parameters = column_filter("m.conversation_id", conversation_ids)
+            base_conditions.append(clause)
+            base_parameters.extend(clause_parameters)
+        if excluded_conversation_ids:
+            clause, clause_parameters = column_not_in_filter(
+                "m.conversation_id", excluded_conversation_ids
+            )
             base_conditions.append(clause)
             base_parameters.extend(clause_parameters)
         if sender_uids:

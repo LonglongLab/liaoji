@@ -3439,6 +3439,13 @@ a:hover {
   box-shadow: var(--sidebar-active-bar);
 }
 
+.conv-item.is-context-target,
+.conv-search-contact.is-context-target {
+  background: var(--danger-bg);
+  outline: 1.5px solid var(--danger-border);
+  outline-offset: -1.5px;
+}
+
 .conv-item:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
@@ -3842,6 +3849,223 @@ a:hover {
   background: var(--hover-tint);
 }
 
+/* 本机单会话逻辑删除确认框要点列表与底部 8 秒撤销提示条（PSU-2.340）。
+   通过 Teleport 挂到 body，避免被工作区滚动容器裁切或被局部变换截留包含块。 */
+.settings-confirm .local-delete-points {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0 0 16px;
+  list-style: none;
+}
+
+.local-delete-point {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.local-delete-point-icon {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 7px;
+  place-items: center;
+}
+
+.local-delete-point-icon.is-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.local-delete-point-icon.is-safe {
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+}
+
+.local-delete-confirm-error {
+  margin-top: 10px;
+}
+
+.local-delete-toast-layer {
+  position: fixed;
+  right: 16px;
+  bottom: 20px;
+  left: 16px;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.local-delete-toast {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  max-width: min(100%, 520px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 10px 12px 14px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-btn);
+  background: var(--surface-pop);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  font-size: 13.5px;
+  pointer-events: auto;
+}
+
+.local-delete-toast-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.local-delete-toast-text {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+}
+
+.local-delete-toast-affix {
+  flex: none;
+}
+
+.local-delete-toast-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-delete-toast-error {
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.local-delete-toast-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.local-delete-toast-undo {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 1px solid var(--safe-border);
+  border-radius: 6px;
+  background: var(--safe-bg);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.local-delete-toast-undo:hover:not(:disabled),
+.local-delete-toast-undo:focus-visible {
+  background: var(--hover-tint);
+}
+
+.local-delete-toast-undo:focus-visible,
+.local-delete-toast-close:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.local-delete-toast-undo:disabled,
+.local-delete-toast-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.local-delete-toast-close {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+  place-items: center;
+}
+
+.local-delete-toast-close:hover:not(:disabled) {
+  background: var(--hover-tint);
+  color: var(--ink);
+}
+
+@keyframes local-delete-countdown {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.local-delete-toast-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2.5px;
+  background: var(--accent-solid);
+  opacity: 0.72;
+  transform-origin: left center;
+  animation: local-delete-countdown 8s linear forwards;
+  pointer-events: none;
+}
+
+.local-delete-toast-layer:hover .local-delete-toast-progress,
+.local-delete-toast-layer:focus-within .local-delete-toast-progress {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .local-delete-toast-progress {
+    animation: none;
+    opacity: 0.35;
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .local-delete-toast-layer {
+    right: 12px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    left: 12px;
+  }
+
+  .local-delete-toast {
+    width: 100%;
+  }
+
+  .local-delete-toast-undo {
+    min-height: 36px;
+    padding: 0 14px;
+  }
+
+  .local-delete-toast-close {
+    width: 34px;
+    height: 34px;
+  }
+}
+
 /* 拉框选消息的那个灰框（交互第二版，照 PC 微信）。视口坐标，由脚本裁在滚动区里。 */
 .transcript-marquee {
   position: fixed;
@@ -4005,6 +4229,20 @@ a:hover {
 .row-menu button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+.row-menu button.row-menu-danger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--danger);
+}
+
+.row-menu button.row-menu-danger:hover:not(:disabled),
+.row-menu button.row-menu-danger:focus-visible {
+  background: var(--danger-bg);
+  color: var(--danger-strong);
 }
 
 /* 切图时每张图底下那条页脚（PSU-2.169；评审 2026-09-23 从右下角标改成页脚）。
@@ -6287,6 +6525,37 @@ button.merged-forward-nested:focus-visible {
   padding-top: 0;
 }
 
+.info-drawer-danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.info-drawer-danger-zone.is-separated {
+  border-top: 1px solid var(--rule-soft);
+  padding-top: 10px;
+}
+
+.info-drawer-danger-zone .app-action.info-drawer-delete-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  justify-content: center;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-btn);
+  background: var(--danger-bg);
+  color: var(--danger-strong);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.info-drawer-danger-zone .app-action.info-drawer-delete-btn:hover:not(:disabled),
+.info-drawer-danger-zone .app-action.info-drawer-delete-btn:focus-visible {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger-strong);
+}
+
 .info-drawer-head {
   display: flex;
   align-items: center;
@@ -8096,6 +8365,11 @@ input[type="checkbox"].settings-switch:focus-visible {
   line-height: 1;
 }
 
+.settings-tip-button.is-info {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+}
+
 .settings-tip-button:hover,
 .settings-tip-button[aria-expanded="true"] {
   border-color: var(--link);
@@ -8124,6 +8398,22 @@ input[type="checkbox"].settings-switch:focus-visible {
 
 .settings-tip-pop a {
   color: var(--tooltip-link);
+}
+
+.settings-tip-line {
+  display: block;
+}
+
+.settings-tip-line + .settings-tip-line {
+  margin-top: 4px;
+}
+
+.settings-tip-pop code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.12);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
 }
 
 /* 确认框：危险操作的风险只在这里讲（SettingsConfirm.vue）。 */
@@ -13766,6 +14056,13 @@ html.is-swipe-back-locked body {
   margin: 8px 0 4px;
 }
 
+.update-dl.is-inline {
+  padding: 8px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .update-dl-head,
 .update-dl-meta {
   display: flex;
@@ -13780,6 +14077,18 @@ html.is-swipe-back-locked body {
   color: var(--ink-strong);
   font-size: 13px;
   line-height: 1.4;
+}
+
+.update-dl-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-dl-spinner {
+  flex: none;
+  color: var(--accent-ink);
+  animation: update-dl-spin 0.9s linear infinite;
 }
 
 .update-dl-phase.is-stalled {
@@ -13844,6 +14153,10 @@ html.is-swipe-back-locked body {
   to { left: 100%; }
 }
 
+@keyframes update-dl-spin {
+  to { transform: rotate(360deg); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .update-dl-fill {
     transition: none;
@@ -13853,6 +14166,10 @@ html.is-swipe-back-locked body {
   .update-dl-fill.is-indeterminate {
     animation-duration: 3s !important;
     animation-iteration-count: infinite !important;
+  }
+
+  .update-dl-spinner {
+    animation-duration: 3s !important;
   }
 }
 

@@ -363,6 +363,7 @@ const confirmPendingAction = async (): Promise<void> => {
         data-testid="server-update-download-progress"
       >
         <UpdateDownloadProgressBar
+          inline
           :progress="status.download_progress"
           :version="status.available_version"
         />
@@ -371,18 +372,24 @@ const confirmPendingAction = async (): Promise<void> => {
       <div class="settings-list">
         <div class="settings-row">
           <div class="settings-row-main">
-            <div class="settings-row-title">
-              <span>当前服务版本</span>
+            <div class="settings-row-title server-version-title">
+              <span>聊册服务</span>
+              <span class="status-badge is-neutral" data-testid="server-current-version">v{{ status.current_version }}</span>
+              <template v-if="hasUpdate">
+                <span class="server-version-arrow" aria-hidden="true">→</span>
+                <span class="status-badge is-safe">v{{ status.available_version }}</span>
+              </template>
               <SettingsTip
-                v-if="autoCheckScheduleText !== null"
-                label="自动检查"
+                symbol="i"
+                label="服务环境与检查信息"
               >
-                <span data-testid="server-auto-check-schedule">{{ autoCheckScheduleText }}</span>
-                开启后每 30 分钟左右检查一次，打开或切回网页时也会按需补查。
+                <span class="settings-tip-line">底座版本 v{{ status.builtin_version }} · {{ runtimeModeLabel }}</span>
+                <span class="settings-tip-line">{{ status.checked_at ? `上次检查 ${formatDateTimeSeparator(status.checked_at)}` : "尚未检查过更新" }}</span>
+                <template v-if="autoCheckScheduleText !== null">
+                  <span class="settings-tip-line" data-testid="server-auto-check-schedule">{{ autoCheckScheduleText }}</span>
+                  <span class="settings-tip-line">开启后每 30 分钟左右检查一次，打开或切回网页时也会按需补查。</span>
+                </template>
               </SettingsTip>
-            </div>
-            <div class="settings-row-sub">
-              底座版本 v{{ status.builtin_version }} · {{ runtimeModeLabel }} · {{ status.channel === "preview" ? "接收正式版和预览版" : "仅接收正式版" }}
             </div>
             <div
               v-if="autoCheckFailureText !== null"
@@ -393,26 +400,15 @@ const confirmPendingAction = async (): Promise<void> => {
             </div>
           </div>
           <div class="settings-row-trail">
-            <span class="status-badge is-neutral" data-testid="server-current-version">v{{ status.current_version }}</span>
-          </div>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-row-main">
-            <div class="settings-row-title">更新检查</div>
-            <div class="settings-row-sub">
-              {{ status.checked_at ? `上次检查 ${formatDateTimeSeparator(status.checked_at)}` : "尚未检查过更新" }}
-            </div>
-          </div>
-          <div class="settings-row-trail">
             <AppAction
               variant="secondary"
               type="button"
-              :disabled="busy || isApplying"
+              :aria-busy="status.phase === 'checking' || busy"
+              :disabled="busy || isApplying || status.phase === 'checking'"
               data-testid="server-update-check-button"
               @click="checkNow"
             >
-              {{ status.phase === "checking" || busy ? "检查中…" : "立即检查更新" }}
+              {{ status.phase === "checking" || busy ? "检查中…" : "检查更新" }}
             </AppAction>
           </div>
         </div>
@@ -423,10 +419,9 @@ const confirmPendingAction = async (): Promise<void> => {
               <label for="server-update-auto-check">有新版本时提醒我</label>
               <SettingsTip label="提醒说明">
                 开启后服务端每 30 分钟左右自动检查，打开网页时也会按需补查。
-                关闭后只在手动点「立即检查更新」时联网检查，绝不静默安装。
+                关闭后只在手动点「检查更新」时联网检查，绝不静默安装。
               </SettingsTip>
             </div>
-            <div class="settings-row-sub">仅检查并提醒，绝不静默安装。</div>
           </div>
           <div class="settings-row-trail">
             <input
@@ -446,9 +441,9 @@ const confirmPendingAction = async (): Promise<void> => {
           <div class="settings-row-main">
             <div class="settings-row-title">
               <label for="server-update-preview">接收预览版</label>
-            </div>
-            <div class="settings-row-sub">
-              同时接收正式版和预览版，优先更新到更高版本。预览版可能不稳定；关闭后不会降级。
+              <SettingsTip label="预览版说明">
+                同时接收正式版和预览版，优先更新到更高版本。预览版可能不稳定；关闭后不会降级。
+              </SettingsTip>
             </div>
           </div>
           <div class="settings-row-trail">
@@ -601,6 +596,16 @@ const confirmPendingAction = async (): Promise<void> => {
   gap: 16px;
 }
 
+.server-version-title {
+  flex-wrap: wrap;
+}
+
+.server-version-arrow {
+  color: var(--ink-faint);
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .server-update-command {
   display: block;
   margin-top: 8px;
@@ -621,5 +626,9 @@ const confirmPendingAction = async (): Promise<void> => {
   border: 1px solid var(--rule);
   border-radius: 10px;
   background: var(--surface);
+}
+
+.server-update-progress :deep(.update-dl.is-inline) {
+  padding-top: 0;
 }
 </style>
